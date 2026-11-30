@@ -4757,6 +4757,30 @@ describe('buildDependencyProjection (WK-0115)', () => {
     expect(result.blocked).toEqual(['WK-0001']);
   });
 
+  it('reads B.blocks: [A] as A.depends_on: [B], each id once', () => {
+    const result = buildDependencyProjection([
+      { id: 'WK-0001', status: 'todo', depends_on: ['WK-0002'], blocks: [] },
+      { id: 'WK-0002', status: 'in_progress', depends_on: [], blocks: ['WK-0001'] },
+      { id: 'WK-0003', status: 'todo', depends_on: [], blocks: ['WK-0001', 'WK-9999'] },
+    ]);
+
+    const a = result.nodes.find(n => n.id === 'WK-0001')!;
+    expect(a.blocked_by).toEqual([
+      { id: 'WK-0002', reason: 'unsatisfied' },
+      { id: 'WK-0003', reason: 'unsatisfied' },
+    ]);
+    expect(result.frontier).toEqual(['WK-0002', 'WK-0003']);
+  });
+
+  it('a cycle written half in depends_on and half in blocks is still a cycle', () => {
+    const result = buildDependencyProjection([
+      { id: 'WK-0001', status: 'todo', depends_on: ['WK-0002'], blocks: ['WK-0002'] },
+      { id: 'WK-0002', status: 'todo', depends_on: [], blocks: [] },
+    ]);
+
+    expect(result.diagnostics.filter(d => d.code === 'cycle').length).toBe(1);
+  });
+
   it('a single node with status done is done', () => {
     const result = buildDependencyProjection([
       { id: 'WK-0001', status: 'done', depends_on: [], blocks: [] },

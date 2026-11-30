@@ -2,8 +2,12 @@ import * as path from 'node:path';
 import { TERMINAL_PREDECESSOR_STATUSES } from '../deps.js';
 import { CSS } from './style.js';
 
-/** The status class of the house style: the card stripe, dot and chip color. */
-export type StatusClass = 'done' | 'prog' | 'blocked' | 'todo';
+/**
+ * The status class of the house style: the card stripe, dot and chip color.
+ * `closed` is a terminal status other than done. `wait` and `stuck` are to-do work
+ * items with an unmet dependency, set by the page builder, never by a status alone.
+ */
+export type StatusClass = 'done' | 'prog' | 'blocked' | 'todo' | 'closed' | 'wait' | 'stuck';
 
 export const STATUS_ORDER: Record<string, number> = {
   in_progress: 0,
@@ -48,6 +52,7 @@ export function statusClass(status: string | undefined): StatusClass {
   if (status === 'done') return 'done';
   if (status === 'in_progress' || status === 'review') return 'prog';
   if (status === 'blocked') return 'blocked';
+  if (isClosedStatus(status)) return 'closed';
   return 'todo';
 }
 

@@ -1,4 +1,5 @@
 import * as path from 'node:path';
+import { buildDependencyProjection, type BlockedBy } from '../deps.js';
 import { chainIds, type Chain, type ChainDocData } from './chain-doc.js';
 import type { DashboardRecord } from './types.js';
 import {
@@ -14,6 +15,7 @@ import {
   relativeHref,
   statusClass,
   statusRank,
+  type StatusClass,
 } from './text.js';
 
 export interface PageBuildInput {
@@ -90,13 +92,19 @@ function statusLabel(status: string): string {
   return status ? status.replace(/_/g, ' ') : 'unknown';
 }
 
-function chip(status: string): string {
-  const cls = status === 'parked' ? 'parked' : statusClass(status);
-  return `<span class="chip ${cls}">${escapeHtml(statusLabel(status))}</span>`;
+/** The record status, plus "waiting" or "stuck" when the dependencies say so. */
+function lookLabel(status: string, cls: StatusClass): string {
+  if (cls === 'wait') return `${statusLabel(status)} · waiting`;
+  if (cls === 'stuck') return `${statusLabel(status)} · stuck`;
+  return statusLabel(status);
 }
 
-function dot(status: string): string {
-  return `<span class="dot ${statusClass(status)}"></span>`;
+function chip(status: string, cls: StatusClass = statusClass(status)): string {
+  return `<span class="chip ${status === 'parked' ? 'parked' : cls}">${escapeHtml(lookLabel(status, cls))}</span>`;
+}
+
+function dot(cls: StatusClass): string {
+  return `<span class="dot ${cls}"></span>`;
 }
 
 interface BuildContext {
@@ -105,6 +113,10 @@ interface BuildContext {
   workItems: DashboardRecord[];
   initiatives: DashboardRecord[];
   recordsWhere(predicate: (record: DashboardRecord) => boolean): string[];
+  /** Unmet dependencies per record, from the shared projection (`depends_on` plus reversed `blocks`). */
+  blockedBy: Map<string, BlockedBy[]>;
+  /** Records on a dependency cycle. */
+  inCycle: Set<string>;
 }
 
 /** The link to a record's markdown file from a page directory. */
@@ -112,31 +124,31 @@ function recordHref(pageDir: string, record: DashboardRecord): string {
   return relativeHref(pageDir, record.absPath);
 }
 
-/** Open dependencies of a work item: each `depends_on` id that is not done and not closed. */
-function openDependencies(ctx: BuildContext, record: DashboardRecord): string[] {
-  return record.depends_on.filter(dep => {
-    const depRecord = ctx.byId.get(dep);
-    return depRecord === undefined || isOpenWorkItem(depRecord.status);
-  });
+/**
+ * The look of a work item card. A `todo` or `inbox` work item with an unmet
+ * dependency waits while that dependency is still open, and is stuck when it can
+ * never finish (closed, no record, or a cycle): a person must fix the record.
+ * The record keeps its status; `blocked` is the record's own word and stays apart.
+ */
+function workClass(ctx: BuildContext, record: DashboardRecord): StatusClass {
+  if (record.status !== 'todo' && record.status !== 'inbox') return statusClass(record.status);
+  const unmet = ctx.blockedBy.get(record.id) ?? [];
+  if (ctx.inCycle.has(record.id) || unmet.some(b => b.reason !== 'unsatisfied')) return 'stuck';
+  return unmet.length > 0 ? 'wait' : 'todo';
 }
 
-/**
- * A work item card: id, title, a meta line and a status chip. A card with an
- * open dependency and a status of `todo` or `inbox` shows in the blocked color.
- */
+/** A work item card: id, title, a meta line and a status chip. */
 function workCard(ctx: BuildContext, record: DashboardRecord, href: string, metaTail: string[]): string {
-  const after = openDependencies(ctx, record);
-  const blocked = after.length > 0 && (record.status === 'todo' || record.status === 'inbox');
-  const cls = blocked ? 'blocked' : statusClass(record.status);
+  const cls = workClass(ctx, record);
   const priority = record.priority ?? '';
   const meta = [`<span class="pri-${escapeHtml(priority)}">${escapeHtml(priority)}</span>`, ...metaTail];
-  if (after.length > 0) meta.push(`after ${escapeHtml(after.join(', '))}`);
+  const look = cls === 'wait' ? ' data-waiting="true"' : cls === 'stuck' ? ' data-stuck="true"' : '';
   return (
-    `<a class="card ${cls}" data-wk="${escapeHtml(record.id)}" data-status="${escapeHtml(record.status)}"${blocked ? ' data-blocked="true"' : ''} href="${escapeHtml(href)}">` +
+    `<a class="card ${cls}" data-wk="${escapeHtml(record.id)}" data-status="${escapeHtml(record.status)}"${look} href="${escapeHtml(href)}">` +
     `<div class="cid">${escapeHtml(record.id)}</div>` +
     `<div class="ctitle">${escapeHtml(cutTitle(record.title, CARD_TITLE_MAX))}</div>` +
     `<div class="cmeta">${meta.join(' · ')}</div>` +
-    `${chip(record.status)}</a>`
+    `${chip(record.status, cls)}</a>`
   );
 }
 
@@ -151,10 +163,13 @@ function missingCard(id: string): string {
 
 const LEGEND =
   `<div class="subtitle legend" data-legend>` +
-  `<span>${dot('in_progress')}in progress</span>` +
+  `<span>${dot('prog')}in progress</span>` +
   `<span>${dot('done')}done</span>` +
   `<span>${dot('todo')}to do</span>` +
-  `<span>${dot('blocked')}blocked</span></div>`;
+  `<span>${dot('wait')}waiting on a dependency</span>` +
+  `<span>${dot('stuck')}stuck: a dependency is closed or missing</span>` +
+  `<span>${dot('blocked')}blocked</span>` +
+  `<span>${dot('closed')}closed, not done</span></div>`;
 
 function buildIndex(input: PageBuildInput, ctx: BuildContext): string {
   const newest = maxDate(input.records.map(r => r.updated));
@@ -165,16 +180,21 @@ function buildIndex(input: PageBuildInput, ctx: BuildContext): string {
       key: 'todo',
       label: 'To do',
       records: ctx.initiatives.filter(
-        r => !active.includes(r.status) && r.status !== 'done' && !isClosedStatus(r.status),
+        r => !active.includes(r.status) && r.status !== 'done' && r.status !== 'parked' && !isClosedStatus(r.status),
       ),
     },
     { key: 'done', label: 'Done', records: ctx.initiatives.filter(r => r.status === 'done' || isClosedStatus(r.status)) },
   ];
+  const parked = ctx.initiatives.filter(r => r.status === 'parked');
+  if (parked.length > 0) boxes.push({ key: 'parked', label: 'Parked', records: parked });
 
   let body = '';
   for (const box of boxes) {
-    const rows = [...box.records].sort((a, b) => compareIds(a.id, b.id));
-    body += `<section class="section" data-box="${box.key}" data-count="${rows.length}">\n`;
+    // Done rows first, then closed rows, each in id order.
+    const rows = [...box.records].sort(
+      (a, b) => Number(isClosedStatus(a.status)) - Number(isClosedStatus(b.status)) || compareIds(a.id, b.id),
+    );
+    body += `<section class="section${box.key === 'parked' ? ' parked' : ''}" data-box="${box.key}" data-count="${rows.length}">\n`;
     body += `<div class="section-title${box.key === 'in-progress' ? ' now' : ''}">${box.label} · ${rows.length}</div>\n`;
     if (rows.length === 0) {
       body += `<div class="toc"><span class="empty">none</span></div>\n`;
@@ -184,7 +204,7 @@ function buildIndex(input: PageBuildInput, ctx: BuildContext): string {
       for (const record of rows) {
         body +=
           `<a class="toc-row" data-in="${escapeHtml(record.id)}" data-status="${escapeHtml(record.status)}" href="${escapeHtml(chainPage(input, record.id))}">` +
-          `${dot(record.status)}<b>${escapeHtml(record.id)}</b><span>${escapeHtml(cutTitle(record.title, ROW_TITLE_MAX))}</span></a>`;
+          `${dot(statusClass(record.status))}<b>${escapeHtml(record.id)}</b><span>${escapeHtml(cutTitle(record.title, ROW_TITLE_MAX))}</span></a>`;
       }
       body += `</nav>\n`;
     }
@@ -331,7 +351,7 @@ function chainBand(key: string, title: string, items: DashboardRecord[], ctx: Bu
     .sort((a, b) => a - b)
     .map(depth => {
       const cards = (rows.get(depth) ?? []).map(record =>
-        workCard(ctx, record, `../wk.html#${record.id}`, [escapeHtml(record.itemType ?? '')]),
+        workCard(ctx, record, `../wk.html#${record.id}`, []),
       );
       return `<div class="row">${cards.join('')}</div>`;
     });
@@ -413,7 +433,7 @@ function buildNext(
     if (!record) return `<li data-wk="${escapeHtml(id)}" data-status=""><b>${escapeHtml(id)}</b></li>`;
     return (
       `<li data-wk="${escapeHtml(record.id)}" data-status="${escapeHtml(record.status)}">` +
-      `<b>${escapeHtml(record.id)}</b> ${escapeHtml(cutTitle(record.title, 70))} · ${escapeHtml(statusLabel(record.status))}</li>`
+      `<b>${escapeHtml(record.id)}</b> ${escapeHtml(cutTitle(record.title, 70))} · ${escapeHtml(lookLabel(record.status, workClass(ctx, record)))}</li>`
     );
   });
   let html = `<div class="next" data-next data-next-source="${source}"><div class="next-title">Next</div><ol>${items.join('')}</ol>`;
@@ -424,12 +444,12 @@ function buildNext(
 }
 
 /** Open work items the chain does not list, so a new one is seen and placed. */
-function offChain(items: DashboardRecord[]): string {
+function offChain(ctx: BuildContext, items: DashboardRecord[]): string {
   if (items.length === 0) return '';
   const rows = [...items].sort(compareWork).map(
     record =>
       `<a class="toc-row" data-wk="${escapeHtml(record.id)}" data-status="${escapeHtml(record.status)}" href="${escapeHtml(`../wk.html#${record.id}`)}">` +
-      `${dot(record.status)}<b>${escapeHtml(record.id)}</b><span>${escapeHtml(cutTitle(record.title, ROW_TITLE_MAX))}</span></a>`,
+      `${dot(workClass(ctx, record))}<b>${escapeHtml(record.id)}</b><span>${escapeHtml(cutTitle(record.title, ROW_TITLE_MAX))}</span></a>`,
   );
   return (
     `<section class="section" data-off-chain>` +
@@ -483,10 +503,10 @@ function buildChain(input: PageBuildInput, ctx: BuildContext, initiative: Dashbo
       ctx,
       section,
       id => `../wk.html#${id}`,
-      record => [escapeHtml(record.itemType ?? '')],
+      () => [],
     );
     body += `</section>\n`;
-    body += offChain(openish.filter(w => !listed.has(w.id)));
+    body += offChain(ctx, openish.filter(w => !listed.has(w.id)));
   } else {
     const bands = codeBands(ctx, openish);
     if (bands.length > 0) body += bands.join('<div class="arrow-down dim"></div>') + '\n';
@@ -553,6 +573,7 @@ function buildWkData(input: PageBuildInput, ctx: BuildContext): Record<string, u
         kind: 'work',
         title: record.title,
         status: record.status,
+        cls: workClass(ctx, record),
         href: recordHref(ctx.generatedDir, record),
         priority: record.priority ?? null,
         type: record.itemType ?? null,
@@ -565,6 +586,7 @@ function buildWkData(input: PageBuildInput, ctx: BuildContext): Record<string, u
         kind: 'initiative',
         title: record.title,
         status: record.status,
+        cls: statusClass(record.status),
         href: recordHref(ctx.generatedDir, record),
         chain: chainPage(input, record.id),
       };
@@ -580,13 +602,11 @@ const WK_SCRIPT = `<script>
 var R=JSON.parse(document.querySelector('[data-wk-data]').textContent);
 var JUMP=document.getElementById('jump');
 var PREFIX=JUMP.getAttribute('data-work-prefix')||'';
-var STRIPE={done:'done',in_progress:'prog',review:'prog',blocked:'blocked'};
 function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
-function stripe(s){return STRIPE[s]||'todo'}
-function chip(s){return '<span class="chip '+(s==='parked'?'parked':stripe(s))+'">'+esc((s||'unknown').replace(/_/g,' '))+'</span>'}
+function chip(r){var s=r.status,l=(s||'unknown').replace(/_/g,' ');if(r.cls==='wait')l+=' · waiting';if(r.cls==='stuck')l+=' · stuck';return '<span class="chip '+(s==='parked'?'parked':r.cls)+'">'+esc(l)+'</span>'}
 function card(id){var r=R[id];if(!r)return '<span class="tag">'+esc(id)+'</span>';
- if(r.kind==='initiative')return '<a class="card accent" href="'+esc(r.chain)+'"><div class="cid">'+esc(id)+'</div><div class="ctitle">'+esc(r.title)+'</div>'+chip(r.status)+'</a>';
- return '<a class="card '+stripe(r.status)+'" href="#'+esc(id)+'"><div class="cid">'+esc(id)+'</div><div class="ctitle">'+esc(r.title)+'</div><div class="cmeta"><span class="pri-'+esc(r.priority)+'">'+esc(r.priority)+'</span> · '+esc(r.initiative||'no initiative')+'</div>'+chip(r.status)+'</a>'}
+ if(r.kind==='initiative')return '<a class="card accent" href="'+esc(r.chain)+'"><div class="cid">'+esc(id)+'</div><div class="ctitle">'+esc(r.title)+'</div>'+chip(r)+'</a>';
+ return '<a class="card '+r.cls+'" href="#'+esc(id)+'"><div class="cid">'+esc(id)+'</div><div class="ctitle">'+esc(r.title)+'</div><div class="cmeta"><span class="pri-'+esc(r.priority)+'">'+esc(r.priority)+'</span> · '+esc(r.initiative||'no initiative')+'</div>'+chip(r)+'</a>'}
 function group(label,ids){if(!ids||!ids.length)return '';return '<div class="group-label">'+label+'</div><div class="side">'+ids.map(card).join('')+'</div>'}
 function render(){var id=decodeURIComponent(location.hash.slice(1)).toUpperCase(),out=document.getElementById('out'),r=R[id];
  if(!r||r.kind!=='work'){var act=Object.keys(R).filter(function(k){return R[k].kind==='work'&&R[k].status==='in_progress'});
@@ -594,7 +614,7 @@ function render(){var id=decodeURIComponent(location.hash.slice(1)).toUpperCase(
   document.getElementById('crumb').innerHTML='Type a work item id above, or pick one below.';return}
  var ini=r.initiative?R[r.initiative]:null;
  var iniHtml=!r.initiative?'<span data-wk-initiative="none">no initiative</span>':ini?'<span data-wk-initiative="'+esc(r.initiative)+'"><a href="'+esc(ini.chain)+'">'+esc(r.initiative)+'</a> · '+esc(ini.title)+'</span>':'<span data-wk-initiative="'+esc(r.initiative)+'">'+esc(r.initiative)+'</span>';
- var focus='<div class="focus"><div class="card '+stripe(r.status)+'"><div class="cid">'+esc(id)+'</div><div class="ctitle">'+esc(r.title)+'</div><div class="cmeta"><span class="pri-'+esc(r.priority)+'">'+esc(r.priority)+'</span> · '+esc(r.type)+' · updated '+esc(r.updated||'unknown')+' · <a href="'+esc(r.href)+'">open record</a></div><div class="cmeta">'+iniHtml+'</div>'+chip(r.status)+'</div></div>';
+ var focus='<div class="focus"><div class="card '+r.cls+'"><div class="cid">'+esc(id)+'</div><div class="ctitle">'+esc(r.title)+'</div><div class="cmeta"><span class="pri-'+esc(r.priority)+'">'+esc(r.priority)+'</span> · '+esc(r.type)+' · updated '+esc(r.updated||'unknown')+' · <a href="'+esc(r.href)+'">open record</a></div><div class="cmeta">'+iniHtml+'</div>'+chip(r)+'</div></div>';
  var n=r.neighbors,h='',g;
  g=group('Depends on · blocked by',n.dependsOn);if(g)h+=g+'<div class="arrow-down"></div>';
  h+=focus;
@@ -637,6 +657,9 @@ export function buildPages(input: PageBuildInput): Map<string, string> {
     .filter(r => r.prefix === input.initiativePrefix && hasIdShape(r.id, input.initiativePrefix))
     .sort((a, b) => compareIds(a.id, b.id));
   const byId = new Map(input.records.map(r => [r.id, r]));
+  const projection = buildDependencyProjection(
+    input.records.map(r => ({ id: r.id, status: r.status, depends_on: r.depends_on, blocks: r.blocks })),
+  );
 
   const ctx: BuildContext = {
     generatedDir,
@@ -644,6 +667,8 @@ export function buildPages(input: PageBuildInput): Map<string, string> {
     workItems,
     initiatives,
     recordsWhere: predicate => input.records.filter(predicate).map(r => r.id),
+    blockedBy: new Map(projection.nodes.map(n => [n.id, n.blocked_by])),
+    inCycle: new Set(projection.diagnostics.filter(d => d.code === 'cycle').flatMap(d => d.ids)),
   };
 
   const pages = new Map<string, string>();

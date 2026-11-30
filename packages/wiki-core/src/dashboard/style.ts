@@ -31,6 +31,7 @@ html[data-theme="light"]{
   --accent-bg:rgba(184,116,10,.10);
   --pri-critical:#d42a2a; --pri-high:#c95a0f; --pri-medium:#8f7a12;
 }
+html[data-theme]{--stuck:color-mix(in srgb, var(--pri-high) 55%, var(--ink-3))}
 *{margin:0;padding:0;box-sizing:border-box}
 body{
   background:var(--bg); color:var(--ink); font-family:var(--mono);
@@ -73,6 +74,9 @@ h1{font-family:var(--sans); font-size:24px; font-weight:750; letter-spacing:-.02
 .card::before{content:''; position:absolute; left:0; top:0; bottom:0; width:3px; background:var(--c)}
 .card.done{--c:var(--done)} .card.prog{--c:var(--prog)} .card.blocked{--c:var(--blocked)}
 .card.accent{--c:var(--accent)} .card.todo{--c:var(--border-strong)}
+.card.wait{--c:var(--ink-3)}
+.card.stuck{--c:var(--stuck)}
+.card.closed{--c:var(--border)}
 a.card:hover{border-color:var(--border-strong)}
 .cid{font-family:var(--mono); font-weight:700; color:var(--accent); font-size:13px}
 .ctitle{font-family:var(--sans); font-size:14px; font-weight:600; color:var(--ink); margin-top:6px; line-height:1.5;
@@ -86,6 +90,10 @@ a.card:hover{border-color:var(--border-strong)}
 .chip.prog{color:var(--prog); background:var(--prog-bg); border:1px solid color-mix(in srgb, var(--prog) 34%, transparent)}
 .chip.blocked{color:var(--blocked); background:var(--blocked-bg); border:1px solid color-mix(in srgb, var(--blocked) 34%, transparent)}
 .chip.todo{color:var(--ink-2); background:var(--surface-2); border:1px solid var(--border-strong)}
+.chip.wait{color:var(--ink-2); background:var(--surface-2); border:1px dashed var(--ink-3)}
+.chip.stuck{color:var(--stuck); background:var(--surface-2); border:1px dashed var(--stuck)}
+.chip.closed{color:var(--ink-3); background:transparent; border:1px solid var(--border)}
+.chip.closed::before{background:transparent; border:1.5px solid currentColor; box-sizing:border-box}
 .chip.parked{color:var(--ink-3); background:var(--surface); border:1px solid var(--border)}
 .arrow-down{position:relative; width:2px; height:24px; background:var(--border-strong); margin:8px auto 14px}
 .arrow-down::after{content:''; position:absolute; left:50%; bottom:-6px; transform:translateX(-50%); border:5px solid transparent; border-top-color:var(--border-strong)}
@@ -94,7 +102,7 @@ a.card:hover{border-color:var(--border-strong)}
 .gate{margin-top:12px; border:1.5px dashed var(--border-strong); background:var(--surface-2); border-radius:var(--r); padding:8px 14px; font-size:11.5px; color:var(--ink-2); text-align:center}
 .gate b{color:var(--ink); letter-spacing:.08em; text-transform:uppercase; font-size:10.5px}
 .parked-strip{background:var(--surface); border:1px solid var(--border); border-radius:var(--r); padding:10px 14px; color:var(--ink-3); font-size:11.5px; line-height:1.7; opacity:.75}
-.section.parked .section-title{opacity:.75}
+.section.parked .section-title, .section.parked .toc{opacity:.75}
 .strip a{color:var(--ink-2); text-decoration:none; margin-right:8px; white-space:nowrap}
 .strip a:hover{color:var(--accent)}
 .empty{font-size:11.5px; color:var(--ink-3)}
@@ -108,6 +116,9 @@ a.card:hover{border-color:var(--border-strong)}
 .toc-row:hover span:last-child{color:var(--ink)}
 .dot{width:7px; height:7px; border-radius:50%; flex:none; background:var(--border-strong)}
 .dot.done{background:var(--done)} .dot.prog{background:var(--prog)} .dot.blocked{background:var(--blocked)}
+.dot.wait{background:transparent; border:1.5px dashed var(--ink-3)}
+.dot.stuck{background:transparent; border:1.5px dashed var(--stuck)}
+.dot.closed{background:transparent; border:1.5px solid var(--ink-3)}
 .focus{max-width:760px; margin:0 auto}
 .focus .ctitle{font-size:17px; -webkit-line-clamp:unset; display:block}
 .group-label{font-size:10.5px; letter-spacing:.14em; text-transform:uppercase; color:var(--ink-3); text-align:center; margin:4px 0 8px}

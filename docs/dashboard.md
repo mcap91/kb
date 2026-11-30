@@ -9,10 +9,27 @@ the five standard views. A repo with the wiki layer only gets the five views and
 
 | Page | What it shows |
 |------|---------------|
-| `wiki/dashboard/generated/index.html` | Every initiative, one line each, in three boxes: in progress, to do, done. A color legend and links to the critical path, `chain.md` and the work item page |
+| `wiki/dashboard/generated/index.html` | Every initiative, one line each, in three boxes: in progress, to do, done, plus a Parked box when an initiative is parked. A color legend and links to the critical path, `chain.md` and the work item page |
 | `wiki/dashboard/generated/critical-path.html` | Each critical path in `chain.md`: its stages in build order, an open count and gate per stage, a card per work item. Written only when `chain.md` has a critical path |
 | `wiki/dashboard/generated/IN/IN-XXXX.html` | One initiative: the Next box, the Done strip, its chain of stages from `chain.md`, the open work items no stage names, and the Parked strip |
 | `wiki/dashboard/generated/wk.html` | Type a work item id or number to see it with its initiative and its neighbors: depends on, blocks, related, and the nearest open ids of the same initiative. "open record" opens the record's markdown file |
+
+### Colors
+
+| Look | Meaning |
+|------|---------|
+| Blue | In progress or in review |
+| Green | Done |
+| Grey | To do, and nothing it depends on is unfinished |
+| Grey strip, dashed chip "todo · waiting", dashed ring | A to-do or inbox work item that depends on open work, parked work included. It is ready once that work is done |
+| Muted orange strip, dashed chip "todo · stuck", dashed ring | A to-do or inbox work item whose dependency can never finish: it is closed, has no record, or sits on a dependency cycle. A person must fix the record. `wk.html` shows which dependency |
+| Red | The record's status is `blocked`. Only this status is red |
+| Hollow grey ring | Closed, not done: `cancelled`, `deprecated`, `superseded`, `wont_do` or `duplicate`. In the index Done box, closed rows come after done rows |
+| Dim box or strip | Parked: on hold, still open, can resume |
+
+Waiting and stuck come from the records on every `generate`; no one sets them and the record keeps its
+status. A dependency is written either way round: `depends_on: [WK-A]` on WK-B, or `blocks: [WK-B]` on
+WK-A. Both count the same, here and in `wiki lint`. The Next box shows the same word as the card.
 
 Open `index.html` in a browser or in an editor preview. Every page links to the others with relative
 links, has a light/dark button, and loads nothing from the network.
@@ -95,3 +112,6 @@ The code lives in `packages/wiki-core/src/dashboard/`:
 Tests in `tests/wiki-dashboard.test.ts` read the `data-` attributes and the text of the pages, never CSS
 or class names, so a change of look needs no test change. After a change, run
 `npm run wiki -- generate --dir <repo>` and reload the page.
+
+A running kb wiki MCP server keeps the code it loaded at start. Until each client session reconnects it
+(`/mcp` in Claude Code, or a new session), its `generate` writes the old pages over the new ones.

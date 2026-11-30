@@ -342,6 +342,63 @@ describe('index.html', () => {
     expect(section(html, 'data-box="done"')).toContain('none');
   });
 
+  it('lists done initiatives before closed ones, and the legend names waiting and closed', async () => {
+    const repo = await planningRepo();
+    for (const [id, status] of [
+      ['IN-0001', 'deprecated'],
+      ['IN-0002', 'done'],
+      ['IN-0003', 'cancelled'],
+      ['IN-0004', 'done'],
+    ] as Array<[string, string]>) {
+      writeRecord(repo.dir, `wiki/initiatives/${id}.md`, {
+        id,
+        title: id,
+        status,
+        type: 'initiative',
+        updated: '2026-11-01',
+      });
+    }
+    await generate({ dir: repo.dir });
+    const html = read(repo.dir, 'wiki/dashboard/generated/index.html');
+    // A closed initiative was not delivered, so it sits below the delivered ones.
+    expect(boxRows(section(html, 'data-box="done"')).map(r => r.id)).toEqual(['IN-0002', 'IN-0004', 'IN-0001', 'IN-0003']);
+    const legend = div(html, 'data-legend');
+    expect(legend).toContain('waiting on a dependency');
+    expect(legend).toContain('closed, not done');
+  });
+
+  it('puts a parked initiative in its own Parked box, not in To do, and shows no Parked box when none is parked', async () => {
+    const repo = await planningRepo();
+    for (const [id, status] of [
+      ['IN-0001', 'todo'],
+      ['IN-0002', 'parked'],
+    ] as Array<[string, string]>) {
+      writeRecord(repo.dir, `wiki/initiatives/${id}.md`, {
+        id,
+        title: id,
+        status,
+        type: 'initiative',
+        updated: '2026-11-01',
+      });
+    }
+    await generate({ dir: repo.dir });
+    let html = read(repo.dir, 'wiki/dashboard/generated/index.html');
+    expect(boxRows(section(html, 'data-box="todo"')).map(r => r.id)).toEqual(['IN-0001']);
+    expect(boxRows(section(html, 'data-box="parked"')).map(r => r.id)).toEqual(['IN-0002']);
+    expect(html.indexOf('data-box="done"')).toBeLessThan(html.indexOf('data-box="parked"'));
+
+    writeRecord(repo.dir, 'wiki/initiatives/IN-0002.md', {
+      id: 'IN-0002',
+      title: 'IN-0002',
+      status: 'todo',
+      type: 'initiative',
+      updated: '2026-11-01',
+    });
+    await generate({ dir: repo.dir });
+    html = read(repo.dir, 'wiki/dashboard/generated/index.html');
+    expect(html).not.toContain('data-box="parked"');
+  });
+
   it('links ../chain.md only when the file exists', async () => {
     const withChain = await planningRepo();
     writeRecord(withChain.dir, 'wiki/initiatives/IN-0001.md', {
@@ -1228,6 +1285,108 @@ Gate: the second gate
     expect(html).not.toContain('data-chain>');
     expect(html).not.toContain('data-off-chain');
     expect(section(html, 'data-band="To do"')).toContain('data-wk="WK-0001"');
+  });
+
+  it('marks a to-do work item with an open dependency as waiting, and never a blocked one', async () => {
+    const repo = await planningRepo();
+    writeRecord(repo.dir, 'wiki/initiatives/IN-0001.md', {
+      id: 'IN-0001',
+      title: 'One',
+      status: 'in_progress',
+      type: 'initiative',
+      updated: '2026-11-01',
+    });
+    for (const [id, status, dependsOn] of [
+      ['WK-0001', 'in_progress', []],
+      ['WK-0002', 'todo', ['WK-0001']],
+      ['WK-0003', 'blocked', ['WK-0001']],
+      ['WK-0004', 'done', []],
+      ['WK-0005', 'todo', ['WK-0004']],
+    ] as Array<[string, string, string[]]>) {
+      writeRecord(repo.dir, `wiki/issues/${id}.md`, {
+        id,
+        title: `Title ${id}`,
+        status,
+        type: 'feature',
+        updated: '2026-11-01',
+        initiative: 'IN-0001',
+        depends_on: dependsOn,
+      });
+    }
+    chain(repo.dir, '---\nupdated: 2026-11-18\n---\n\n## IN-0001 — One\n\n### S1\n- WK-0001\n- WK-0002\n- WK-0003\n- WK-0005\n');
+    await generate({ dir: repo.dir });
+    const html = read(repo.dir, 'wiki/dashboard/generated/IN/IN-0001.html');
+    const waiting = [...html.matchAll(/data-wk="([^"]+)" data-status="[^"]*" data-waiting="true"/g)].map(m => m[1]);
+    // WK-0003 carries status blocked; WK-0005 depends only on a done item.
+    expect(waiting).toEqual(['WK-0002']);
+    // The chip keeps the record status and adds the derived wait.
+    const chainSection = section(html, 'data-chain');
+    expect(element(chainSection, 'data-wk="WK-0002"', 'a')).toContain('todo · waiting');
+    expect(element(chainSection, 'data-wk="WK-0003"', 'a')).not.toContain('waiting');
+
+    const data = wkData(read(repo.dir, 'wiki/dashboard/generated/wk.html'));
+    expect(data['WK-0002'].cls).toBe('wait');
+    expect(data['WK-0003'].cls).toBe('blocked');
+    expect(data['WK-0005'].cls).toBe('todo');
+  });
+
+  it('marks a work item stuck when a dependency is closed, missing or on a cycle, and reads blocks backwards', async () => {
+    const repo = await planningRepo();
+    writeRecord(repo.dir, 'wiki/initiatives/IN-0001.md', {
+      id: 'IN-0001',
+      title: 'One',
+      status: 'in_progress',
+      type: 'initiative',
+      updated: '2026-11-01',
+    });
+    const items: Array<[string, string, string[], string[]]> = [
+      ['WK-0001', 'cancelled', [], []],
+      ['WK-0002', 'todo', ['WK-0001'], []],
+      ['WK-0003', 'todo', ['WK-0999'], []],
+      ['WK-0004', 'in_progress', [], ['WK-0005']],
+      ['WK-0005', 'todo', [], []],
+      ['WK-0006', 'parked', [], []],
+      ['WK-0007', 'todo', ['WK-0006'], []],
+      ['WK-0008', 'todo', ['WK-0009'], []],
+      ['WK-0009', 'todo', ['WK-0008'], []],
+    ];
+    for (const [id, status, dependsOn, blocks] of items) {
+      writeRecord(repo.dir, `wiki/issues/${id}.md`, {
+        id,
+        title: `Title ${id}`,
+        status,
+        type: 'feature',
+        updated: '2026-11-01',
+        initiative: 'IN-0001',
+        depends_on: dependsOn,
+        blocks,
+      });
+    }
+    chain(
+      repo.dir,
+      '---\nupdated: 2026-11-18\n---\n\n## IN-0001 — One\n\n### S1\n- WK-0002\n- WK-0003\n- WK-0004\n- WK-0005\n- WK-0007\n- WK-0008\n- WK-0009\n',
+    );
+    await generate({ dir: repo.dir });
+    const html = read(repo.dir, 'wiki/dashboard/generated/IN/IN-0001.html');
+    const chainSection = section(html, 'data-chain');
+    const marked = (attr: string): string[] =>
+      [...chainSection.matchAll(new RegExp(`data-wk="([^"]+)" data-status="[^"]*" ${attr}="true"`, 'g'))].map(m => m[1]);
+    // Closed, missing and cyclic dependencies can never finish; open ones, parked included, can.
+    expect(marked('data-stuck')).toEqual(['WK-0002', 'WK-0003', 'WK-0008', 'WK-0009']);
+    expect(marked('data-waiting')).toEqual(['WK-0005', 'WK-0007']);
+    const card = (id: string): string => element(chainSection, `data-wk="${id}"`, 'a');
+    expect(card('WK-0002')).toContain('todo · stuck');
+    expect(card('WK-0005')).toContain('todo · waiting');
+    // chain.md gives the order; a card names no dependency, so no second order can drift.
+    for (const id of ['WK-0002', 'WK-0003', 'WK-0005', 'WK-0007', 'WK-0008']) {
+      expect(div(card(id), 'class="cmeta"')).not.toMatch(/WK-\d{4}/);
+    }
+    // The Next box shows the same word as the card.
+    expect(element(html, 'data-next', 'div')).toContain('todo · stuck');
+
+    const data = wkData(read(repo.dir, 'wiki/dashboard/generated/wk.html'));
+    expect(data['WK-0002'].cls).toBe('stuck');
+    expect(data['WK-0005'].cls).toBe('wait');
   });
 });
 

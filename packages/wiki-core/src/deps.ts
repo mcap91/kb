@@ -132,8 +132,29 @@ function detectCycles(
 }
 
 /**
- * Compute per-node ready/blocked/done state from `depends_on` edges, plus structural
- * cycle detection.
+ * `X.blocks: [Y]` and `Y.depends_on: [X]` are one edge written from either end. Fold
+ * every `blocks` entry into its target's `depends_on` (own entries first, each id once).
+ * A `blocks` entry naming an unknown id adds nothing; BROKEN_REFERENCE reports it.
+ */
+function withBlocksEdges(nodes: DependencyNode[]): DependencyNode[] {
+  const extra = new Map<string, string[]>();
+  for (const n of nodes) {
+    for (const target of n.blocks ?? []) {
+      if (target === n.id) continue;
+      const list = extra.get(target) ?? [];
+      list.push(n.id);
+      extra.set(target, list);
+    }
+  }
+  return nodes.map(n => ({
+    ...n,
+    depends_on: [...new Set([...(n.depends_on ?? []), ...(extra.get(n.id) ?? [])])],
+  }));
+}
+
+/**
+ * Compute per-node ready/blocked/done state from `depends_on` edges (and the reverse of
+ * `blocks` edges), plus structural cycle detection.
  *
  * Split: `done` if status is in `satisfiedStatuses`; else `blocked` if any dependency
  * edge is unsatisfied; else `ready`. Cycle members always end up `blocked` (with a
@@ -141,10 +162,11 @@ function detectCycles(
  * a structural cycle is never actually resolvable.
  */
 export function buildDependencyProjection(
-  nodes: DependencyNode[],
+  input: DependencyNode[],
   opts?: BuildDependencyProjectionOpts,
 ): DependencyProjection {
   const satisfiedStatuses = opts?.satisfiedStatuses ?? DEFAULT_SATISFIED_STATUSES;
+  const nodes = withBlocksEdges(input);
   const byId = new Map(nodes.map(n => [n.id, n]));
   const { cycleMembers, diagnostics } = detectCycles(nodes);
 
