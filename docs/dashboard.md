@@ -31,6 +31,15 @@ Waiting and stuck come from the records on every `generate`; no one sets them an
 status. A dependency is written either way round: `depends_on: [WK-A]` on WK-B, or `blocks: [WK-B]` on
 WK-A. Both count the same, here and in `wiki lint`. The Next box shows the same word as the card.
 
+### Slice count
+
+A work item card shows how many slices the work item has, for example "3 slices", to show the size of the
+work. Code counts the rows of the work item's `## Slices` table and leaves out closed rows (`cancelled` and
+the other closed statuses). A row's status does not change the count otherwise: it is the size of the
+work, not its progress. A work item with no `## Slices` table shows no count. So does one whose table
+`wiki lint` rejects; lint names the cause. The count needs no dispatch layer: if the table is there, it is
+counted.
+
 Open `index.html` in a browser or in an editor preview. Every page links to the others with relative
 links, has a light/dark button, and loads nothing from the network.
 

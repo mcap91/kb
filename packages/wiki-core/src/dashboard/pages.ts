@@ -1,4 +1,5 @@
 import * as path from 'node:path';
+import { readSlices } from '../body-table.js';
 import { buildDependencyProjection, type BlockedBy } from '../deps.js';
 import { chainIds, type Chain, type ChainDocData } from './chain-doc.js';
 import type { DashboardRecord } from './types.js';
@@ -117,6 +118,23 @@ interface BuildContext {
   blockedBy: Map<string, BlockedBy[]>;
   /** Records on a dependency cycle. */
   inCycle: Set<string>;
+  /** Slice count per work item with a readable `## Slices` table. */
+  slices: Map<string, number>;
+}
+
+/**
+ * The size of a work item: its `## Slices` rows, closed rows not counted. A work
+ * item with no table, or a table `wiki lint` rejects, has no count; lint reports
+ * the broken table with its cause.
+ */
+function sliceCount(record: DashboardRecord): number | undefined {
+  const rows = readSlices(record.body);
+  if (!rows.ok || rows.data.length === 0) return undefined;
+  return rows.data.filter(row => !isClosedStatus(row.status)).length;
+}
+
+function slicesLabel(count: number): string {
+  return count === 1 ? '1 slice' : `${count} slices`;
 }
 
 /** The link to a record's markdown file from a page directory. */
@@ -142,6 +160,8 @@ function workCard(ctx: BuildContext, record: DashboardRecord, href: string, meta
   const cls = workClass(ctx, record);
   const priority = record.priority ?? '';
   const meta = [`<span class="pri-${escapeHtml(priority)}">${escapeHtml(priority)}</span>`, ...metaTail];
+  const slices = ctx.slices.get(record.id);
+  if (slices !== undefined) meta.push(`<span data-slices="${slices}">${slicesLabel(slices)}</span>`);
   const look = cls === 'wait' ? ' data-waiting="true"' : cls === 'stuck' ? ' data-stuck="true"' : '';
   return (
     `<a class="card ${cls}" data-wk="${escapeHtml(record.id)}" data-status="${escapeHtml(record.status)}"${look} href="${escapeHtml(href)}">` +
@@ -574,6 +594,7 @@ function buildWkData(input: PageBuildInput, ctx: BuildContext): Record<string, u
         title: record.title,
         status: record.status,
         cls: workClass(ctx, record),
+        slices: ctx.slices.get(record.id) ?? null,
         href: recordHref(ctx.generatedDir, record),
         priority: record.priority ?? null,
         type: record.itemType ?? null,
@@ -604,9 +625,10 @@ var JUMP=document.getElementById('jump');
 var PREFIX=JUMP.getAttribute('data-work-prefix')||'';
 function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
 function chip(r){var s=r.status,l=(s||'unknown').replace(/_/g,' ');if(r.cls==='wait')l+=' · waiting';if(r.cls==='stuck')l+=' · stuck';return '<span class="chip '+(s==='parked'?'parked':r.cls)+'">'+esc(l)+'</span>'}
+function sl(r){return r.slices==null?'':' · '+r.slices+(r.slices===1?' slice':' slices')}
 function card(id){var r=R[id];if(!r)return '<span class="tag">'+esc(id)+'</span>';
  if(r.kind==='initiative')return '<a class="card accent" href="'+esc(r.chain)+'"><div class="cid">'+esc(id)+'</div><div class="ctitle">'+esc(r.title)+'</div>'+chip(r)+'</a>';
- return '<a class="card '+r.cls+'" href="#'+esc(id)+'"><div class="cid">'+esc(id)+'</div><div class="ctitle">'+esc(r.title)+'</div><div class="cmeta"><span class="pri-'+esc(r.priority)+'">'+esc(r.priority)+'</span> · '+esc(r.initiative||'no initiative')+'</div>'+chip(r)+'</a>'}
+ return '<a class="card '+r.cls+'" href="#'+esc(id)+'"><div class="cid">'+esc(id)+'</div><div class="ctitle">'+esc(r.title)+'</div><div class="cmeta"><span class="pri-'+esc(r.priority)+'">'+esc(r.priority)+'</span> · '+esc(r.initiative||'no initiative')+esc(sl(r))+'</div>'+chip(r)+'</a>'}
 function group(label,ids){if(!ids||!ids.length)return '';return '<div class="group-label">'+label+'</div><div class="side">'+ids.map(card).join('')+'</div>'}
 function render(){var id=decodeURIComponent(location.hash.slice(1)).toUpperCase(),out=document.getElementById('out'),r=R[id];
  if(!r||r.kind!=='work'){var act=Object.keys(R).filter(function(k){return R[k].kind==='work'&&R[k].status==='in_progress'});
@@ -614,7 +636,7 @@ function render(){var id=decodeURIComponent(location.hash.slice(1)).toUpperCase(
   document.getElementById('crumb').innerHTML='Type a work item id above, or pick one below.';return}
  var ini=r.initiative?R[r.initiative]:null;
  var iniHtml=!r.initiative?'<span data-wk-initiative="none">no initiative</span>':ini?'<span data-wk-initiative="'+esc(r.initiative)+'"><a href="'+esc(ini.chain)+'">'+esc(r.initiative)+'</a> · '+esc(ini.title)+'</span>':'<span data-wk-initiative="'+esc(r.initiative)+'">'+esc(r.initiative)+'</span>';
- var focus='<div class="focus"><div class="card '+r.cls+'"><div class="cid">'+esc(id)+'</div><div class="ctitle">'+esc(r.title)+'</div><div class="cmeta"><span class="pri-'+esc(r.priority)+'">'+esc(r.priority)+'</span> · '+esc(r.type)+' · updated '+esc(r.updated||'unknown')+' · <a href="'+esc(r.href)+'">open record</a></div><div class="cmeta">'+iniHtml+'</div>'+chip(r)+'</div></div>';
+ var focus='<div class="focus"><div class="card '+r.cls+'"><div class="cid">'+esc(id)+'</div><div class="ctitle">'+esc(r.title)+'</div><div class="cmeta"><span class="pri-'+esc(r.priority)+'">'+esc(r.priority)+'</span>'+esc(sl(r))+' · '+esc(r.type)+' · updated '+esc(r.updated||'unknown')+' · <a href="'+esc(r.href)+'">open record</a></div><div class="cmeta">'+iniHtml+'</div>'+chip(r)+'</div></div>';
  var n=r.neighbors,h='',g;
  g=group('Depends on · blocked by',n.dependsOn);if(g)h+=g+'<div class="arrow-down"></div>';
  h+=focus;
@@ -669,6 +691,12 @@ export function buildPages(input: PageBuildInput): Map<string, string> {
     recordsWhere: predicate => input.records.filter(predicate).map(r => r.id),
     blockedBy: new Map(projection.nodes.map(n => [n.id, n.blocked_by])),
     inCycle: new Set(projection.diagnostics.filter(d => d.code === 'cycle').flatMap(d => d.ids)),
+    slices: new Map(
+      workItems.flatMap(w => {
+        const count = sliceCount(w);
+        return count === undefined ? [] : [[w.id, count] as [string, number]];
+      }),
+    ),
   };
 
   const pages = new Map<string, string>();

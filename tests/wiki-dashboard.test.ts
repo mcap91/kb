@@ -1330,6 +1330,46 @@ Gate: the second gate
     expect(data['WK-0005'].cls).toBe('todo');
   });
 
+  it('shows how many slices a work item has, closed slices not counted, and nothing without a Slices table', async () => {
+    const repo = await planningRepo();
+    writeRecord(repo.dir, 'wiki/initiatives/IN-0001.md', {
+      id: 'IN-0001',
+      title: 'One',
+      status: 'in_progress',
+      type: 'initiative',
+      updated: '2026-11-01',
+    });
+    const table = (statuses: string[]): string =>
+      '## Slices\n\n| id | title | write_scope | depends_on | validation | status |\n|----|-------|-------------|------------|------------|--------|\n' +
+      statuses.map((status, i) => `| s${i + 1} | Slice ${i + 1} | a.ts | | npm test | ${status} |`).join('\n') +
+      '\n';
+    const bodies: Array<[string, string]> = [
+      ['WK-0001', table(['done', 'todo', 'cancelled', 'in_progress'])],
+      ['WK-0002', table(['todo'])],
+      ['WK-0003', '## Objective\n\nNo slices here.\n'],
+    ];
+    for (const [id, body] of bodies) {
+      writeRecord(
+        repo.dir,
+        `wiki/issues/${id}.md`,
+        { id, title: `Title ${id}`, status: 'todo', type: 'feature', updated: '2026-11-01', initiative: 'IN-0001' },
+        body,
+      );
+    }
+    chain(repo.dir, '---\nupdated: 2026-11-18\n---\n\n## IN-0001 — One\n\n### S1\n- WK-0001\n- WK-0002\n- WK-0003\n');
+    await generate({ dir: repo.dir });
+    const chainSection = section(read(repo.dir, 'wiki/dashboard/generated/IN/IN-0001.html'), 'data-chain');
+    const card = (id: string): string => element(chainSection, `data-wk="${id}"`, 'a');
+    // A slice's status does not change the count: the count is the size of the work, not its progress.
+    expect(card('WK-0001')).toContain('<span data-slices="3">3 slices</span>');
+    expect(card('WK-0002')).toContain('<span data-slices="1">1 slice</span>');
+    expect(card('WK-0003')).not.toContain('data-slices');
+
+    const data = wkData(read(repo.dir, 'wiki/dashboard/generated/wk.html'));
+    expect(data['WK-0001'].slices).toBe(3);
+    expect(data['WK-0003'].slices).toBeNull();
+  });
+
   it('marks a work item stuck when a dependency is closed, missing or on a cycle, and reads blocks backwards', async () => {
     const repo = await planningRepo();
     writeRecord(repo.dir, 'wiki/initiatives/IN-0001.md', {
