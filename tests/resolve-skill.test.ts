@@ -74,6 +74,12 @@ describe('contract/skills/resolve/SKILL.md', () => {
     // WK-0240 operator ruling 2026-11-02, option (a): the skill must tell the agent not to run a command to find its session id
     expect(skillText).toContain('Do not run a command to find it');
   });
+
+  it('Rules step in step 3 names both the engineering guidelines doc and the repo\'s own rules file, with no either/or', () => {
+    expect(skillText).toContain('docs/kb/engineering_guidelines.md');
+    expect(skillText).toContain("the repo's own rules file, `AGENTS.md` / `CLAUDE.md`");
+    expect(skillText).not.toContain("else the repo's rules file");
+  });
 });
 
 describe('contract/roles/planner.md', () => {

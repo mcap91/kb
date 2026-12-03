@@ -197,6 +197,24 @@ async function writeRunState(runDir: string, overrides: Record<string, unknown> 
   });
 }
 
+// kb's AGENTS.md ("No wiki language outside the wiki"): a record id in a code comment is not
+// provenance, it's wiki language leaking into code. Pins that the RULES_READ_FIRST_ENTRIES
+// comment says what the code does, with no record id.
+describe('derive-review.ts source comments', () => {
+  it('the RULES_READ_FIRST_ENTRIES comment names no wiki record id', async () => {
+    const source = await readFile(
+      join(__dirname, '..', 'packages', 'dispatch-core', 'src', 'derive-review.ts'),
+      'utf-8',
+    );
+    const declIdx = source.indexOf('const RULES_READ_FIRST_ENTRIES');
+    expect(declIdx).toBeGreaterThan(-1);
+    const commentStart = source.lastIndexOf('/**', declIdx);
+    expect(commentStart).toBeGreaterThan(-1);
+    const comment = source.slice(commentStart, declIdx);
+    expect(comment).not.toMatch(/\b(WK|IN|DEC|SRC|PLN|VAL|HO)-\d{4}\b/);
+  });
+});
+
 describe('deriveReview — WK-0132 Slice 2', () => {
   let tempDir: string;
 
