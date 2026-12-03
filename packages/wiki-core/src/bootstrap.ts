@@ -383,7 +383,7 @@ export async function bootstrap(
   }
 
   // 5. Write the managed skill, role, and doc copies whose layer is active
-  // (write-if-absent, templates pattern; WK-0261 s3 skills, s6 roles; WK-0369 s1 docs).
+  // (write-if-absent, templates pattern).
   const copiesResult = getManagedCopies();
   if (copiesResult.ok) {
     for (const copy of copiesResult.data) {

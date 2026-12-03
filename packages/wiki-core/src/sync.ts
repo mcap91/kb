@@ -467,7 +467,7 @@ export async function sync(opts: SyncOpts): Promise<Result<SyncResult>> {
 
   // 3. Sync the managed skill, role, and doc copies whose layer is active (byte-identical,
   // overwritten on drift — the templates pattern); run the same delete pass for a
-  // copy whose layer is inactive, then prune its folder once empty (WK-0261 s3, s6; WK-0369 s1).
+  // copy whose layer is inactive, then prune its folder once empty.
   const copiesResult = getManagedCopies();
   if (!copiesResult.ok) {
     return fail('CONTRACT_NOT_FOUND', `Failed to read skills and roles: ${copiesResult.message}`);

@@ -260,9 +260,8 @@ export function managedCopyLayer(manifest: WikiManifest, copy: ManagedCopy): Con
  * Every managed copy kb can write: each `contract/skills/<name>/` file into
  * `.claude/skills/<name>/` and `.agents/skills/<name>/`, each
  * `contract/roles/<role>.md` into `.claude/commands/<role>.md` (Claude) and
- * `.agents/skills/<role>/SKILL.md` (Codex) — one source per role (WK-0261 row 14) —
- * and `contract/engineering_guidelines.md` into `docs/kb/engineering_guidelines.md`
- * (WK-0369 s1).
+ * `.agents/skills/<role>/SKILL.md` (Codex) — one source per role (WK-0261 row 14).
+ * It also writes `contract/engineering_guidelines.md` into `docs/kb/engineering_guidelines.md`.
  */
 export function getManagedCopies(): Result<ManagedCopy[]> {
   const skillsResult = getSkillSources();
