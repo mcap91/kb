@@ -70,7 +70,7 @@ back in after.
 The managed block carries the kb-wiki section always. While the planning layer is active
 (`init-planning`, or `wiki/.dispatch/` present), the block carries a pointer to
 `docs/engineering_guidelines.md` — the engineering rules themselves live in that doc, written and
-overwritten by `sync-contract`/`bootstrap`, not in the block — plus the roles footer. The kb-dispatch
+overwritten by `sync-contract`/`bootstrap`, not in the block — plus the roles section. The kb-dispatch
 section appears on the next sync after `init-dispatch` has created `wiki/.dispatch/` — removing that
 directory removes the section (and the `.mcp.json` `kb-dispatch` entry) on the next sync.
 

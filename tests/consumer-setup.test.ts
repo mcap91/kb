@@ -744,15 +744,15 @@ describe('ensureGitignoreEntries', () => {
 // ---------------------------------------------------------------------------
 
 describe('getAgentInstructionsSections', () => {
-  it('returns the four sections in order wiki, dispatch, guidelines, footer; dispatch requires dispatch, guidelines and footer require planning', () => {
+  it('returns the four sections in order wiki, roles, guidelines, dispatch; roles and guidelines require planning, dispatch requires dispatch', () => {
     const result = getAgentInstructionsSections();
     expect(result.ok).toBe(true);
     if (result.ok) {
-      expect(result.data.map(s => s.id)).toEqual(['wiki', 'dispatch', 'guidelines', 'footer']);
+      expect(result.data.map(s => s.id)).toEqual(['wiki', 'roles', 'guidelines', 'dispatch']);
       for (const section of result.data) {
         if (section.id === 'dispatch') {
           expect(section.requires).toBe('dispatch');
-        } else if (section.id === 'guidelines' || section.id === 'footer') {
+        } else if (section.id === 'roles' || section.id === 'guidelines') {
           expect(section.requires).toBe('planning');
         } else {
           expect(section.requires).toBeUndefined();

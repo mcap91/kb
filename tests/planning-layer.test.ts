@@ -37,7 +37,7 @@ if (!sectionsResult.ok) {
 
 const SECTIONS = Object.fromEntries(
   sectionsResult.data.map(section => [section.id, section.body]),
-) as Record<'wiki' | 'dispatch' | 'guidelines' | 'footer', string>;
+) as Record<'wiki' | 'roles' | 'guidelines' | 'dispatch', string>;
 
 interface McpConfig {
   mcpServers: Record<string, unknown>;
@@ -67,7 +67,7 @@ describe('planning layer (WK-0261 s1)', () => {
     tmp?.cleanup();
   });
 
-  it('(a) bootstrap alone emits the wiki section only — no guidelines, footer, or dispatch — and no kb-dispatch server', async () => {
+  it('(a) bootstrap alone emits the wiki section only — no roles, guidelines, or dispatch — and no kb-dispatch server', async () => {
     tmp = createTmpDir();
     const result = await bootstrap({ dir: tmp.dir, repo: 'test/planning-a' });
     expect(result.ok).toBe(true);
@@ -75,14 +75,14 @@ describe('planning layer (WK-0261 s1)', () => {
     const agents = readText(tmp.dir, 'AGENTS.md');
     expect(agents).toContain(SECTIONS.wiki);
     expect(agents).not.toContain(SECTIONS.guidelines);
-    expect(agents).not.toContain(SECTIONS.footer);
+    expect(agents).not.toContain(SECTIONS.roles);
     expect(agents).not.toContain(SECTIONS.dispatch);
 
     // CLAUDE.md is the thin redirect to AGENTS.md (not a second copy of the block).
     const claude = readText(tmp.dir, 'CLAUDE.md');
     expect(claude).toContain('@AGENTS.md');
     expect(claude).not.toContain(SECTIONS.guidelines);
-    expect(claude).not.toContain(SECTIONS.footer);
+    expect(claude).not.toContain(SECTIONS.roles);
     expect(claude).not.toContain(SECTIONS.dispatch);
 
     const mcp = readJson<McpConfig>(tmp.dir, '.mcp.json');
@@ -90,7 +90,7 @@ describe('planning layer (WK-0261 s1)', () => {
     expect(mcp.mcpServers['kb-dispatch']).toBeUndefined();
   });
 
-  it('(b) initPlanning then sync adds guidelines and footer, keeps dispatch absent, and leaves .mcp.json unchanged', async () => {
+  it('(b) initPlanning then sync adds roles and guidelines, keeps dispatch absent, and leaves .mcp.json unchanged', async () => {
     tmp = createTmpDir();
     expect((await bootstrap({ dir: tmp.dir, repo: 'test/planning-b' })).ok).toBe(true);
 
@@ -108,7 +108,7 @@ describe('planning layer (WK-0261 s1)', () => {
     const agents = readText(tmp.dir, 'AGENTS.md');
     expect(agents).toContain(SECTIONS.wiki);
     expect(agents).toContain(SECTIONS.guidelines);
-    expect(agents).toContain(SECTIONS.footer);
+    expect(agents).toContain(SECTIONS.roles);
     expect(agents).not.toContain(SECTIONS.dispatch);
 
     const mcpAfter = fs.readFileSync(path.join(tmp.dir, '.mcp.json'), 'utf-8');
@@ -139,7 +139,7 @@ describe('planning layer (WK-0261 s1)', () => {
     expect(managedBlock(readText(tmp.dir, 'AGENTS.md'))).toBe(agentsBefore);
     expect(managedBlock(readText(tmp.dir, 'CLAUDE.md'))).toBe(claudeBefore);
     expect(readText(tmp.dir, 'AGENTS.md')).not.toContain(SECTIONS.guidelines);
-    expect(readText(tmp.dir, 'AGENTS.md')).not.toContain(SECTIONS.footer);
+    expect(readText(tmp.dir, 'AGENTS.md')).not.toContain(SECTIONS.roles);
   });
 
   it('(d) wiki/.dispatch/ with no layers entry emits all four sections and the kb-dispatch server (dispatch implies planning)', async () => {
@@ -158,7 +158,7 @@ describe('planning layer (WK-0261 s1)', () => {
     expect(agents).toContain(SECTIONS.wiki);
     expect(agents).toContain(SECTIONS.dispatch);
     expect(agents).toContain(SECTIONS.guidelines);
-    expect(agents).toContain(SECTIONS.footer);
+    expect(agents).toContain(SECTIONS.roles);
 
     const mcp = readJson<McpConfig>(tmp.dir, '.mcp.json');
     expect(mcp.mcpServers['kb-wiki']).toBeDefined();

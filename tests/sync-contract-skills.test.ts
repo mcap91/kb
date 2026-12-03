@@ -419,8 +419,8 @@ describe('wiki-mcp sync-contract tool: warnings pass-through', () => {
   });
 });
 
-describe('shipped block text: footer clause (WK-0240 stage 2 fix-up, overseer ruling (ii))', () => {
-  it('the emitted block carries the nameless footer clause', () => {
+describe('shipped block text: roles section skills clause (WK-0240 stage 2 fix-up, overseer ruling (ii))', () => {
+  it('the emitted block carries the nameless skills clause', () => {
     const sectionsResult = getAgentInstructionsSections();
     expect(sectionsResult.ok).toBe(true);
     if (!sectionsResult.ok) return;

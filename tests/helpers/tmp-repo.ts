@@ -82,7 +82,7 @@ export async function createBootstrappedRepo(repo = 'test/repo'): Promise<TmpRep
 /**
  * Create a bootstrapped repo with the planning layer active (`init-planning` +
  * `sync-contract`), so planning-gated surfaces (escalation.md, the
- * `contract/skills/` repo copies, the guidelines/footer block sections) are
+ * `contract/skills/` repo copies, the roles/guidelines block sections) are
  * actually delivered by the real bootstrap/sync pipeline — used by tests that
  * exercise that delivery itself, as opposed to `createBootstrappedRepo`'s
  * bypass-the-gate convenience fixture.

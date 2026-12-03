@@ -319,7 +319,7 @@ export function getManagedCopies(): Result<ManagedCopy[]> {
  * `requires: 'dispatch'` means it is dropped when `wiki/.dispatch/` is absent.
  */
 export interface AgentInstructionsSection {
-  id: 'wiki' | 'dispatch' | 'guidelines' | 'footer';
+  id: 'wiki' | 'roles' | 'guidelines' | 'dispatch';
   requires?: 'planning' | 'dispatch';
   body: string;
 }
@@ -327,9 +327,9 @@ export interface AgentInstructionsSection {
 /** Fixed emission order for managed-block sections (WK-0229 ruling 14). */
 const AGENT_INSTRUCTIONS_SECTION_ORDER: Array<Pick<AgentInstructionsSection, 'id' | 'requires'>> = [
   { id: 'wiki' },
-  { id: 'dispatch', requires: 'dispatch' },
+  { id: 'roles', requires: 'planning' },
   { id: 'guidelines', requires: 'planning' },
-  { id: 'footer', requires: 'planning' },
+  { id: 'dispatch', requires: 'dispatch' },
 ];
 
 /**

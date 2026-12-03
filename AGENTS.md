@@ -36,6 +36,19 @@ implementation search with the initial retrieval pass.
 - If wiki records and code/tests disagree, report the mismatch rather than trusting a grep-first conclusion.
 - Graph: `npm run graph -- --dir <this repo>` extracts the deterministic import graph with the wiki-record overlay.
 
+## kb — roles and skills
+
+Roles arrive in this repo by `sync-contract`: `/planner` with the planning layer, `/orchestrator` and
+`/overseer` with the dispatch layer (in Codex, `$planner`, `$orchestrator`, `$overseer`).
+Skills arrive in this repo by `sync-contract`, never user-global. This block is managed by kb and
+overwritten on sync; this repo's own rules, environment registry, and where-code-goes map live below the
+end marker, where kb never writes.
+
+## Engineering guidelines
+
+Before you plan, write or review code, read `docs/engineering_guidelines.md`. It is how this repository
+plans and builds anything: when you ask "how should I approach this?", the answer is there.
+
 ## kb — dispatch
 
 - Dispatch is the multi-agent handoff protocol: author HOs (`create-handoff`), dispatch workers in the bwrap
@@ -61,17 +74,6 @@ implementation search with the initial retrieval pass.
   `write_scope` at dispatch (`DIRTY_REPO`). At merge, a staged change, or an uncommitted file that the merge
   changes (`DIRTY_REPO`). Never switch branch, stash or reset in a shared checkout.
 - Before you say that dispatch cannot do something, name the refusal code or the check you read.
-
-## Engineering guidelines
-
-Before you plan, write or review code, read `docs/engineering_guidelines.md`. It is how this repository
-plans and builds anything: when you ask "how should I approach this?", the answer is there.
-
-Roles arrive in this repo by `sync-contract`: `/planner` with the planning layer, `/orchestrator` and
-`/overseer` with the dispatch layer (in Codex, `$planner`, `$orchestrator`, `$overseer`).
-Skills arrive in this repo by `sync-contract`, never user-global. This block is managed by kb and
-overwritten on sync; this repo's own rules, environment registry, and where-code-goes map live below the
-end marker, where kb never writes.
 <!-- END kb-managed -->
 
 
