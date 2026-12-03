@@ -367,6 +367,12 @@ run, a session, or a failure; a new SRC is for a new outside source only.
 One fact goes in one record. Numbers come from logs and commands. Every row carries the capture date, the
 machine, and the kb commit.
 
+### Run metrics
+
+Every run that calls a model or an agent, and every pipeline run, records what `docs/run-metrics.md`
+lists: metrics, logs, transcripts and traces. This covers dispatch runs, eval runs and the seat chain.
+Read it before you spec, build or run one. A new metric goes into that page, not into a WK or a prompt.
+
 ### TypeScript Patterns
 
 - TypeScript, Node.js 20+, npm workspaces
