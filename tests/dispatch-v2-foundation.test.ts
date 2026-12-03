@@ -558,8 +558,9 @@ describe('assemble.ts — mechanical prompt assembly', () => {
   });
 
   // Why: WK-0270 Specification 6 — every code_review HO (derived or hand-authored) is told
-  // to check AGENTS.md rules as well as the acceptance criteria, and to name the rule.
-  it('code_review framing tells the reviewer to check AGENTS.md rules and name the rule in each finding', async () => {
+  // to check the engineering guidelines doc's rules as well as the acceptance criteria, and
+  // to name the rule (the doc replaces the inline AGENTS.md rule text).
+  it("code_review framing tells the reviewer to check docs/kb/engineering_guidelines.md rules and name the rule in each finding", async () => {
     const content = HO_0002_CONTENT.replace('mode: implement', 'mode: code_review');
     await writeFile(join(repoRoot, 'wiki', 'handoffs', 'HO-0002.md'), content, 'utf8');
     const parsed = parseHandoffContent(content, 'HO-0002.md');
@@ -569,13 +570,13 @@ describe('assemble.ts — mechanical prompt assembly', () => {
     const result = await assemblePrompt(parsed.data, repoRoot);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.data.text).toContain("repository's AGENTS.md rules as well as the acceptance criteria");
+    expect(result.data.text).toContain("repository's `docs/kb/engineering_guidelines.md` rules as well as the acceptance criteria");
     expect(result.data.text).toContain('name the specific rule in each finding');
   });
 
   // Why: WK-0270 Specification 6 scopes the range/rules framing to code_review only — no other
   // mode's assembled prompt gains either line.
-  it('does not add the Range under review or AGENTS.md rules line to other modes', async () => {
+  it('does not add the Range under review or engineering_guidelines rules line to other modes', async () => {
     const parsed = parseHandoffContent(HO_0002_CONTENT, 'HO-0002.md');
     expect(parsed.ok).toBe(true);
     if (!parsed.ok) return;
@@ -584,7 +585,7 @@ describe('assemble.ts — mechanical prompt assembly', () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.data.text).not.toContain('Range under review');
-    expect(result.data.text).not.toContain('AGENTS.md rules');
+    expect(result.data.text).not.toContain('engineering_guidelines.md` rules');
   });
 
   // Why: HO-0258 F1 — `assemblePrompt` renders `## Framing` (sections[1]) before `### Context`

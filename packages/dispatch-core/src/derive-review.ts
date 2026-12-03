@@ -301,12 +301,17 @@ const REVIEW_VALIDATION = [
   'The host ran the registered validation commands against the delivery branch (DEC-0047); judge the Host Validation Evidence in Context — do not run the toolchain yourself.',
 ];
 
-/** WK-0270 Specification 4: every derived review's read_first carries the rules file. */
-const RULES_READ_FIRST_ENTRY = 'AGENTS.md';
+/**
+ * WK-0270 Specification 4: every derived review's read_first carries the rules file (`AGENTS.md`).
+ * The engineering rules themselves live in `docs/kb/engineering_guidelines.md` (synced only when
+ * the planning layer is active); it rides the same existence filter, so a repo without it never
+ * carries a dangling entry.
+ */
+const RULES_READ_FIRST_ENTRIES = ['AGENTS.md', 'docs/kb/engineering_guidelines.md'];
 
 /**
  * Union of every member's `read_first` (head first, oldest-to-newest after
- * it — Slice 1 passes a single list) plus `AGENTS.md`, deduplicated, then
+ * it — Slice 1 passes a single list) plus `RULES_READ_FIRST_ENTRIES`, deduplicated, then
  * filtered through admission's shared `readFirstEntryExists` predicate so the
  * derived review never carries an entry admission would refuse. Takes a list
  * of member lists so Slice 2's chain walk can feed it several members'
@@ -317,7 +322,7 @@ async function buildFilteredReadFirst(
   baseRef: string,
   repoRootResolved: string,
 ): Promise<{ readFirst: string[]; dropped: string[] }> {
-  const union = [...new Set([...memberReadFirstLists.flat(), RULES_READ_FIRST_ENTRY])];
+  const union = [...new Set([...memberReadFirstLists.flat(), ...RULES_READ_FIRST_ENTRIES])];
   const readFirst: string[] = [];
   const dropped: string[] = [];
   for (const entry of union) {

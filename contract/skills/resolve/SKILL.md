@@ -41,9 +41,10 @@ Search until the answer is clear. The order is your choice; skip what cannot hel
 
 - **Records** — the repo's wiki or tracker (kb-wiki `search` if available), `docs/`,
   decision records, the work item itself.
-- **Rules** — the repo's rules file, `AGENTS.md` / `CLAUDE.md`, accepted decisions. A rule
-  that answers the question ends the search. When rules leave a tie, the simplest option
-  with the smallest blast radius wins.
+- **Rules** — `docs/kb/engineering_guidelines.md` if the repo has it (the engineering rules),
+  else the repo's rules file, `AGENTS.md` / `CLAUDE.md`, accepted decisions. A rule that
+  answers the question ends the search. When rules leave a tie, the simplest option with the
+  smallest blast radius wins.
 - **Code** — read it. For a broad sweep, use a read-only explore subagent.
 - **Reference systems** — any comparable codebase or catalog the repo names as a
   reference. Check what it does for the same problem.
