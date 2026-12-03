@@ -819,7 +819,7 @@ export interface WikiManifest {
   skillLayers: Record<string, ContractLayer>;
   /** contract/roles/<role>.md -> the install layer that ships its repo copies (WK-0261 s6). */
   roleLayers: Record<string, ContractLayer>;
-  /** contract/<name>.md -> the install layer that ships its docs/kb/ copy. */
+  /** contract/<name>.md -> the install layer that ships its docs/ copy. */
   docLayers: Record<string, ContractLayer>;
   types: Record<string, ManifestRecordType>;
   generatedViews: {

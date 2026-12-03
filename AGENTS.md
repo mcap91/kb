@@ -64,7 +64,7 @@ implementation search with the initial retrieval pass.
 
 ## Engineering guidelines
 
-Before you plan, write or review code, read `docs/kb/engineering_guidelines.md`. It is how this repository
+Before you plan, write or review code, read `docs/engineering_guidelines.md`. It is how this repository
 plans and builds anything: when you ask "how should I approach this?", the answer is there.
 
 Roles arrive in this repo by `sync-contract`: `/planner` with the planning layer, `/orchestrator` and

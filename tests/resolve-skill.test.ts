@@ -76,7 +76,7 @@ describe('contract/skills/resolve/SKILL.md', () => {
   });
 
   it('Rules step in step 3 names both the engineering guidelines doc and the repo\'s own rules file, with no either/or', () => {
-    expect(skillText).toContain('docs/kb/engineering_guidelines.md');
+    expect(skillText).toContain('docs/engineering_guidelines.md');
     expect(skillText).toContain("the repo's own rules file, `AGENTS.md` / `CLAUDE.md`");
     expect(skillText).not.toContain("else the repo's rules file");
   });

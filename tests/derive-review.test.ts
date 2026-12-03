@@ -259,7 +259,7 @@ describe('deriveReview — WK-0132 Slice 2', () => {
       // WK-0270 Specification 4: read_first is the implement's list plus AGENTS.md, filtered
       // through admission's shared existence predicate (was the implement's list copied as-is);
       // bootstrap() writes AGENTS.md into the fixture repo root, so it survives the filter here.
-      expect(review.read_first).toEqual(['README.md', 'wiki/issues/WK-0132.md', 'AGENTS.md', 'docs/kb/engineering_guidelines.md']);
+      expect(review.read_first).toEqual(['README.md', 'wiki/issues/WK-0132.md', 'AGENTS.md', 'docs/engineering_guidelines.md']);
       expect(review.title).toBe('Code review: Add a slugify utility');
 
       // WK-0270 Specification 2 (new): Objective and Expected Output are fixed sentences from
@@ -382,7 +382,7 @@ describe('deriveReview — WK-0132 Slice 2', () => {
       const parsed = await parseHandoff(result.data.reviewPath);
       expect(parsed.ok).toBe(true);
       if (!parsed.ok) return;
-      expect(parsed.data.read_first).toEqual(['README.md', 'wiki/issues/WK-0132.md', 'AGENTS.md', 'docs/kb/engineering_guidelines.md']);
+      expect(parsed.data.read_first).toEqual(['README.md', 'wiki/issues/WK-0132.md', 'AGENTS.md', 'docs/engineering_guidelines.md']);
 
       const admitted = await checkAdmission(parsed.data, tempDir);
       expect(admitted.ok).toBe(true);
@@ -392,8 +392,8 @@ describe('deriveReview — WK-0132 Slice 2', () => {
     // (setupBootstrappedRepo's bootstrap() already writes it alongside AGENTS.md, since a
     // dispatch repo implies the planning layer); deleting it before delivery shows the filter
     // drops it like any other missing read_first entry, next to AGENTS.md.
-    it('drops docs/kb/engineering_guidelines.md from read_first when the delivery branch does not have it', async () => {
-      execFileSync('git', ['rm', '-q', 'docs/kb/engineering_guidelines.md'], { cwd: tempDir });
+    it('drops docs/engineering_guidelines.md from read_first when the delivery branch does not have it', async () => {
+      execFileSync('git', ['rm', '-q', 'docs/engineering_guidelines.md'], { cwd: tempDir });
       execFileSync('git', ['commit', '-q', '-m', 'remove the engineering guidelines doc'], { cwd: tempDir });
 
       const implement = await deliverImplementHo(tempDir);
@@ -404,7 +404,7 @@ describe('deriveReview — WK-0132 Slice 2', () => {
       expect(result.ok).toBe(true);
       if (!result.ok) return;
 
-      expect(result.data.droppedReadFirst).toContain('docs/kb/engineering_guidelines.md');
+      expect(result.data.droppedReadFirst).toContain('docs/engineering_guidelines.md');
 
       const parsed = await parseHandoff(result.data.reviewPath);
       expect(parsed.ok).toBe(true);
@@ -476,7 +476,7 @@ describe('deriveReview — WK-0132 Slice 2', () => {
         'docs/a-only.md',
         'wiki/issues/WK-0001.md',
         'AGENTS.md',
-        'docs/kb/engineering_guidelines.md',
+        'docs/engineering_guidelines.md',
       ]);
     });
   });
@@ -1077,7 +1077,7 @@ describe('deriveReview: a review after a finished review covers only the fix-up'
     expect(content).toContain(`- ${f.id} (work_item WK-0132): ${a.sha}..${f.sha}`);
     expect(content).not.toContain(a.id + ' (work_item');
     expect(content).not.toContain(parentOfA);
-    expect(review.read_first).toEqual(['README.md', 'docs/f1-only.md', 'wiki/issues/WK-0132.md', 'AGENTS.md', 'docs/kb/engineering_guidelines.md']);
+    expect(review.read_first).toEqual(['README.md', 'docs/f1-only.md', 'wiki/issues/WK-0132.md', 'AGENTS.md', 'docs/engineering_guidelines.md']);
     expect(review.acceptance).toEqual([
       `[${f.id}] AC-F1: digits kept`,
       `[${f.id}] Each finding in the findings section is fixed, with a test that fails before the fix and passes after it`,
@@ -1111,7 +1111,7 @@ describe('deriveReview: a review after a finished review covers only the fix-up'
     expect(content).toContain(`#### ${f1.id}\n\n\`\`\`\nfirst fix text\n\`\`\`\n\n#### ${f2.id}\n\n\`\`\`\nsecond fix text\n\`\`\``);
     expect(content).toContain(`- ${f1.id} (work_item WK-0132): ${a.sha}..${f1.sha}`);
     expect(content).toContain(`- ${f2.id} (work_item WK-0132): ${f1.sha}..${f2.sha}`);
-    expect(review.read_first).toEqual(['docs/f2-only.md', 'wiki/issues/WK-0132.md', 'docs/f1-only.md', 'AGENTS.md', 'docs/kb/engineering_guidelines.md']);
+    expect(review.read_first).toEqual(['docs/f2-only.md', 'wiki/issues/WK-0132.md', 'docs/f1-only.md', 'AGENTS.md', 'docs/engineering_guidelines.md']);
   });
 
   it.each([

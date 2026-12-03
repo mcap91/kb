@@ -69,7 +69,7 @@ back in after.
 
 The managed block carries the kb-wiki section always. While the planning layer is active
 (`init-planning`, or `wiki/.dispatch/` present), the block carries a pointer to
-`docs/kb/engineering_guidelines.md` — the engineering rules themselves live in that doc, written and
+`docs/engineering_guidelines.md` — the engineering rules themselves live in that doc, written and
 overwritten by `sync-contract`/`bootstrap`, not in the block — plus the roles footer. The kb-dispatch
 section appears on the next sync after `init-dispatch` has created `wiki/.dispatch/` — removing that
 directory removes the section (and the `.mcp.json` `kb-dispatch` entry) on the next sync.
@@ -87,7 +87,7 @@ the repo's own `AGENTS.md`/`CLAUDE.md` content. kb never reads or writes that te
 - with the planning layer active, copies every `contract/skills/<name>/` folder into
   `.claude/skills/<name>/` and `.agents/skills/<name>/`, whole-file overwrite (same pattern as record
   templates — see "Skill Delivery" below)
-- with the planning layer active, writes `docs/kb/engineering_guidelines.md`, whole-file overwrite
+- with the planning layer active, writes `docs/engineering_guidelines.md`, whole-file overwrite
   (same pattern as record templates and skills)
 - preserves existing `wiki/.id-state.json` counters and allocations
 - adds missing allocator entries

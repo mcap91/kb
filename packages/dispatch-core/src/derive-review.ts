@@ -303,11 +303,11 @@ const REVIEW_VALIDATION = [
 
 /**
  * Every derived review's read_first carries the rules file (`AGENTS.md`). The engineering
- * rules themselves live in `docs/kb/engineering_guidelines.md` (synced only when the planning
+ * rules themselves live in `docs/engineering_guidelines.md` (synced only when the planning
  * layer is active); it rides the same existence filter, so a repo without it never carries a
  * dangling entry.
  */
-const RULES_READ_FIRST_ENTRIES = ['AGENTS.md', 'docs/kb/engineering_guidelines.md'];
+const RULES_READ_FIRST_ENTRIES = ['AGENTS.md', 'docs/engineering_guidelines.md'];
 
 /**
  * Union of every member's `read_first` (head first, oldest-to-newest after

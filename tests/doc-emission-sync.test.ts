@@ -1,5 +1,5 @@
 /**
- * The planning layer's `docs/kb/engineering_guidelines.md` copy, synced and
+ * The planning layer's `docs/engineering_guidelines.md` copy, synced and
  * bootstrapped through the same managed-copy pass as the skill and role copies:
  * written byte-identical when the planning layer is active, skipped once unchanged,
  * overwritten on drift, absent in a wiki-only repo, and removed (or kept with a
@@ -15,7 +15,7 @@ import { createTmpDir, type TmpRepo } from './helpers/tmp-repo.js';
 
 const KB_ROOT = path.resolve(__dirname, '..');
 const DOC_SRC = path.join(KB_ROOT, 'contract/engineering_guidelines.md');
-const DOC_DEST_REL = 'docs/kb/engineering_guidelines.md';
+const DOC_DEST_REL = 'docs/engineering_guidelines.md';
 
 async function planningRepo(repo: string): Promise<TmpRepo> {
   const tmp = createTmpDir();
@@ -26,7 +26,7 @@ async function planningRepo(repo: string): Promise<TmpRepo> {
   return tmp;
 }
 
-describe('docs/kb/engineering_guidelines.md sync', () => {
+describe('docs/engineering_guidelines.md sync', () => {
   let tmp: TmpRepo;
 
   afterEach(() => {
@@ -88,10 +88,13 @@ describe('docs/kb/engineering_guidelines.md sync', () => {
     expect(result.data.skipped).not.toContain(DOC_DEST_REL);
   });
 
-  it('(e) removing the planning layer deletes an unchanged doc, lists it in removed, and prunes the empty docs/kb folder', async () => {
+  it('(e) removing the planning layer deletes an unchanged doc, lists it in removed, and leaves the repo\'s own docs/ folders alone', async () => {
     tmp = await planningRepo('test/doc-e');
     expect((await sync({ dir: tmp.dir })).ok).toBe(true);
     expect(fs.existsSync(path.join(tmp.dir, DOC_DEST_REL))).toBe(true);
+
+    // docs/ belongs to the repo: an empty folder of its own must survive the delete pass.
+    fs.mkdirSync(path.join(tmp.dir, 'docs', 'notes'), { recursive: true });
 
     const removeInit = initPlanning({ dir: tmp.dir, remove: true });
     expect(removeInit.ok).toBe(true);
@@ -102,7 +105,7 @@ describe('docs/kb/engineering_guidelines.md sync', () => {
 
     expect(result.data.removed).toContain(DOC_DEST_REL);
     expect(fs.existsSync(path.join(tmp.dir, DOC_DEST_REL))).toBe(false);
-    expect(fs.existsSync(path.join(tmp.dir, 'docs/kb'))).toBe(false);
+    expect(fs.existsSync(path.join(tmp.dir, 'docs', 'notes'))).toBe(true);
   });
 
   it('(f) removing the planning layer keeps a hand-edited doc and warns by name', async () => {

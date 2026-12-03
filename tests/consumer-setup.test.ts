@@ -874,7 +874,7 @@ describe('shipped block text', () => {
     if (!sectionsResult.ok) return;
 
     const emitted = assembleBlockBody(sectionsResult.data, { planning: true, dispatch: true });
-    expect(emitted).toContain('docs/kb/engineering_guidelines.md');
+    expect(emitted).toContain('docs/engineering_guidelines.md');
     expect(emitted).not.toMatch(/^\d+\. \*\*/m);
     expect(emitted).toContain('## kb — wiki');
     expect(emitted).not.toContain('/resolve');

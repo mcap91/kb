@@ -261,7 +261,7 @@ export function managedCopyLayer(manifest: WikiManifest, copy: ManagedCopy): Con
  * `.claude/skills/<name>/` and `.agents/skills/<name>/`, each
  * `contract/roles/<role>.md` into `.claude/commands/<role>.md` (Claude) and
  * `.agents/skills/<role>/SKILL.md` (Codex) — one source per role (WK-0261 row 14).
- * It also writes `contract/engineering_guidelines.md` into `docs/kb/engineering_guidelines.md`.
+ * It also writes `contract/engineering_guidelines.md` into `docs/engineering_guidelines.md`.
  */
 export function getManagedCopies(): Result<ManagedCopy[]> {
   const skillsResult = getSkillSources();
@@ -305,8 +305,8 @@ export function getManagedCopies(): Result<ManagedCopy[]> {
     kind: 'doc',
     name: 'engineering_guidelines',
     srcPath: contractPath('engineering_guidelines.md'),
-    dest: 'docs/kb/engineering_guidelines.md',
-    folder: 'docs/kb',
+    dest: 'docs/engineering_guidelines.md',
+    // No folder: docs/ belongs to the repo, so the delete pass removes only this file.
   });
 
   return ok(copies);

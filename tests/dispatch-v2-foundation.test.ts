@@ -560,7 +560,7 @@ describe('assemble.ts — mechanical prompt assembly', () => {
   // Why: WK-0270 Specification 6 — every code_review HO (derived or hand-authored) is told
   // to check the engineering guidelines doc's rules as well as the repository's own AGENTS.md
   // rules and the acceptance criteria, and to name the rule in each finding that cites one.
-  it("code_review framing tells the reviewer to check docs/kb/engineering_guidelines.md rules and the repository's own AGENTS.md rules, naming the rule in each finding", async () => {
+  it("code_review framing tells the reviewer to check docs/engineering_guidelines.md rules and the repository's own AGENTS.md rules, naming the rule in each finding", async () => {
     const content = HO_0002_CONTENT.replace('mode: implement', 'mode: code_review');
     await writeFile(join(repoRoot, 'wiki', 'handoffs', 'HO-0002.md'), content, 'utf8');
     const parsed = parseHandoffContent(content, 'HO-0002.md');
@@ -570,7 +570,7 @@ describe('assemble.ts — mechanical prompt assembly', () => {
     const result = await assemblePrompt(parsed.data, repoRoot);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.data.text).toContain("repository's `docs/kb/engineering_guidelines.md` rules as well as the acceptance criteria");
+    expect(result.data.text).toContain("repository's `docs/engineering_guidelines.md` rules as well as the acceptance criteria");
     expect(result.data.text).toContain("repository's own rules in `AGENTS.md`");
     expect(result.data.text).toContain('name the specific rule in each finding');
   });

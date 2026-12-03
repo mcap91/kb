@@ -41,7 +41,7 @@ Search until the answer is clear. The order is your choice; skip what cannot hel
 
 - **Records** — the repo's wiki or tracker (kb-wiki `search` if available), `docs/`,
   decision records, the work item itself.
-- **Rules** — the engineering rules in `docs/kb/engineering_guidelines.md` when the repo has it,
+- **Rules** — the engineering rules in `docs/engineering_guidelines.md` when the repo has it,
   and the repo's own rules file, `AGENTS.md` / `CLAUDE.md`, and accepted decisions. A rule that
   answers the question ends the search. When rules leave a tie, the simplest option with the
   smallest blast radius wins.

@@ -268,7 +268,7 @@ function getModeParts(handoff: Handoff, opts: AssembleOpts): ModeParts {
           "Judge the range on the Objective's `Range under review:` line. When the Objective names " +
           'no such line (a hand-authored review), the default is `git diff HEAD~1 HEAD` — the single ' +
           'commit each delivery adds on its base.\n\n' +
-          "Check the change against the repository's `docs/kb/engineering_guidelines.md` rules as well as " +
+          "Check the change against the repository's `docs/engineering_guidelines.md` rules as well as " +
           "the acceptance criteria below, and against the repository's own rules in `AGENTS.md`; name " +
           'the specific rule in each finding that cites a rule violation.\n\n' +
           'Flag iterative fix-up patterns (multiple small patches to the same region, ' +
