@@ -67,14 +67,12 @@ back in after.
 
 ## Rules: what the block carries, what the repo owns
 
-The managed block carries the kb-wiki section always. The engineering rules and the roles footer
-appear while the planning layer is active (`init-planning`, or `wiki/.dispatch/` present). The
-kb-dispatch section appears on the next sync after `init-dispatch` has created `wiki/.dispatch/` —
-removing that directory removes the section (and the `.mcp.json` `kb-dispatch` entry) on the next sync.
-
-The block has a 4,000-word budget (WK-0229 ruling 16), measured between the `<!-- BEGIN kb-managed -->` /
-`<!-- END kb-managed -->` markers. `sync-contract` and `bootstrap` refuse — and write nothing — when the
-assembled block would exceed it.
+The managed block carries the kb-wiki section always. While the planning layer is active
+(`init-planning`, or `wiki/.dispatch/` present), the block carries a pointer to
+`docs/kb/engineering_guidelines.md` — the engineering rules themselves live in that doc, written and
+overwritten by `sync-contract`/`bootstrap`, not in the block — plus the roles footer. The kb-dispatch
+section appears on the next sync after `init-dispatch` has created `wiki/.dispatch/` — removing that
+directory removes the section (and the `.mcp.json` `kb-dispatch` entry) on the next sync.
 
 The repo's own rules, its environment registry, and its where-code-goes map live outside the markers, in
 the repo's own `AGENTS.md`/`CLAUDE.md` content. kb never reads or writes that text.
@@ -89,6 +87,8 @@ the repo's own `AGENTS.md`/`CLAUDE.md` content. kb never reads or writes that te
 - with the planning layer active, copies every `contract/skills/<name>/` folder into
   `.claude/skills/<name>/` and `.agents/skills/<name>/`, whole-file overwrite (same pattern as record
   templates — see "Skill Delivery" below)
+- with the planning layer active, writes `docs/kb/engineering_guidelines.md`, whole-file overwrite
+  (same pattern as record templates and skills)
 - preserves existing `wiki/.id-state.json` counters and allocations
 - adds missing allocator entries
 - updates `wiki/.wiki-contract.json` with the current contract version and `lastSyncedAt`

@@ -3,7 +3,8 @@
 The planning layer adds kb's planning machinery to a repo that already has the wiki layer
 ([adoption.md](./adoption.md)):
 
-- the engineering rules and the roles footer in the managed block of `AGENTS.md`/`CLAUDE.md`
+- `docs/kb/engineering_guidelines.md` (the engineering rules) and a pointer to it, plus the roles
+  footer, in the managed block of `AGENTS.md`/`CLAUDE.md`
 - the planner role: `/planner` in Claude Code (`.claude/commands/planner.md`), `$planner` in Codex
   (`.agents/skills/planner/`)
 - the resolve skill: `/resolve` in Claude Code (`.claude/skills/resolve/`), `$resolve` in Codex

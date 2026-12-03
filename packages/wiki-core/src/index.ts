@@ -135,13 +135,10 @@ export type { AgentInstructionsSection } from './contract.js';
 // Agent instructions (managed block)
 export {
   writeManagedBlock,
-  BLOCK_WORD_BUDGET,
   dispatchInstalled,
   planningInstalled,
   layerActive,
   assembleBlockBody,
-  countBlockWords,
-  checkBlockBudget,
 } from './agent-instructions.js';
 
 // MCP config (.mcp.json)

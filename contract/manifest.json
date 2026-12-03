@@ -38,6 +38,9 @@
     "orchestrator": "dispatch",
     "overseer": "dispatch"
   },
+  "docLayers": {
+    "engineering_guidelines": "planning"
+  },
   "types": {
     "issue": {
       "aliases": ["issue", "wk", "work_item", "work-item"],

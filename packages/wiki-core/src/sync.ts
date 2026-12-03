@@ -36,7 +36,6 @@ import {
 import {
   writeManagedBlock,
   assembleBlockBody,
-  checkBlockBudget,
   dispatchInstalled,
   planningInstalled,
   layerActive,
@@ -355,14 +354,11 @@ export async function sync(opts: SyncOpts): Promise<Result<SyncResult>> {
   }
   const manifest = manifestResult.data;
 
-  // Refuse before any write when the managed block would exceed the budget (WK-0229 ruling 16).
   const agentInstructions = opts.agentInstructions ?? true;
   let agentInstructionsSections: AgentInstructionsSection[] | undefined;
   if (agentInstructions) {
     const sectionsResult = getAgentInstructionsSections();
     if (!sectionsResult.ok) return sectionsResult;
-    const budgetResult = checkBlockBudget(sectionsResult.data);
-    if (!budgetResult.ok) return budgetResult;
     agentInstructionsSections = sectionsResult.data;
   }
 
@@ -469,16 +465,16 @@ export async function sync(opts: SyncOpts): Promise<Result<SyncResult>> {
     }
   }
 
-  // 3. Sync the managed skill and role copies whose layer is active (byte-identical,
+  // 3. Sync the managed skill, role, and doc copies whose layer is active (byte-identical,
   // overwritten on drift — the templates pattern); run the same delete pass for a
-  // copy whose layer is inactive, then prune its folder once empty (WK-0261 s3, s6).
+  // copy whose layer is inactive, then prune its folder once empty (WK-0261 s3, s6; WK-0369 s1).
   const copiesResult = getManagedCopies();
   if (!copiesResult.ok) {
     return fail('CONTRACT_NOT_FOUND', `Failed to read skills and roles: ${copiesResult.message}`);
   }
 
   const kbRoot = findKbRoot();
-  const activeCopyNames = { skill: new Set<string>(), role: new Set<string>() };
+  const activeCopyNames = { skill: new Set<string>(), role: new Set<string>(), doc: new Set<string>() };
   const inactiveFolders = new Set<string>();
 
   for (const copy of copiesResult.data) {

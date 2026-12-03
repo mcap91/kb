@@ -54,6 +54,7 @@ const PLANNING_FILES = [
   '.agents/skills/resolve/SKILL.md',
   '.claude/commands/planner.md',
   '.claude/skills/resolve/SKILL.md',
+  'docs/kb/engineering_guidelines.md',
   'wiki/templates/chain-doc.md',
   'wiki/templates/escalation.md',
 ];

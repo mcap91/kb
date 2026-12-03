@@ -23,7 +23,6 @@ import {
 import {
   writeManagedBlock,
   assembleBlockBody,
-  checkBlockBudget,
   dispatchInstalled,
 } from '../packages/wiki-core/src/agent-instructions.js';
 import { writeMcpConfig } from '../packages/wiki-core/src/mcp-config.js';
@@ -869,29 +868,14 @@ describe('dispatchInstalled', () => {
 });
 
 describe('shipped block text', () => {
-  it('checkBlockBudget is ok with words in the range 2,000-4,000', () => {
-    const sectionsResult = getAgentInstructionsSections();
-    expect(sectionsResult.ok).toBe(true);
-    if (sectionsResult.ok) {
-      const budgetResult = checkBlockBudget(sectionsResult.data);
-      expect(budgetResult.ok).toBe(true);
-      if (budgetResult.ok) {
-        expect(budgetResult.data.words).toBeGreaterThanOrEqual(2000);
-        expect(budgetResult.data.words).toBeLessThanOrEqual(4000);
-      }
-    }
-  });
-
-  it('the emitted block carries the approved text with no resolution, escalation, or ledger-code language', () => {
+  it('the emitted block carries the engineering-guidelines pointer, no rule text, and no resolution, escalation, or ledger-code language', () => {
     const sectionsResult = getAgentInstructionsSections();
     expect(sectionsResult.ok).toBe(true);
     if (!sectionsResult.ok) return;
 
     const emitted = assembleBlockBody(sectionsResult.data, { planning: true, dispatch: true });
-    expect(emitted).toContain('65. **Keep one source of truth per fact.**');
-    expect(emitted).toContain('66. **Mark every shortcut.**');
-    expect(emitted).toContain('67. **Every deferral carries a written re-open trigger,**');
-    expect(emitted).not.toMatch(/^68\. /m);
+    expect(emitted).toContain('docs/kb/engineering_guidelines.md');
+    expect(emitted).not.toMatch(/^\d+\. \*\*/m);
     expect(emitted).toContain('## kb — wiki');
     expect(emitted).not.toContain('/resolve');
     expect(emitted.toLowerCase()).not.toMatch(/escalat/);

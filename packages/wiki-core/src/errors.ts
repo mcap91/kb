@@ -24,8 +24,7 @@ export type ErrorCode =
   | 'ARCHIVE_ERROR'
   | 'SYNC_ERROR'
   | 'MCP_CONFIG_PARSE_ERROR'
-  | 'GIT_UNAVAILABLE'
-  | 'BLOCK_BUDGET_EXCEEDED';
+  | 'GIT_UNAVAILABLE';
 
 /**
  * Discriminated union result type for wiki-core operations.

@@ -28,7 +28,6 @@ import {
 import {
   writeManagedBlock,
   assembleBlockBody,
-  checkBlockBudget,
   dispatchInstalled,
   planningInstalled,
   layerActive,
@@ -294,14 +293,11 @@ export async function bootstrap(
   }
   const manifest = manifestResult.data;
 
-  // Refuse before any write when the managed block would exceed the budget (WK-0229 ruling 16).
   const agentInstructions = opts.agentInstructions ?? true;
   let agentInstructionsSections: AgentInstructionsSection[] | undefined;
   if (agentInstructions) {
     const sectionsResult = getAgentInstructionsSections();
     if (!sectionsResult.ok) return sectionsResult;
-    const budgetResult = checkBlockBudget(sectionsResult.data);
-    if (!budgetResult.ok) return budgetResult;
     agentInstructionsSections = sectionsResult.data;
   }
 
@@ -386,8 +382,8 @@ export async function bootstrap(
     }
   }
 
-  // 5. Write the managed skill and role copies whose layer is active
-  // (write-if-absent, templates pattern; WK-0261 s3 skills, s6 roles).
+  // 5. Write the managed skill, role, and doc copies whose layer is active
+  // (write-if-absent, templates pattern; WK-0261 s3 skills, s6 roles; WK-0369 s1 docs).
   const copiesResult = getManagedCopies();
   if (copiesResult.ok) {
     for (const copy of copiesResult.data) {

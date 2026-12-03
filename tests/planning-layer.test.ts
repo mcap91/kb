@@ -21,8 +21,6 @@ import {
 } from '../packages/wiki-core/src/index.js';
 import {
   assembleBlockBody,
-  countBlockWords,
-  checkBlockBudget,
   planningInstalled,
 } from '../packages/wiki-core/src/agent-instructions.js';
 import {
@@ -206,20 +204,14 @@ describe('planning layer (WK-0261 s1)', () => {
     expect(bytesAfterSecond).toBe(bytesAfterFirst);
   });
 
-  it('(f) checkBlockBudget still measures the largest block, with every section present', () => {
+  it('(f) assembleBlockBody with every layer active includes every section body', () => {
     const all = assembleBlockBody(sectionsResult.data, { planning: true, dispatch: true });
     for (const body of Object.values(SECTIONS)) {
       expect(all).toContain(body);
     }
 
-    const budget = checkBlockBudget(sectionsResult.data);
-    expect(budget.ok).toBe(true);
-    if (budget.ok) {
-      expect(budget.data.words).toBe(countBlockWords(all));
-    }
-
     const wikiOnly = assembleBlockBody(sectionsResult.data, { planning: false, dispatch: false });
-    expect(countBlockWords(wikiOnly)).toBeLessThan(countBlockWords(all));
+    expect(wikiOnly.length).toBeLessThan(all.length);
   });
 
   it('(g) the wiki MCP server registers init-planning', async () => {

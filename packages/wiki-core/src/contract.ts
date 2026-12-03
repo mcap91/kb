@@ -242,7 +242,7 @@ export function rolesDir(): string {
  * repo-relative folder the copy owns, pruned when empty after the delete pass.
  */
 export interface ManagedCopy {
-  kind: 'skill' | 'role';
+  kind: 'skill' | 'role' | 'doc';
   name: string;
   srcPath: string;
   dest: string;
@@ -251,14 +251,18 @@ export interface ManagedCopy {
 
 /** The install layer that ships a managed copy; undefined means no layer ships it. */
 export function managedCopyLayer(manifest: WikiManifest, copy: ManagedCopy): ContractLayer | undefined {
-  return copy.kind === 'skill' ? manifest.skillLayers[copy.name] : manifest.roleLayers[copy.name];
+  if (copy.kind === 'skill') return manifest.skillLayers[copy.name];
+  if (copy.kind === 'doc') return manifest.docLayers[copy.name];
+  return manifest.roleLayers[copy.name];
 }
 
 /**
  * Every managed copy kb can write: each `contract/skills/<name>/` file into
- * `.claude/skills/<name>/` and `.agents/skills/<name>/`, and each
+ * `.claude/skills/<name>/` and `.agents/skills/<name>/`, each
  * `contract/roles/<role>.md` into `.claude/commands/<role>.md` (Claude) and
- * `.agents/skills/<role>/SKILL.md` (Codex) — one source per role (WK-0261 row 14).
+ * `.agents/skills/<role>/SKILL.md` (Codex) — one source per role (WK-0261 row 14) —
+ * and `contract/engineering_guidelines.md` into `docs/kb/engineering_guidelines.md`
+ * (WK-0369 s1).
  */
 export function getManagedCopies(): Result<ManagedCopy[]> {
   const skillsResult = getSkillSources();
@@ -297,6 +301,14 @@ export function getManagedCopies(): Result<ManagedCopy[]> {
       return fail('CONTRACT_NOT_FOUND', `Failed to read roles directory: ${String(err)}`, err);
     }
   }
+
+  copies.push({
+    kind: 'doc',
+    name: 'engineering_guidelines',
+    srcPath: contractPath('engineering_guidelines.md'),
+    dest: 'docs/kb/engineering_guidelines.md',
+    folder: 'docs/kb',
+  });
 
   return ok(copies);
 }
