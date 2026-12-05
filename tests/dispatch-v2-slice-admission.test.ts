@@ -186,6 +186,10 @@ describe('a fix-up generated through the slice path', () => {
     await writeFile(join(repo, 'src', 'app.ts'), 'export const v = 1;\n');
     initRepo(repo);
     commitAll(repo, 'init');
+    // The original handoff the fix-up's base_ref names; claims HO-0001.
+    const original = await createHandoff({ dir: repo, subject: 'kb:dispatch', allowed_agents: ['claude'], wk: WK, slice: SLICE_ID });
+    if (!original.ok) throw new Error(original.message);
+    commitAll(repo, 'original handoff');
     git(repo, 'branch', 'dispatch/HO-0001');
   });
 

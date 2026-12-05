@@ -118,6 +118,11 @@ describe('fixup_context through createHandoff, the CLI and the MCP tool', () => 
     for (const args of [['init'], ['config', 'user.email', 't@example.com'], ['config', 'user.name', 'T'], ['add', '-A'], ['commit', '-m', 'init']]) {
       execFileSync('git', args, { cwd: repo });
     }
+    // The original handoff a fix-up's base_ref names; claims HO-0001, so the fix-up below gets HO-0002.
+    const original = await createHandoff({ dir: repo, subject: 'kb:dispatch', allowed_agents: ['claude'], wk: 'WK-0001', slice: SLICE_ID });
+    if (!original.ok) throw new Error(original.message);
+    execFileSync('git', ['add', '-A'], { cwd: repo });
+    execFileSync('git', ['commit', '-m', 'original handoff'], { cwd: repo });
   });
 
   afterEach(async () => {
@@ -137,7 +142,7 @@ describe('fixup_context through createHandoff, the CLI and the MCP tool', () => 
       '--wk', 'WK-0001', '--slice', SLICE_ID, '--base-ref', 'dispatch/HO-0001',
       '--fixup-context', HARD_TEXT,
     ], { cwd: ROOT, stdio: 'pipe' });
-    const parsed = await parseHandoff(join(repo, 'wiki', 'handoffs', 'HO-0001.md'));
+    const parsed = await parseHandoff(join(repo, 'wiki', 'handoffs', 'HO-0002.md'));
     expect(parsed.ok && parsed.data.fixup_context).toBe(HARD_TEXT);
   });
 
@@ -147,8 +152,8 @@ describe('fixup_context through createHandoff, the CLI and the MCP tool', () => 
     expect(Object.keys(shape)).toContain('fixup_context');
     const result = (await tool.handler({ dir: repo, subject: 'kb:dispatch', allowed_agents: ['claude'], wk: 'WK-0001', slice: SLICE_ID, base_ref: 'dispatch/HO-0001', fixup_context: HARD_TEXT })) as { ok: boolean };
     expect(result.ok).toBe(true);
-    const text = await readFile(join(repo, 'wiki', 'handoffs', 'HO-0001.md'), 'utf8');
-    const parsed = parseHandoffContent(text, 'HO-0001.md');
+    const text = await readFile(join(repo, 'wiki', 'handoffs', 'HO-0002.md'), 'utf8');
+    const parsed = parseHandoffContent(text, 'HO-0002.md');
     expect(parsed.ok && parsed.data.fixup_context).toBe(HARD_TEXT);
   });
 });

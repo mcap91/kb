@@ -42,6 +42,17 @@ function parseCsv(value?: string): string[] {
     .filter(Boolean);
 }
 
+/** Like `parseCsv`, but `undefined` (not `[]`) when the flag is absent — a fix-up's grant fields fall back to the original's value only then. */
+function parseCsvFlag(args: string[], flag: string): string[] | undefined {
+  if (!args.includes(flag)) return undefined;
+  return parseCsv(getFlagValue(args, flag));
+}
+
+/** Like `getFlag`, but `undefined` (not `false`) when the flag is absent — a fix-up's `web` falls back to the original's value only then. */
+function getFlagOrUndefined(args: string[], flag: string): boolean | undefined {
+  return args.includes(flag) ? true : undefined;
+}
+
 const HELP_TEXT = `
 kb dispatch — reviewed multi-agent dispatch protocol
 
@@ -104,6 +115,9 @@ Command Options:
     --fixup-context <text>   Optional review findings (or red-test failure) a fix-up handoff repairs, any length; needs --base-ref dispatch/<id>.
                              On an implement handoff they are the task of the fix-up; they grant no write scope or other authority.
                              ${FIXUP_AUTHORING_RULES}
+                             A fix-up copies --runtime-envs, --vars, --data-mounts, --export-mounts, --credentials, --web
+                             and --timeout-secs from the handoff --base-ref names, for any of those this call omits; one
+                             given here, even empty or false, replaces that field whole instead.
     --vars <csv>             Optional KEY=value vars, comma-separated
 
   cleanup
@@ -254,14 +268,14 @@ async function cmdCreateHandoff(args: string[]): Promise<number> {
     context: getFlagValue(args, '--context'),
     acceptance: acceptance.length > 0 ? acceptance : undefined,
     validation: validation.length > 0 ? validation : undefined,
-    web: getFlag(args, '--web'),
-    credentials: parseCsv(getFlagValue(args, '--credentials')),
-    data_mounts: parseCsv(getFlagValue(args, '--data-mounts')),
-    export_mounts: parseCsv(getFlagValue(args, '--export-mounts')),
-    runtime_envs: parseCsv(getFlagValue(args, '--runtime-envs')),
+    web: getFlagOrUndefined(args, '--web'),
+    credentials: parseCsvFlag(args, '--credentials'),
+    data_mounts: parseCsvFlag(args, '--data-mounts'),
+    export_mounts: parseCsvFlag(args, '--export-mounts'),
+    runtime_envs: parseCsvFlag(args, '--runtime-envs'),
     base_ref: getFlagValue(args, '--base-ref'),
     fixup_context: getFlagValue(args, '--fixup-context'),
-    vars: parseCsv(getFlagValue(args, '--vars')),
+    vars: parseCsvFlag(args, '--vars'),
     timeout_secs: timeoutSecs === undefined ? undefined : Number(timeoutSecs),
   });
 
