@@ -965,6 +965,100 @@ describe('pipeline.ts — WK-0244 per-HO worker timeout (stubbed-clock seam: moc
       await rm(repoRoot, { recursive: true, force: true });
     }
   });
+
+  it('AC2 regression: no timeout_secs and no limits.json reports limit_source "built_in" and "built-in default" in the message', async () => {
+    const repoRoot = await setupTimeoutRepo();
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    mockSpawnIsolatedForTimeout('timed_out');
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+      });
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.message).toContain('built-in default');
+      expect(result.detail).toMatchObject({ configured_limit_secs: 1800, limit_source: 'built_in' });
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('limits.json default_worker_timeout_secs: 600 (no handoff timeout_secs) sets the watchdog bound to 600s, sourced "repo_default"', async () => {
+    const repoRoot = await setupTimeoutRepo({
+      limitsJson: { schema_version: 1, max_worker_timeout_secs: 3600, default_worker_timeout_secs: 600 },
+    });
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    const { getTimeoutMs } = mockSpawnIsolatedForTimeout('timed_out');
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+      });
+      expect(getTimeoutMs()).toBe(600 * 1000);
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('PIPELINE_FAILED');
+      expect(result.message).toContain('Worker timed out after 600s');
+      expect(result.message).toContain('limits.json default_worker_timeout_secs');
+      expect(result.detail).toMatchObject({ configured_limit_secs: 600, limit_source: 'repo_default' });
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('a handoff timeout_secs: 3600 overrides the same limits.json default_worker_timeout_secs: 600, sourced "handoff"', async () => {
+    const repoRoot = await setupTimeoutRepo({
+      timeoutSecsLine: 'timeout_secs: 3600',
+      limitsJson: { schema_version: 1, max_worker_timeout_secs: 3600, default_worker_timeout_secs: 600 },
+    });
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    const { getTimeoutMs } = mockSpawnIsolatedForTimeout('timed_out');
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+      });
+      expect(getTimeoutMs()).toBe(3600 * 1000);
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.detail).toMatchObject({ configured_limit_secs: 3600, limit_source: 'handoff' });
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('a limits.json whose default_worker_timeout_secs exceeds its own cap refuses BAD_RECORD before spawn, with no handoff timeout_secs', async () => {
+    const repoRoot = await setupTimeoutRepo({
+      limitsJson: { schema_version: 1, max_worker_timeout_secs: 600, default_worker_timeout_secs: 601 },
+    });
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    const { getTimeoutMs } = mockSpawnIsolatedForTimeout('timed_out');
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+      });
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('BAD_RECORD');
+      expect(getTimeoutMs()).toBeUndefined();
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------

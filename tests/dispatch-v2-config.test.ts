@@ -6,7 +6,7 @@
  * new `vars` frontmatter field. Mirrors dispatch-v2-foundation.test.ts's
  * conventions — temp dirs only, no personal/absolute paths in fixtures (WK-0043).
  */
-import { describe, expect, it, beforeEach, afterEach } from 'vitest';
+import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -871,6 +871,71 @@ describe('repo-config.ts — wiki/.dispatch/ table loaders', () => {
       if (result.ok) return;
       expect(result.error).toBe('BAD_RECORD');
       expect(result.message).toContain('max_worker_timeout_secs');
+    });
+
+    it('loads default_worker_timeout_secs alongside max_worker_timeout_secs, with no unknown-key warning', async () => {
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        await writeDispatchConfig(
+          dir,
+          'limits.json',
+          JSON.stringify({ schema_version: 1, max_worker_timeout_secs: 3600, default_worker_timeout_secs: 600 }),
+        );
+
+        const result = await loadLimitsConfig(dir);
+        expect(result.ok).toBe(true);
+        if (!result.ok) return;
+        expect(result.data).toEqual({ maxWorkerTimeoutSecs: 3600, defaultWorkerTimeoutSecs: 600 });
+        expect(warnSpy).not.toHaveBeenCalled();
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
+
+    it('accepts a default_worker_timeout_secs equal to the cap', async () => {
+      await writeDispatchConfig(dir, 'limits.json', JSON.stringify({ schema_version: 1, max_worker_timeout_secs: 600, default_worker_timeout_secs: 600 }));
+
+      const result = await loadLimitsConfig(dir);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.data).toEqual({ maxWorkerTimeoutSecs: 600, defaultWorkerTimeoutSecs: 600 });
+    });
+
+    it('refuses a default_worker_timeout_secs above the cap, naming both keys', async () => {
+      await writeDispatchConfig(dir, 'limits.json', JSON.stringify({ schema_version: 1, max_worker_timeout_secs: 600, default_worker_timeout_secs: 601 }));
+
+      const result = await loadLimitsConfig(dir);
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('BAD_RECORD');
+      expect(result.message).toContain('default_worker_timeout_secs');
+      expect(result.message).toContain('max_worker_timeout_secs');
+    });
+
+    it.each([0, 1.5, '600'])('refuses a default_worker_timeout_secs of %j', async (badDefault) => {
+      await writeDispatchConfig(dir, 'limits.json', JSON.stringify({ schema_version: 1, max_worker_timeout_secs: 3600, default_worker_timeout_secs: badDefault }));
+
+      const result = await loadLimitsConfig(dir);
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('BAD_RECORD');
+      expect(result.message).toContain('default_worker_timeout_secs');
+    });
+
+    it('leaves defaultWorkerTimeoutSecs undefined when the key is absent', async () => {
+      await writeDispatchConfig(dir, 'limits.json', JSON.stringify({ schema_version: 1, max_worker_timeout_secs: 3600 }));
+
+      const result = await loadLimitsConfig(dir);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.data.defaultWorkerTimeoutSecs).toBeUndefined();
+    });
+
+    it('leaves defaultWorkerTimeoutSecs undefined when limits.json is absent', async () => {
+      const result = await loadLimitsConfig(dir);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.data.defaultWorkerTimeoutSecs).toBeUndefined();
     });
   });
 });

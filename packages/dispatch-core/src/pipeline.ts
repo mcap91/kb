@@ -88,7 +88,7 @@ import { commitArtifacts } from './commit-artifacts.js';
 import { stageReviewEvidence, validateDelivery, type HostValidationSummary } from './host-validation.js';
 import { runPreflight, gateGitVersion } from './preflight.js';
 import { getRunDir, isRunId } from './paths.js';
-import { loadProfilesConfig, loadBackendsTable, type BackendFamily, type EffortMapping } from './repo-config.js';
+import { loadProfilesConfig, loadBackendsTable, loadLimitsConfig, type BackendFamily, type EffortMapping } from './repo-config.js';
 import {
   resolveCredentials,
   checkCredentialPolicy,
@@ -134,8 +134,18 @@ const CODEX_VENDOR_HOSTS: readonly string[] = [
   'ab.chatgpt.com',
 ];
 
-/** Default per-HO worker watchdog bound (seconds); overridden by `handoff.timeout_secs` (WK-0244, admission-capped). */
+/** Default per-HO worker watchdog bound (seconds); overridden by `handoff.timeout_secs` (admission-capped). */
 const WORKER_TIMEOUT_SECS = 1800;
+
+/** Which of the three steps resolved the effective worker watchdog bound. */
+type TimeoutLimitSource = 'handoff' | 'repo_default' | 'built_in';
+
+/** The source phrase a watchdog kill message names, keyed by `TimeoutLimitSource`. */
+const TIMEOUT_LIMIT_SOURCE_PHRASE: Record<TimeoutLimitSource, string> = {
+  handoff: 'handoff timeout_secs',
+  repo_default: 'limits.json default_worker_timeout_secs',
+  built_in: 'built-in default',
+};
 
 /**
  * Bounded wait for the host-side tunnel forwarder to exit after being
@@ -1131,10 +1141,22 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
   const admission = await checkAdmission(handoff, dir);
   if (!admission.ok) return admission;
 
-  // WK-0244: per-HO watchdog override, admission-capped (WORKER_TIMEOUT_EXCEEDS_CAP)
-  // against wiki/.dispatch/limits.json before this point — so any value reaching here
-  // is already within the operator's cap. Absent `timeout_secs` keeps today's default.
-  const effectiveTimeoutSecs = handoff.timeout_secs ?? WORKER_TIMEOUT_SECS;
+  // Per-HO watchdog override, admission-capped (WORKER_TIMEOUT_EXCEEDS_CAP)
+  // against wiki/.dispatch/limits.json before this point — so a declared
+  // `timeout_secs` reaching here is already within the operator's cap. The
+  // effective bound resolves in three steps, in order: (1) the handoff's own
+  // `timeout_secs`; (2) the repo's `limits.json` `default_worker_timeout_secs`;
+  // (3) the built-in `WORKER_TIMEOUT_SECS` constant. `limitsForDefault` is
+  // loaded on every run (not only when the handoff declares `timeout_secs`),
+  // so a malformed limits.json refuses every dispatch.
+  const limitsForDefault = await loadLimitsConfig(dir);
+  if (!limitsForDefault.ok) return limitsForDefault;
+  const [effectiveTimeoutSecs, timeoutLimitSource]: [number, TimeoutLimitSource] =
+    handoff.timeout_secs !== undefined
+      ? [handoff.timeout_secs, 'handoff']
+      : limitsForDefault.data.defaultWorkerTimeoutSecs !== undefined
+        ? [limitsForDefault.data.defaultWorkerTimeoutSecs, 'repo_default']
+        : [WORKER_TIMEOUT_SECS, 'built_in'];
   const effectiveTimeoutMs = effectiveTimeoutSecs * 1000;
 
   // 3. Resolve model (repo-local two-table config — S3 ruling 1; supersedes the S0 seed registry)
@@ -1976,13 +1998,13 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       const piParsed = parsePiOutput(piOutputContent);
       if (!piParsed.ok) {
         if (spawnData.timedOut) {
-          return fail('PIPELINE_FAILED', `Worker timed out after ${effectiveTimeoutSecs}s (watchdog fired; no parseable output).`, { ...spawnData, configured_limit_secs: effectiveTimeoutSecs });
+          return fail('PIPELINE_FAILED', `Worker timed out after ${effectiveTimeoutSecs}s (watchdog fired; no parseable output; limit from ${TIMEOUT_LIMIT_SOURCE_PHRASE[timeoutLimitSource]}).`, { ...spawnData, configured_limit_secs: effectiveTimeoutSecs, limit_source: timeoutLimitSource });
         }
         return piParsed;
       }
 
       if (spawnData.timedOut && !piParsed.data.hasAgentEnd) {
-        return fail('PIPELINE_FAILED', `Worker timed out after ${effectiveTimeoutSecs}s (watchdog fired).`, { timedOut: true, piOutcome: piParsed.data.outcome, configured_limit_secs: effectiveTimeoutSecs });
+        return fail('PIPELINE_FAILED', `Worker timed out after ${effectiveTimeoutSecs}s (watchdog fired; limit from ${TIMEOUT_LIMIT_SOURCE_PHRASE[timeoutLimitSource]}).`, { timedOut: true, piOutcome: piParsed.data.outcome, configured_limit_secs: effectiveTimeoutSecs, limit_source: timeoutLimitSource });
       }
 
       if (spawnData.timedOut) {
@@ -2011,7 +2033,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       accumulatedText = piParsed.data.accumulatedText;
     } else if (model.family === 'codex') {
       if (spawnData.timedOut) {
-        return fail('PIPELINE_FAILED', `Worker timed out after ${effectiveTimeoutSecs}s (watchdog fired).`, { ...spawnData, configured_limit_secs: effectiveTimeoutSecs });
+        return fail('PIPELINE_FAILED', `Worker timed out after ${effectiveTimeoutSecs}s (watchdog fired; limit from ${TIMEOUT_LIMIT_SOURCE_PHRASE[timeoutLimitSource]}).`, { ...spawnData, configured_limit_secs: effectiveTimeoutSecs, limit_source: timeoutLimitSource });
       }
       const codexParsed = parseCodexOutput(piOutputContent);
       if (!codexParsed.ok) return codexParsed;
@@ -2035,7 +2057,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       stopReason = codexParsed.data.stopReason;
     } else {
       if (spawnData.timedOut) {
-        return fail('PIPELINE_FAILED', `Worker timed out after ${effectiveTimeoutSecs}s (watchdog fired).`, { ...spawnData, configured_limit_secs: effectiveTimeoutSecs });
+        return fail('PIPELINE_FAILED', `Worker timed out after ${effectiveTimeoutSecs}s (watchdog fired; limit from ${TIMEOUT_LIMIT_SOURCE_PHRASE[timeoutLimitSource]}).`, { ...spawnData, configured_limit_secs: effectiveTimeoutSecs, limit_source: timeoutLimitSource });
       }
       const claudeParsed = parseClaudeOutput(piOutputContent);
       if (!claudeParsed.ok) return claudeParsed;

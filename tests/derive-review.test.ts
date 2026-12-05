@@ -288,6 +288,28 @@ describe('deriveReview — WK-0132 Slice 2', () => {
       expect(parsed.data.work_item).toBe('WK-0132');
     });
 
+    it('carries no timeout_secs on the derived review HO, even when the parent implement HO declared one', async () => {
+      const created = await createFixtureHandoff(baseImplementOpts({ dir: tempDir, timeout_secs: 600 }));
+      if (!created.ok) throw new Error(created.message);
+
+      const parent = await parseHandoff(created.data.handoffPath);
+      expect(parent.ok).toBe(true);
+      if (!parent.ok) return;
+      expect(parent.data.timeout_secs).toBe(600);
+
+      await writeResponseDoc(tempDir, created.data.handoffId);
+      await markDelivered(tempDir, created.data.handoffId);
+
+      const result = await deriveReview({ dir: tempDir, handoff_id: created.data.handoffId });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+
+      const review = await parseHandoff(result.data.reviewPath);
+      expect(review.ok).toBe(true);
+      if (!review.ok) return;
+      expect(review.data.timeout_secs).toBeUndefined();
+    });
+
     it('sets the envelope by review mode: empties runtime_envs/web/export_mounts, moves the export path to data_mounts, copies credentials/data_mounts/vars, and admits with no ENVELOPE_EXCEEDS_MODE', async () => {
       const originalHome = process.env.HOME;
       const fakeHome = await mkdtemp(join(tmpdir(), 'derive-review-home-'));

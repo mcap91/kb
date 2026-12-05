@@ -419,18 +419,29 @@ export const DEFAULT_MAX_WORKER_TIMEOUT_SECS = 1800;
 
 export interface LimitsConfig {
   maxWorkerTimeoutSecs: number;
+  /**
+   * Repo-owned default worker watchdog bound (seconds), applied by the
+   * pipeline when a handoff declares no `timeout_secs` of its own. Absent
+   * when `limits.json` is absent or the key is absent — the pipeline then
+   * falls back to its own built-in default.
+   */
+  defaultWorkerTimeoutSecs?: number;
 }
 
 const LIMITS_FILE = 'limits.json';
-const LIMITS_KNOWN_KEYS = new Set(['schema_version', 'max_worker_timeout_secs']);
+const LIMITS_KNOWN_KEYS = new Set(['schema_version', 'max_worker_timeout_secs', 'default_worker_timeout_secs']);
 
 /**
- * Load `wiki/.dispatch/limits.json` (WK-0244 Resolutions row 2): the sole
- * operator-owned cap on a handoff's `timeout_secs`. Absent file = valid,
- * defaulting to `DEFAULT_MAX_WORKER_TIMEOUT_SECS` (1800s — "every existing
- * handoff behaves exactly as today," Resolutions row 3). Validated like its
+ * Load `wiki/.dispatch/limits.json`: the sole operator-owned cap on a
+ * handoff's `timeout_secs` (`max_worker_timeout_secs`), plus an optional
+ * repo default (`default_worker_timeout_secs`) the pipeline applies when a
+ * handoff declares no `timeout_secs` of its own. Absent file = valid,
+ * defaulting to `DEFAULT_MAX_WORKER_TIMEOUT_SECS` (1800s — every existing
+ * handoff behaves exactly as today) with no repo default. Validated like its
  * models.json/backends.json siblings: malformed JSON or a bad value refuses
- * naming the file; an unrecognized key warns rather than refuses.
+ * naming the file; an unrecognized key warns rather than refuses. A declared
+ * default above the cap refuses, naming both keys and both values; a default
+ * equal to the cap is valid.
  */
 export async function loadLimitsConfig(dir: string): Promise<DispatchResult<LimitsConfig>> {
   const loaded = await loadJsonFile(dispatchConfigPath(dir, LIMITS_FILE), LIMITS_FILE);
@@ -451,7 +462,21 @@ export async function loadLimitsConfig(dir: string): Promise<DispatchResult<Limi
     return fail('BAD_RECORD', `${LIMITS_FILE}: "max_worker_timeout_secs" must be a positive integer.`);
   }
 
-  return ok({ maxWorkerTimeoutSecs: raw });
+  const rawDefault = loaded.data.default_worker_timeout_secs;
+  if (rawDefault === undefined) {
+    return ok({ maxWorkerTimeoutSecs: raw });
+  }
+  if (typeof rawDefault !== 'number' || !Number.isInteger(rawDefault) || rawDefault <= 0) {
+    return fail('BAD_RECORD', `${LIMITS_FILE}: "default_worker_timeout_secs" must be a positive integer.`);
+  }
+  if (rawDefault > raw) {
+    return fail(
+      'BAD_RECORD',
+      `${LIMITS_FILE}: "default_worker_timeout_secs" (${rawDefault}) must not exceed "max_worker_timeout_secs" (${raw}).`,
+    );
+  }
+
+  return ok({ maxWorkerTimeoutSecs: raw, defaultWorkerTimeoutSecs: rawDefault });
 }
 
 // ---------------------------------------------------------------------------

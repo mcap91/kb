@@ -187,7 +187,7 @@ export interface CreateHandoffOpts {
   reviewed_run?: string;  // Run id this review targets (WK-0153 discharge evidence)
   reviewed_sha?: string;  // Delivery-branch commit this review was derived for (WK-0294 F1)
   slice?: string;         // Slice row id this HO was generated from; recorded in frontmatter
-  timeout_secs?: number;  // Per-HO worker watchdog override (positive integer seconds); omitted = the pipeline default
+  timeout_secs?: number;  // Per-HO worker watchdog override (positive integer seconds); omitted = the repo's limits.json default_worker_timeout_secs, else the pipeline's built-in default
   verbose?: boolean;
 }
 

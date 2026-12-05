@@ -106,7 +106,7 @@ A fix-up that must touch a file outside the row needs the row widened first.
 | `vars` | string[] | `"KEY=value"` non-secret literal env for the worker |
 | `fixup_context` | string | The review findings (or red-test failure) a fix-up repairs, injected verbatim; needs `base_ref`. An implement handoff renders them as the task of the fix-up; they grant no write scope or other authority. `create-handoff --fixup-context` writes it as a one-line JSON string, so any text survives. State each fix as a property of the whole branch with the command that proves it; restate every standing property of the tests the fix-up touches |
 | `work_item` | string | `WK-####`; required for `mode: implement`, and its `wiki/issues/<id>.md` must exist and declare the HO's `slice` |
-| `timeout_secs` | integer | Positive integer; overrides the pipeline's default 1800s worker watchdog. Absent = 1800s. Refused above the operator cap (`WORKER_TIMEOUT_EXCEEDS_CAP`; see "Model and Backend Configuration") — never clamped |
+| `timeout_secs` | integer | Positive integer; overrides the pipeline's worker watchdog. Absent = the repo's `limits.json` `default_worker_timeout_secs`, else the built-in 1800s default. Refused above the operator cap (`WORKER_TIMEOUT_EXCEEDS_CAP`; see "Model and Backend Configuration") — never clamped |
 
 ### Written back by the pipeline after a run
 
@@ -420,17 +420,25 @@ is written only if absent):
 | `models.json` | slug → `available_on` (backend names) + provider `model_id` |
 | `backends.json` | name → `family` (`pi` \| `codex` \| `claude`), `base_url`, `api_key_env`, `secrets_file`, optional `effort_mapping`, optional `rate_key_prefix` |
 | `profiles.json` | credential profiles — see "Credentials" |
-| `limits.json` | optional, not scaffolded: operator cap on a handoff's `timeout_secs` — `{ "schema_version": 1, "max_worker_timeout_secs": <positive integer> }`; absent = 1800s cap |
+| `limits.json` | optional, not scaffolded: operator cap on a handoff's `timeout_secs`, plus an optional repo default applied when a handoff declares none — `{ "schema_version": 1, "max_worker_timeout_secs": <positive integer>, "default_worker_timeout_secs": <positive integer, optional, <= the cap> }`; absent = 1800s cap, no repo default |
 
-A handoff may declare `timeout_secs` to override the pipeline's default 1800s worker watchdog.
-`limits.json`'s `max_worker_timeout_secs` caps how high that override may go; a declared value
-above the effective cap is refused at admission (`WORKER_TIMEOUT_EXCEEDS_CAP`, naming the
-requested value, the cap, and the `wiki/.dispatch/limits.json` path to raise it) — never clamped.
-When the watchdog fires, the run's `state.json` carries three named fields so the kill is
-diagnosable from the run state alone: `configured_limit_secs` (the effective
-timeout in effect at the kill), `elapsed_secs` (seconds since `started_at`), and
-`heartbeat_age_secs` (age, in seconds, of the last `heartbeat_at` at the moment of the kill). A
-run that ends any other way writes none of the three.
+A handoff may declare `timeout_secs` to override the pipeline's worker watchdog. The effective
+bound resolves in three steps, in order: the handoff's own `timeout_secs`; else `wiki/.dispatch/limits.json`'s
+`default_worker_timeout_secs`; else the pipeline's built-in 1800s default. `limits.json`'s
+`max_worker_timeout_secs` caps how high a handoff's `timeout_secs` may go; a declared value above
+the effective cap is refused at admission (`WORKER_TIMEOUT_EXCEEDS_CAP`, naming the requested
+value, the cap, and the `wiki/.dispatch/limits.json` path to raise it) — never clamped.
+`default_worker_timeout_secs` may not exceed `max_worker_timeout_secs` in the same file; a
+violation refuses at config load (`BAD_RECORD`, naming both keys and both values) and that refusal
+blocks every dispatch in the repo, not only one whose handoff declares `timeout_secs` — a malformed
+`limits.json` refuses every dispatch. A derived `code_review`/`redteam` HO carries no `timeout_secs`
+of its own, so it takes the repo default (or the built-in default) like any other handoff that
+omits it. When the watchdog fires, the kill message names which of the three steps resolved the
+bound (`handoff timeout_secs`, `limits.json default_worker_timeout_secs`, or `built-in default`),
+and the run's `state.json` carries three named fields so the kill is diagnosable from the run state
+alone: `configured_limit_secs` (the effective timeout in effect at the kill), `elapsed_secs`
+(seconds since `started_at`), and `heartbeat_age_secs` (age, in seconds, of the last `heartbeat_at`
+at the moment of the kill). A run that ends any other way writes none of the three.
 
 An entry that sets `api_key_env` must also set `secrets_file`: `loadRepoConfig` refuses the entry with
 `BAD_RECORD`, naming the backend, so a key can never be declared without a file to read it from (and
