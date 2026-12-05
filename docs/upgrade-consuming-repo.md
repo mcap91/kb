@@ -89,6 +89,7 @@ the repo's own `AGENTS.md`/`CLAUDE.md` content. kb never reads or writes that te
   templates — see "Skill Delivery" below)
 - with the planning layer active, writes `docs/engineering_guidelines.md`, whole-file overwrite
   (same pattern as record templates and skills)
+- with the dispatch layer active, writes `docs/parallel_tests.md`, whole-file overwrite (same pattern)
 - preserves existing `wiki/.id-state.json` counters and allocations
 - adds missing allocator entries
 - updates `wiki/.wiki-contract.json` with the current contract version and `lastSyncedAt`

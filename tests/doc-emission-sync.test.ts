@@ -11,11 +11,14 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 import { bootstrap, sync, initPlanning } from '../packages/wiki-core/src/index.js';
+import { initDispatch } from '../packages/dispatch-core/src/init-dispatch.js';
 import { createTmpDir, type TmpRepo } from './helpers/tmp-repo.js';
 
 const KB_ROOT = path.resolve(__dirname, '..');
 const DOC_SRC = path.join(KB_ROOT, 'contract/engineering_guidelines.md');
 const DOC_DEST_REL = 'docs/engineering_guidelines.md';
+const PARALLEL_TESTS_SRC = path.join(KB_ROOT, 'contract/parallel_tests.md');
+const PARALLEL_TESTS_DEST_REL = 'docs/parallel_tests.md';
 
 async function planningRepo(repo: string): Promise<TmpRepo> {
   const tmp = createTmpDir();
@@ -127,6 +130,103 @@ describe('docs/engineering_guidelines.md sync', () => {
     expect(
       result.data.warnings.some(
         w => w.includes(DOC_DEST_REL) && w.includes('no longer shipped by your active install layer'),
+      ),
+    ).toBe(true);
+  });
+});
+
+async function dispatchRepo(repo: string): Promise<TmpRepo> {
+  const tmp = createTmpDir();
+  const bootstrapped = await bootstrap({ dir: tmp.dir, repo });
+  if (!bootstrapped.ok) throw new Error(`bootstrap failed: ${bootstrapped.message}`);
+  const init = await initDispatch({ dir: tmp.dir });
+  if (!init.ok) throw new Error(`initDispatch failed: ${init.message}`);
+  return tmp;
+}
+
+async function planningAndDispatchRepo(repo: string): Promise<TmpRepo> {
+  const tmp = createTmpDir();
+  const bootstrapped = await bootstrap({ dir: tmp.dir, repo });
+  if (!bootstrapped.ok) throw new Error(`bootstrap failed: ${bootstrapped.message}`);
+  const planningInit = initPlanning({ dir: tmp.dir });
+  if (!planningInit.ok) throw new Error(`initPlanning failed: ${planningInit.message}`);
+  const dispatchInit = await initDispatch({ dir: tmp.dir });
+  if (!dispatchInit.ok) throw new Error(`initDispatch failed: ${dispatchInit.message}`);
+  return tmp;
+}
+
+function dropDispatchLayer(dir: string): void {
+  fs.renameSync(path.join(dir, 'wiki/.dispatch'), path.join(dir, 'dispatch-config-aside'));
+}
+
+describe('docs/parallel_tests.md sync', () => {
+  let tmp: TmpRepo;
+
+  afterEach(() => {
+    tmp?.cleanup();
+  });
+
+  it('(g) on a dispatch repo, the first sync after initDispatch writes the doc byte-identical to its contract source and lists it in synced', async () => {
+    tmp = await dispatchRepo('test/parallel-g');
+    expect(fs.existsSync(path.join(tmp.dir, PARALLEL_TESTS_DEST_REL))).toBe(false);
+
+    const result = await sync({ dir: tmp.dir });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    const destPath = path.join(tmp.dir, PARALLEL_TESTS_DEST_REL);
+    expect(fs.existsSync(destPath)).toBe(true);
+    expect(fs.readFileSync(destPath).equals(fs.readFileSync(PARALLEL_TESTS_SRC))).toBe(true);
+    expect(result.data.synced).toContain(PARALLEL_TESTS_DEST_REL);
+  });
+
+  it('(h) a planning-only repo gets no doc after sync, neither synced nor skipped', async () => {
+    tmp = await planningRepo('test/parallel-h');
+
+    const result = await sync({ dir: tmp.dir });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    expect(fs.existsSync(path.join(tmp.dir, PARALLEL_TESTS_DEST_REL))).toBe(false);
+    expect(result.data.synced).not.toContain(PARALLEL_TESTS_DEST_REL);
+    expect(result.data.skipped).not.toContain(PARALLEL_TESTS_DEST_REL);
+  });
+
+  it('(i) dropping the dispatch layer removes the unchanged doc and leaves docs/engineering_guidelines.md in place', async () => {
+    tmp = await planningAndDispatchRepo('test/parallel-i');
+    expect((await sync({ dir: tmp.dir })).ok).toBe(true);
+    expect(fs.existsSync(path.join(tmp.dir, PARALLEL_TESTS_DEST_REL))).toBe(true);
+    expect(fs.existsSync(path.join(tmp.dir, DOC_DEST_REL))).toBe(true);
+
+    dropDispatchLayer(tmp.dir);
+
+    const result = await sync({ dir: tmp.dir });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    expect(result.data.removed).toContain(PARALLEL_TESTS_DEST_REL);
+    expect(fs.existsSync(path.join(tmp.dir, PARALLEL_TESTS_DEST_REL))).toBe(false);
+    expect(fs.existsSync(path.join(tmp.dir, DOC_DEST_REL))).toBe(true);
+  });
+
+  it('(j) dropping the dispatch layer keeps a hand-edited doc and warns by name', async () => {
+    tmp = await planningAndDispatchRepo('test/parallel-j');
+    expect((await sync({ dir: tmp.dir })).ok).toBe(true);
+
+    const destPath = path.join(tmp.dir, PARALLEL_TESTS_DEST_REL);
+    fs.writeFileSync(destPath, 'OUR OWN NOTES\n', 'utf-8');
+
+    dropDispatchLayer(tmp.dir);
+
+    const result = await sync({ dir: tmp.dir });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    expect(fs.existsSync(destPath)).toBe(true);
+    expect(fs.readFileSync(destPath, 'utf-8')).toBe('OUR OWN NOTES\n');
+    expect(
+      result.data.warnings.some(
+        w => w.includes(PARALLEL_TESTS_DEST_REL) && w.includes('no longer shipped by your active install layer'),
       ),
     ).toBe(true);
   });

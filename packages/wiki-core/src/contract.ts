@@ -260,12 +260,16 @@ export function managedCopyLayer(manifest: WikiManifest, copy: ManagedCopy): Con
  * Every managed copy kb can write: each `contract/skills/<name>/` file into
  * `.claude/skills/<name>/` and `.agents/skills/<name>/`, each
  * `contract/roles/<role>.md` into `.claude/commands/<role>.md` (Claude) and
- * `.agents/skills/<role>/SKILL.md` (Codex) — one source per role (WK-0261 row 14).
- * It also writes `contract/engineering_guidelines.md` into `docs/engineering_guidelines.md`.
+ * `.agents/skills/<role>/SKILL.md` (Codex) — one source per role. It also
+ * writes each `contract/<name>.md` named in manifest `docLayers` into
+ * `docs/<name>.md`.
  */
 export function getManagedCopies(): Result<ManagedCopy[]> {
   const skillsResult = getSkillSources();
   if (!skillsResult.ok) return skillsResult;
+
+  const manifestResult = loadManifest();
+  if (!manifestResult.ok) return manifestResult;
 
   const copies: ManagedCopy[] = [];
   for (const file of skillsResult.data) {
@@ -301,13 +305,15 @@ export function getManagedCopies(): Result<ManagedCopy[]> {
     }
   }
 
-  copies.push({
-    kind: 'doc',
-    name: 'engineering_guidelines',
-    srcPath: contractPath('engineering_guidelines.md'),
-    dest: 'docs/engineering_guidelines.md',
-    // No folder: docs/ belongs to the repo, so the delete pass removes only this file.
-  });
+  for (const name of Object.keys(manifestResult.data.docLayers).sort()) {
+    copies.push({
+      kind: 'doc',
+      name,
+      srcPath: contractPath(`${name}.md`),
+      dest: `docs/${name}.md`,
+      // No folder: docs/ belongs to the repo, so the delete pass removes only this file.
+    });
+  }
 
   return ok(copies);
 }

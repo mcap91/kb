@@ -64,6 +64,7 @@ const DISPATCH_FILES = [
   '.agents/skills/overseer/SKILL.md',
   '.claude/commands/orchestrator.md',
   '.claude/commands/overseer.md',
+  'docs/parallel_tests.md',
   'wiki/templates/handoff.md',
 ];
 /** Each role's repo copies, both byte-identical to contract/roles/<role>.md (row 14). */

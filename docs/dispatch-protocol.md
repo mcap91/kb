@@ -730,8 +730,12 @@ evidence, and `merge-delivery` gates on it.
 `validation` entries stay worker instructions; the host never parses or executes them. The file is
 strict: an unknown key, a shell string instead of an argv array, or a missing timeout refuses with
 `BAD_RECORD`. With no file, there are no registered commands: the host runs nothing and the evidence
-records zero commands, and `merge-delivery` then refuses `NO_VALIDATION_REGISTRY` unless an operator
-overrides. A file whose `commands` list is empty counts the same, even with a `setup` step.
+records zero commands. Put a parallel suite's worker count in the repo's own test config, not in a
+registered `argv` or `env`. The host runs `argv` as written, so the worker, the host and CI all
+inherit the config value. The dispatch layer ships the playbook to consuming repos as
+`docs/parallel_tests.md` (source `contract/parallel_tests.md`). `merge-delivery` then refuses
+`NO_VALIDATION_REGISTRY` unless an operator overrides. A file whose `commands` list is empty counts
+the same, even with a `setup` step.
 
 ```json
 {

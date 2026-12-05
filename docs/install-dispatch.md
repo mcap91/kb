@@ -11,6 +11,8 @@ Dispatch adds:
   (`.claude/commands/`), `$orchestrator` and `$overseer` in Codex (`.agents/skills/`)
 - the handoff template, `wiki/templates/handoff.md`, and the `wiki/handoffs/` directory
 - the repo-local config tables in `wiki/.dispatch/`
+- `docs/parallel_tests.md`, the parallel test playbook; the kb-dispatch section of the managed block
+  points at it
 
 Dispatch runs workers in a bubblewrap jail, so it needs Linux with user namespaces.
 

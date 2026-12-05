@@ -1,0 +1,79 @@
+# Parallel tests
+
+Test time dominates a dispatch run: the worker runs the suite while it edits and before it delivers,
+the host runs the registered validation on every delivery, and CI, where the repo has it, runs the same
+suite. On an 8-vCPU host, one full suite took 514 s serial (1,264 tests) and 133 s with 4 workers
+(1,383 tests passed, a later suite revision with more tests); the registered validation went from 587 s
+to 129 s. Before that change, suite runs were about 27 of a 35-minute implement run. The fix is to run
+the full suite in parallel everywhere it runs, from one setting.
+
+## One setting
+
+The worker count lives once, in the suite's own config file. Never in a handoff, never in a registered
+validation command's `argv` or `env` (`wiki/.dispatch/validation.json`), never in a CI file. The host
+runs each registered command's `argv` as written, directly and not through a shell, and kb adds no
+flags; the worker, the host validation and CI run the same suite, so a value in the suite config reaches
+every runner and a value anywhere else reaches one.
+
+## pytest recipe
+
+- Add `pytest-xdist` to the repo's test dependencies.
+- In `pyproject.toml`, under `[tool.pytest.ini_options]`:
+
+  ```toml
+  [tool.pytest.ini_options]
+  addopts = "-n auto --maxprocesses=4"
+  ```
+
+  If the repo already has `addopts`, add the two options to it. If the repo's pytest settings already
+  live under `[tool.pytest]` (pytest 9 and later, native TOML types), write `addopts` there as a list
+  instead:
+
+  ```toml
+  [tool.pytest]
+  addopts = ["-n", "auto", "--maxprocesses=4"]
+  ```
+
+- `--maxprocesses` is the cap on the number of workers.
+- The cap: half the host's vCPUs (4 on an 8-vCPU host). Two suites often share the host at once, the
+  host's registered validation and a session's or worker's own run, and each starts its own workers.
+- Gotcha: the cap also limits an explicit `-n`. With the cap at 4, `pytest -n 6` still runs 4 workers.
+  To run more workers, change the cap (see "When the suite is slow again" below).
+- Gotcha: `--pdb` disables the workers by itself; a debugging run with `--pdb` runs serial with no
+  config change.
+- Both gotchas were reported verified with pytest-xdist 3.8.0.
+
+## vitest and jest
+
+Vitest runs tests in parallel by default. For jest or any other runner the one-setting rule holds: put
+the worker count in that runner's own config file, and cap it for the same reason (two suites share the
+host).
+
+## Parallel-safe tests
+
+1. A test writes only under a temp directory it creates and owns, never to a fixed shared path such as a
+   repo file or a fixed name under `/tmp`: two workers write it at once.
+2. A session-scoped fixture runs once per worker, not once per run. Build shared data once per worker,
+   not once per test.
+3. No order dependence: every test passes alone and in any order, because the workers split the tests
+   between processes.
+4. A test that fails only in parallel has shared state. Find the shared state and isolate it. Never mark
+   the test serial and never lower the worker count to hide it.
+
+## When the suite is slow again
+
+1. Check the collected test count against the last fast run.
+2. Run with `--durations=<N>` (for example 60) and see whether a few tests hold the time. When no small
+   set does (in the measured case the 60 slowest phases held 216 s of 513 s), cutting slow tests cannot
+   fix it.
+3. Check machine load: another suite or job on the host competes for the same cores.
+4. Trial a higher cap: edit the cap locally, time one full run, compare. `-n` alone cannot exceed the
+   cap.
+5. Change the one value: commit the new cap in the suite config. Nothing else changes; every runner
+   inherits it.
+
+## Worker cadence
+
+While editing, run the focused tests for the code you change. Run the full suite once, on the final
+diff, before you deliver; not after every edit. Keep the full run on every slice; parallel workers make
+it fast. The host also runs the registered validation on every delivery.
