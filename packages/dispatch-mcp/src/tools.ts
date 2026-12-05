@@ -36,7 +36,7 @@ export const tools: ToolDef[] = [
   },
   {
     name: 'create-handoff',
-    description: 'Create a repo-local HO handoff document. An implement handoff is always generated from a slice: pass wk + slice (derives title, write_scope, read_first, validation, and an objective and acceptance copied from the work item\'s ### Slice <id> section, with the work item objective as context; mode defaults to implement). The work item needs a ## Slices table; one row is enough. A fix-up is the same call plus base_ref and fixup_context. redteam, research and explore_code take explicit title, mode, acceptance and validation instead.',
+    description: 'Create a repo-local HO handoff document. An implement handoff is always generated from a slice: pass wk + slice (derives title, write_scope, read_first, validation, and an objective and acceptance copied from the work item\'s ### Slice <id> section, with the work item objective as context; mode defaults to implement). The work item needs a ## Slices table; one row is enough. A fix-up is the same call plus base_ref and fixup_context; it copies runtime_envs, vars, data_mounts, export_mounts, credentials, web and timeout_secs from the handoff base_ref names for any of those this call omits, and uses a given value (even [] or false) whole instead. redteam, research and explore_code take explicit title, mode, acceptance and validation instead.',
     inputSchema: dirSchema.extend({
       title: z.string().optional(),
       subject: z.string(),

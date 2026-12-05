@@ -6,7 +6,7 @@
  */
 import { describe, expect, it, beforeEach, afterEach } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
@@ -628,6 +628,15 @@ describe('createHandoff from a slice row', () => {
 describe('createHandoff from a slice row — fix-up and drift', () => {
   let repo: string;
 
+  /** Authors and commits the original handoff a fix-up's base_ref names (the first call in a fresh repo claims HO-0001). */
+  async function authorOriginalHandoff(overrides: Partial<CreateHandoffInput> = {}): Promise<string> {
+    const created = await createHandoff({ dir: repo, subject: 'kb:dispatch', allowed_agents: ['claude'], wk: WK_ID, slice: 's1', ...overrides });
+    if (!created.ok) throw new Error(created.message);
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-m', 'original handoff');
+    return created.data.handoffId;
+  }
+
   beforeEach(async () => {
     repo = await mkdtemp(join(tmpdir(), 'kb-slice-fixup-'));
     await mkdir(join(repo, 'wiki', '.dispatch'), { recursive: true });
@@ -647,6 +656,7 @@ describe('createHandoff from a slice row — fix-up and drift', () => {
   });
 
   it('takes base_ref and fixup_context alongside wk and slice', async () => {
+    await authorOriginalHandoff();
     git(repo, 'branch', 'dispatch/HO-0001');
     const created = await createHandoff({
       dir: repo, subject: 'kb:dispatch', allowed_agents: ['claude'], wk: WK_ID, slice: 's1',
@@ -665,6 +675,7 @@ describe('createHandoff from a slice row — fix-up and drift', () => {
 
   // Why: a fix-up told "Build this slice only" under a findings section labelled context delivered nothing.
   it('writes a fix-up objective whose task is the findings, with the slice text as the standing spec', async () => {
+    await authorOriginalHandoff();
     git(repo, 'branch', 'dispatch/HO-0001');
     const created = await createHandoff({
       dir: repo, subject: 'kb:dispatch', allowed_agents: ['claude'], wk: WK_ID, slice: 's1',
@@ -705,6 +716,143 @@ describe('createHandoff from a slice row — fix-up and drift', () => {
     const parsed = await parseHandoff(blank.data.handoffPath);
     if (!parsed.ok) throw new Error(parsed.message);
     expect(parsed.data.acceptance).toEqual(S1_ITEMS);
+  });
+
+  it('copies all seven grants from the original when the fix-up gives none', async () => {
+    const originalId = await authorOriginalHandoff({
+      runtime_envs: ['envs/python'],
+      vars: ['KEY=value'],
+      data_mounts: ['data/one'],
+      export_mounts: ['export/one'],
+      credentials: ['cred-a'],
+      web: true,
+      timeout_secs: 900,
+    });
+    git(repo, 'branch', `dispatch/${originalId}`);
+    const created = await createHandoff({
+      dir: repo, subject: 'kb:dispatch', allowed_agents: ['claude'], wk: WK_ID, slice: 's1',
+      base_ref: `dispatch/${originalId}`, fixup_context: 'F1: fix it',
+    });
+    if (!created.ok) throw new Error(created.message);
+    const parsed = await parseHandoff(created.data.handoffPath);
+    if (!parsed.ok) throw new Error(parsed.message);
+    expect(parsed.data).toMatchObject({
+      runtime_envs: ['envs/python'],
+      vars: ['KEY=value'],
+      data_mounts: ['data/one'],
+      export_mounts: ['export/one'],
+      credentials: ['cred-a'],
+      web: true,
+      timeout_secs: 900,
+    });
+  });
+
+  it('writes an explicit vars value whole, and still copies the other six grants', async () => {
+    const originalId = await authorOriginalHandoff({
+      runtime_envs: ['envs/python'],
+      vars: ['KEY=value'],
+      data_mounts: ['data/one'],
+      export_mounts: ['export/one'],
+      credentials: ['cred-a'],
+      web: true,
+      timeout_secs: 900,
+    });
+    git(repo, 'branch', `dispatch/${originalId}`);
+    const created = await createHandoff({
+      dir: repo, subject: 'kb:dispatch', allowed_agents: ['claude'], wk: WK_ID, slice: 's1',
+      base_ref: `dispatch/${originalId}`, fixup_context: 'F1: fix it',
+      vars: ['OTHER=1'],
+    });
+    if (!created.ok) throw new Error(created.message);
+    const parsed = await parseHandoff(created.data.handoffPath);
+    if (!parsed.ok) throw new Error(parsed.message);
+    expect(parsed.data).toMatchObject({
+      runtime_envs: ['envs/python'],
+      vars: ['OTHER=1'],
+      data_mounts: ['data/one'],
+      export_mounts: ['export/one'],
+      credentials: ['cred-a'],
+      web: true,
+      timeout_secs: 900,
+    });
+  });
+
+  // Why: an explicit [] must stay [], never fall back to the original's non-empty value.
+  it('writes an explicit empty runtime_envs whole, and still copies the other six grants', async () => {
+    const originalId = await authorOriginalHandoff({
+      runtime_envs: ['envs/python'],
+      vars: ['KEY=value'],
+      data_mounts: ['data/one'],
+      export_mounts: ['export/one'],
+      credentials: ['cred-a'],
+      web: true,
+      timeout_secs: 900,
+    });
+    git(repo, 'branch', `dispatch/${originalId}`);
+    const created = await createHandoff({
+      dir: repo, subject: 'kb:dispatch', allowed_agents: ['claude'], wk: WK_ID, slice: 's1',
+      base_ref: `dispatch/${originalId}`, fixup_context: 'F1: fix it',
+      runtime_envs: [],
+    });
+    if (!created.ok) throw new Error(created.message);
+    const parsed = await parseHandoff(created.data.handoffPath);
+    if (!parsed.ok) throw new Error(parsed.message);
+    expect(parsed.data).toMatchObject({
+      runtime_envs: [],
+      vars: ['KEY=value'],
+      data_mounts: ['data/one'],
+      export_mounts: ['export/one'],
+      credentials: ['cred-a'],
+      web: true,
+      timeout_secs: 900,
+    });
+  });
+
+  it('authors cleanly when the original has no grants; empty stays empty', async () => {
+    const originalId = await authorOriginalHandoff();
+    git(repo, 'branch', `dispatch/${originalId}`);
+    const created = await createHandoff({
+      dir: repo, subject: 'kb:dispatch', allowed_agents: ['claude'], wk: WK_ID, slice: 's1',
+      base_ref: `dispatch/${originalId}`, fixup_context: 'F1: fix it',
+    });
+    if (!created.ok) throw new Error(created.message);
+    const parsed = await parseHandoff(created.data.handoffPath);
+    if (!parsed.ok) throw new Error(parsed.message);
+    expect(parsed.data).toMatchObject({
+      runtime_envs: [],
+      vars: [],
+      data_mounts: [],
+      export_mounts: [],
+      credentials: [],
+      web: false,
+    });
+    expect(parsed.data.timeout_secs).toBeUndefined();
+  });
+
+  it('refuses a fix-up base_ref that is not dispatch/HO-NNNN, writing no HO file', async () => {
+    const before = await readdir(join(repo, 'wiki', 'handoffs'));
+    const created = await createHandoff({
+      dir: repo, subject: 'kb:dispatch', allowed_agents: ['claude'], wk: WK_ID, slice: 's1',
+      base_ref: 'not-a-dispatch-ref', fixup_context: 'F1: fix it',
+    });
+    expect(created.ok).toBe(false);
+    if (created.ok) return;
+    expect(created.error).toBe('INVALID_HANDOFF');
+    expect(created.message).toContain('base_ref');
+    expect(await readdir(join(repo, 'wiki', 'handoffs'))).toEqual(before);
+  });
+
+  it('refuses a fix-up base_ref naming a handoff whose file does not exist, writing no HO file', async () => {
+    const before = await readdir(join(repo, 'wiki', 'handoffs'));
+    const created = await createHandoff({
+      dir: repo, subject: 'kb:dispatch', allowed_agents: ['claude'], wk: WK_ID, slice: 's1',
+      base_ref: 'dispatch/HO-9999', fixup_context: 'F1: fix it',
+    });
+    expect(created.ok).toBe(false);
+    if (created.ok) return;
+    expect(created.error).toBe('BAD_RECORD');
+    expect(created.message).toContain('HO-9999');
+    expect(await readdir(join(repo, 'wiki', 'handoffs'))).toEqual(before);
   });
 
   // Why: a fix-up repairs an earlier delivery; with no base_ref it would rebuild the slice from HEAD.

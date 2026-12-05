@@ -77,6 +77,15 @@ slice text, which follows as the standing spec. One acceptance item is appended 
 finding is fixed with such a test. The findings section does not widen the write scope or grant any other authority.
 A fix-up that must touch a file outside the row needs the row widened first.
 
+A fix-up's `base_ref` must match `dispatch/HO-NNNN`; `create-handoff` reads that id's `wiki/handoffs/HO-NNNN.md`
+from the working tree and copies `runtime_envs`, `vars`, `data_mounts`, `export_mounts`, `credentials`, `web`
+and `timeout_secs` from it, field by field, for every one of those seven fields this call leaves unset. A field
+this call does give — including `[]` or `false` — is written whole instead, never merged with the original's
+value. A `base_ref` of the wrong shape, or one naming a handoff file that does not exist or fails to parse, is
+refused before any id is allocated or file written. This copy happens at authoring time only; it re-runs no
+admission check, so a copied grant that conflicts with an explicit one (credentials together with `web: true`,
+say) is refused at dispatch, same as any other handoff.
+
 ### Required fields
 
 | Field | Type | Notes |

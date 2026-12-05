@@ -11,6 +11,7 @@ import type { DispatchResult } from './errors.js';
 import { ok, fail } from './errors.js';
 import { FIXUP_FINDINGS_HEADING } from './assemble.js';
 import { checkWriteScopeEntryShape, readFirstEntryExists } from './admission.js';
+import { parseHandoff } from './ho.js';
 import { probeWikiSource } from './wiki-source.js';
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
@@ -22,6 +23,12 @@ export const FIXUP_AUTHORING_RULES =
   'State each fix as a property of the whole branch with the command that proves it. ' +
   'Restate every standing property of the tests the fix-up touches. ' +
   'Each fix adds a test that fails before the fix and passes after it.';
+
+/** A fix-up's `base_ref` must name the handoff it repairs: `dispatch/<HO-id>`. */
+export const FIXUP_BASE_REF = /^dispatch\/(HO-\d{4})$/;
+
+/** The seven fields a fix-up copies from the handoff `base_ref` names, when the caller omits them. */
+type GrantField = 'runtime_envs' | 'vars' | 'data_mounts' | 'export_mounts' | 'credentials' | 'web' | 'timeout_secs';
 
 function quote(value: string): string {
   return `"${value.replace(/"/g, '\\"')}"`;
@@ -242,7 +249,12 @@ const SLICE_DERIVED_FIELDS = ['write_scope', 'read_first', 'objective', 'accepta
  * section, a one-row table means the slice is the whole WK, and several rows
  * are refused. Supplying any derived field alongside a slice is refused, never merged.
  * A fix-up (`fixup_context` with `base_ref`) swaps the "build this slice" lead
- * for one that makes the findings the task, and appends one acceptance item.
+ * for one that makes the findings the task, and appends one acceptance item. It
+ * also copies `runtime_envs`, `vars`, `data_mounts`, `export_mounts`,
+ * `credentials`, `web` and `timeout_secs` from the handoff `base_ref` names
+ * (parsed from `wiki/handoffs/<id>.md` on disk) for every one of those fields
+ * the caller left undefined; a field the caller gives, including `[]` or
+ * `false`, is used whole, never merged with the original's value.
  */
 async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): Promise<DispatchResult<CreateHandoffOpts>> {
   const { wk, slice } = input;
@@ -266,6 +278,33 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
   const isFixup = Boolean(input.fixup_context?.trim());
   if (isFixup && !input.base_ref) {
     return fail('INVALID_HANDOFF', `fixup_context needs base_ref: a fix-up repairs an earlier delivery, so give the branch (dispatch/<handoff>) it repairs.`);
+  }
+
+  let fixupGrants: Pick<CreateHandoffOpts, GrantField> | undefined;
+  if (isFixup) {
+    const baseRefMatch = FIXUP_BASE_REF.exec(input.base_ref!);
+    if (!baseRefMatch) {
+      return fail('INVALID_HANDOFF', `A fix-up's base_ref must match dispatch/HO-NNNN (the handoff it repairs); got: ${input.base_ref}`);
+    }
+    const originalId = baseRefMatch[1]!;
+    const originalRelativePath = `wiki/handoffs/${originalId}.md`;
+    const originalParsed = await parseHandoff(join(targetDir, originalRelativePath));
+    if (!originalParsed.ok) {
+      return fail(
+        'BAD_RECORD',
+        `base_ref ${input.base_ref} names ${originalRelativePath}, which could not be parsed: ${originalParsed.message}`,
+      );
+    }
+    const original = originalParsed.data;
+    fixupGrants = {
+      runtime_envs: input.runtime_envs ?? original.runtime_envs,
+      vars: input.vars ?? original.vars,
+      data_mounts: input.data_mounts ?? original.data_mounts,
+      export_mounts: input.export_mounts ?? original.export_mounts,
+      credentials: input.credentials ?? original.credentials,
+      web: input.web ?? original.web,
+      timeout_secs: input.timeout_secs ?? original.timeout_secs,
+    };
   }
 
   const wkRelativePath = `wiki/issues/${wk}.md`;
@@ -356,6 +395,7 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
     objective: sliceObjective,
     acceptance,
     validation: [row.validation],
+    ...fixupGrants,
   });
 }
 
