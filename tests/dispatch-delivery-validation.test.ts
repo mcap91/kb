@@ -256,7 +256,7 @@ describe('host validation at delivery (mocked spawnIsolated)', () => {
     expect(await readFile(result.data.responsePath, 'utf8')).toMatch(/\nHost validation: not run \(.+\)\.\n/);
   });
 
-  it('a repo with no registry records passing evidence and says no commands were registered', async () => {
+  it('a repo with no registry records passing evidence and says no command ran, naming the NO_VALIDATION_REGISTRY refusal', async () => {
     const repo = await setupRepo({ mode: 'implement' });
     repos.push(repo);
     const spawns = mockSpawns('pass');
@@ -267,7 +267,12 @@ describe('host validation at delivery (mocked spawnIsolated)', () => {
     expect(spawns.suiteCalls()).toBe(0);
     expect(result.data.hostValidation).toEqual({ status: 'pass', commandCount: 0 });
     expect(JSON.parse(await readFile(await evidenceFile(result.data), 'utf8'))).toMatchObject({ outcome: 'pass', commands: [] });
-    expect(await readFile(result.data.responsePath, 'utf8')).toContain('Host validation: pass (no commands registered).');
+    const doc = await readFile(result.data.responsePath, 'utf8');
+    expect(doc).toContain(
+      'Host validation: no command ran (none registered in wiki/.dispatch/validation.json); merge-delivery refuses NO_VALIDATION_REGISTRY unless an operator overrides.',
+    );
+    const hostValidationLine = doc.split('\n').find((line) => line.startsWith('Host validation:'));
+    expect(hostValidationLine).not.toContain('pass');
   });
 
   it('does not validate a code_review run', async () => {

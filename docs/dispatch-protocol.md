@@ -429,6 +429,7 @@ is written only if absent):
 | `models.json` | slug → `available_on` (backend names) + provider `model_id` |
 | `backends.json` | name → `family` (`pi` \| `codex` \| `claude`), `base_url`, `api_key_env`, `secrets_file`, optional `effort_mapping`, optional `rate_key_prefix` |
 | `profiles.json` | credential profiles — see "Credentials" |
+| `validation.json` | optional, not scaffolded: commands the host runs against a delivery before review — see "Host Validation Evidence"; absent = no command; `merge-delivery` refuses `NO_VALIDATION_REGISTRY` unless an operator overrides |
 | `limits.json` | optional, not scaffolded: operator cap on a handoff's `timeout_secs`, plus an optional repo default applied when a handoff declares none — `{ "schema_version": 1, "max_worker_timeout_secs": <positive integer>, "default_worker_timeout_secs": <positive integer, optional, <= the cap> }`; absent = 1800s cap, no repo default |
 
 A handoff may declare `timeout_secs` to override the pipeline's worker watchdog. The effective
@@ -729,7 +730,8 @@ evidence, and `merge-delivery` gates on it.
 `validation` entries stay worker instructions; the host never parses or executes them. The file is
 strict: an unknown key, a shell string instead of an argv array, or a missing timeout refuses with
 `BAD_RECORD`. With no file, there are no registered commands: the host runs nothing and the evidence
-records zero commands.
+records zero commands, and `merge-delivery` then refuses `NO_VALIDATION_REGISTRY` unless an operator
+overrides. A file whose `commands` list is empty counts the same, even with a `setup` step.
 
 ```json
 {
@@ -789,7 +791,9 @@ its own public seam, not a skip.
 delivery has evidence before anyone reviews it. A red suite does not change the run's `delivered` outcome;
 it is recorded in the evidence. If validation cannot run at all (unreadable registry, jail failure), the
 delivery stands, no evidence file is written, and the response doc says `not run` with the cause. The
-response doc carries one line under `## Outcome`: `Host validation: pass.`, `Host validation: fail
+response doc carries one line under `## Outcome`: `Host validation: pass.`, `Host validation: no command
+ran (none registered in wiki/.dispatch/validation.json); merge-delivery refuses NO_VALIDATION_REGISTRY
+unless an operator overrides.`, `Host validation: fail
 (<failed command names>).`, or `Host validation: not run (<reason>).` `derive-review` and `merge-delivery` reuse the evidence on
 disk when it is for the same delivery sha and the current registry fingerprint and it passed; they run the
 suite again when either changed. A stored red result is always re-checked (a flaky failure must not stick
@@ -880,8 +884,11 @@ Preconditions (checked in order, fail-closed):
    now and the record is rewritten. A stored file that is unreadable or malformed counts as stale: the
    commands run again and the file is rewritten. It refuses when the review has no `reviewed_run` or
    `reviewed_sha`, the head has no delivered run, the evidence cannot be produced, the evidence belongs
-   to another run, or the evidence `outcome` is `fail`. An override can clear each of these, and only
-   these. The reviewer's copy of the evidence is never read. The refusal names the next step by what the
+   to another run, or the evidence `outcome` is `fail`. With no registered command (the registry is
+   absent, or loaded with an empty `commands` list), the gate refuses `NO_VALIDATION_REGISTRY` before any
+   step runs, checked after the stamp and delivered-run checks above. An override can clear each of
+   these, and only these — including `NO_VALIDATION_REGISTRY`. The reviewer's copy of the evidence is
+   never read. The refusal names the next step by what the
    baseline shows. A red result whose base commit passes the same commands says the delivery introduced
    the failure; the step is a fix-up handoff with `base_ref: dispatch/<id>`, then `merge-delivery` on
    the fix-up handoff. A red result that also fails on the base commit, or whose baseline did not run,
@@ -927,13 +934,15 @@ looser. If the table cannot be read, the merge refuses and says to dispatch a ne
 goes away once no unmerged chain predates the stamp.
 
 **Override (DEC-0047 A2 R8).** `override_reason` and `override_actor` (MCP; `override: { reason, actor,
-surface }` in the API) let an operator merge past a step-6 refusal. Both must be non-empty. Before the
+surface }` in the API) let an operator merge past a step-7 refusal (including `NO_VALIDATION_REGISTRY`).
+Both must be non-empty. Before the
 merge, dispatch writes `wiki/handoffs/<handoff_id>.merge-override.json` and commits it with the
 isolated-index pattern. The record holds the reason, the actor (with `actor_authenticated: false`: it is
 self-reported, because no identity exists on the MCP path), the call surface, the merged sha, the run id,
 the refusal reasons, and the per-command results. If that commit fails, the file is removed and the merge
 refuses. An orchestrator passes the override only on an explicit operator instruction. The result reports
-`gate: "evidence"` or `gate: "override"`, plus `mergedSha` and, for an override, `overrideRecord`.
+`gate: "evidence"` or `gate: "override"`, plus `mergedSha`, `validationSteps` (0 only under an override),
+and, for an override, `overrideRecord`.
 
 The result also reports `reviewCount` (`code_review` handoffs on chain members that have a response doc),
 `implementDeliveries` (implement deliveries in the chain), `deletedBranches`, and `keptBranches` (each
@@ -986,8 +995,9 @@ operator instruction. The orchestrator does not ask the operator to approve a fi
 
 ## Refusal Codes
 
-Every code the admission/pipeline gate can return as a synchronous refusal (before a worker ever
-spawns), grouped by the phase that raises it. `V2_REFUSAL_CODES` in `packages/dispatch-core/src/errors.ts`
+Every code that can be returned as a synchronous refusal, grouped by the phase that raises it: the
+codes the admission/pipeline gate returns before a worker ever spawns, plus the codes `merge-delivery`
+returns as its own refusals. `V2_REFUSAL_CODES` in `packages/dispatch-core/src/errors.ts`
 is the source list; a test fails if this table and that list disagree:
 
 | Phase | Codes |
@@ -1000,6 +1010,7 @@ is the source list; a test fails if this table and that list disagree:
 | Worker-specific | `CLAUDE_PERMISSION_PROBE_FAILED` |
 | Concurrency | `ACTIVE_RUN_EXISTS` |
 | MCP server | `SERVER_STALE` |
+| Merge (`merge-delivery`) | `NO_VALIDATION_REGISTRY` |
 
 A kb-dispatch MCP server refuses with `SERVER_STALE` after its sources change on disk: it loads its code
 once, when the client session connects, and keeps the loaded copy until that session restarts. The fix is

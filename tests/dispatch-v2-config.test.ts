@@ -41,7 +41,7 @@ describe('errors.ts — V2_REFUSAL_CODES', () => {
     expect(V2_REFUSAL_CODES.length).toBeGreaterThan(0);
   });
 
-  it('contains exactly the S0/S1/S3/S4/S5 pre-spawn refusal codes', () => {
+  it('contains exactly the S0/S1/S3/S4/S5 pre-spawn refusal codes, plus merge-delivery\'s own refusals', () => {
     const expected: DispatchErrorCode[] = [
       'BAD_RECORD',
       'MISSING_WRITE_SCOPE',
@@ -75,6 +75,7 @@ describe('errors.ts — V2_REFUSAL_CODES', () => {
       'AMBIGUOUS_BACKEND',
       'WORKER_TIMEOUT_EXCEEDS_CAP',
       'SERVER_STALE',
+      'NO_VALIDATION_REGISTRY',
     ];
     expect([...V2_REFUSAL_CODES].sort()).toEqual([...expected].sort());
   });

@@ -62,14 +62,17 @@
  *   7. Host validation evidence: the evidence is the chain head's — `evidenceForDelivery`
  *      for the head's latest delivered run and the head sha, reused when it
  *      passed for that sha and registry, produced now otherwise (a stored file
- *      that is unreadable or malformed counts as stale and is rewritten). Missing
- *      stamps on the review, a head with no delivered run, evidence that
- *      cannot be produced, evidence of another run, or a failing
- *      outcome refuse unless the caller passes an `override` with a reason;
- *      the override's provenance is committed fail-closed (isolated index)
- *      before the merge, so an override merge is distinguishable from a gated
- *      one in history. The result reports `validationSteps`, the number of steps
- *      the evidence holds (0 when no command is registered).
+ *      that is unreadable or malformed counts as stale and is rewritten). An empty
+ *      registry (absent, or a loaded registry with no commands) refuses
+ *      `NO_VALIDATION_REGISTRY` before any step runs, checked after the stamp and
+ *      delivered-run checks below. Missing stamps on the review, a head with no
+ *      delivered run, evidence that cannot be produced, evidence of another run, or
+ *      a failing outcome refuse `ADMISSION_FAILED` unless the caller passes an
+ *      `override` with a reason; the override's provenance is committed fail-closed
+ *      (isolated index) before the merge, so an override merge is distinguishable
+ *      from a gated one in history. The result reports `validationSteps`, the
+ *      number of steps the evidence holds (0 when no command is registered, which
+ *      only happens under an override).
  *   8. Records: the override record and the judgments record are committed.
  *   9. The merge succeeds (fast-forward or a real merge) with no conflict —
  *      a failing merge is aborted and surfaced to the operator with git's
@@ -162,7 +165,7 @@ export interface MergeDeliveryResult {
   deletedBranches: string[];
   /** Delivery branches that were left in place, each with the reason. */
   keptBranches: { branch: string; reason: string }[];
-  /** Validation steps (setup included) the gating evidence holds; 0 when no command is registered or no evidence exists. */
+  /** Validation steps (setup included) the gating evidence holds; 0 now means no evidence gated the merge, which only happens under an override. */
   validationSteps: number;
 }
 
@@ -432,6 +435,8 @@ interface ValidationGate {
   evidence: ValidationEvidence | null;
   /** The chain head run that holds (or would hold) the evidence, recorded in an override whether or not evidence was found. */
   reviewedRun: string | null;
+  /** The refusal code `problems` carries: `NO_VALIDATION_REGISTRY` for the empty-registry case, `ADMISSION_FAILED` for every other problem. */
+  code: 'NO_VALIDATION_REGISTRY' | 'ADMISSION_FAILED';
 }
 
 /**
@@ -449,7 +454,7 @@ async function checkValidationEvidence(
   branchSha: string,
 ): Promise<DispatchResult<ValidationGate>> {
   const unbound = (runId: string | null, problem: string): DispatchResult<ValidationGate> =>
-    ok({ sha: branchSha, evidence: null, reviewedRun: runId, problems: [problem] });
+    ok({ sha: branchSha, evidence: null, reviewedRun: runId, problems: [problem], code: 'ADMISSION_FAILED' });
   if (review.run === undefined) {
     return unbound(null, `review ${review.id} carries no reviewed_run stamp, so no host validation evidence is bound to it (derive the review with derive-review)`);
   }
@@ -463,6 +468,15 @@ async function checkValidationEvidence(
   }
   const registry = await loadValidationRegistry(dir);
   if (!registry.ok) return registry;
+  if (registry.data === null || registry.data.commands.length === 0) {
+    return ok({
+      sha: branchSha,
+      evidence: null,
+      reviewedRun: runId,
+      problems: ['no validation command is registered in wiki/.dispatch/validation.json'],
+      code: 'NO_VALIDATION_REGISTRY',
+    });
+  }
   const produced = await evidenceForDelivery({
     dir,
     handoffId,
@@ -482,7 +496,7 @@ async function checkValidationEvidence(
     const failed = [evidence.setup, ...evidence.commands].filter((c) => c !== null && c.result === 'fail').map((c) => c?.name);
     problems.push(`host validation failed (${failed.join(', ')})`);
   }
-  return ok({ sha: evidence.delivery_sha, evidence, reviewedRun: runId, problems });
+  return ok({ sha: evidence.delivery_sha, evidence, reviewedRun: runId, problems, code: 'ADMISSION_FAILED' });
 }
 
 /**
@@ -793,6 +807,13 @@ export async function mergeDelivery(opts: MergeDeliveryOpts): Promise<DispatchRe
   if (gate.problems.length > 0) {
     const override = opts.override;
     if (override === undefined) {
+      if (gate.code === 'NO_VALIDATION_REGISTRY') {
+        return fail(
+          'NO_VALIDATION_REGISTRY',
+          `Host validation gate refused merge of ${branchName}: no validation command is registered in wiki/.dispatch/validation.json (the file is absent or its "commands" list is empty), so no test would run on this delivery. Next step: register a command in wiki/.dispatch/validation.json and call merge-delivery again, or merge with an override (override_reason and override_actor); the override record then shows that no validation step ran. An override needs an explicit operator instruction.`,
+          { problems: gate.problems },
+        );
+      }
       return fail(
         'ADMISSION_FAILED',
         validationGateRefusal(branchName, gate.problems, gate.evidence),

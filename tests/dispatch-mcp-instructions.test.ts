@@ -154,6 +154,7 @@ describe('kb-dispatch MCP instructions', () => {
       for (const paragraph of [
         '**`BASE_DRIFT` refusal:**',
         '**`REVIEWED_SHA_MISMATCH` refusal:**',
+        '**`NO_VALIDATION_REGISTRY` refusal:**',
         '**Session hygiene:**',
         '**SaaS backends (codex/claude):**',
       ]) {

@@ -87,7 +87,9 @@ export type DispatchErrorCode =
   // --- v2 config-driven model defaults (WK-0070) ---
   | 'NO_MODEL_DEFAULT'
   | 'AMBIGUOUS_MODEL_DEFAULT'
-  | 'AMBIGUOUS_BACKEND';
+  | 'AMBIGUOUS_BACKEND'
+  // --- v2 empty validation registry refusal ---
+  | 'NO_VALIDATION_REGISTRY';
 
 /**
  * Discriminated union result type for dispatch-core operations.
@@ -97,8 +99,9 @@ export type DispatchResult<T> =
   | { ok: false; error: DispatchErrorCode; message: string; detail?: unknown };
 
 /**
- * Every v2 `DispatchErrorCode` the MCP `dispatch` tool can return as a synchronous
- * refusal (i.e. before a worker is spawned). Single source for the MCP instructions'
+ * Every v2 `DispatchErrorCode` that can be returned as a synchronous refusal: the codes
+ * the MCP `dispatch` tool returns before a worker is spawned, plus the codes
+ * `merge-delivery` returns as its own refusals. Single source for the MCP instructions'
  * refusal-code list and a pinning test (PLN-0004 S3 D7; extended at S4) — the codes
  * here are the hand-maintained ground truth; nothing else should hand-list them.
  */
@@ -135,6 +138,7 @@ export const V2_REFUSAL_CODES = [
   'AMBIGUOUS_MODEL_DEFAULT',
   'AMBIGUOUS_BACKEND',
   'SERVER_STALE',
+  'NO_VALIDATION_REGISTRY',
 ] as const satisfies readonly DispatchErrorCode[];
 
 /**

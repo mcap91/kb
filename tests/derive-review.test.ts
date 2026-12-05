@@ -1290,8 +1290,10 @@ describe('deriveReview: a review after a finished review covers only the fix-up'
         { review: second.data.reviewId, finding: 'F1', judgment: 'fix' },
         { review: third.data.reviewId, finding: 'F1', judgment: 'dismiss', reason: 'covered by its test' },
       ],
+      override: { reason: 'no validation registry in this fixture', actor: 'operator', surface: 'api' },
     });
     if (!merged.ok) throw new Error(`${merged.error}: ${merged.message}`);
+    expect(merged.data.gate).toBe('override');
     expect(merged.data).toMatchObject({ reviewId: third.data.reviewId, reviewCount: 3, implementDeliveries: 3 });
     expect(merged.data.judgments).toEqual({ total: 3, fix: 2, dismiss: 1, defer: 0 });
     const record = JSON.parse(await readFile(join(tempDir, 'wiki', 'handoffs', `${f2.id}.judgments.json`), 'utf-8')) as {
@@ -1316,8 +1318,10 @@ describe('deriveReview: a review after a finished review covers only the fix-up'
         { review: first.data.reviewId, finding: 'F1', judgment: 'fix' },
         { review: second.data.reviewId, finding: 'F1', judgment: 'dismiss', reason: 'the fix is covered by its test' },
       ],
+      override: { reason: 'no validation registry in this fixture', actor: 'operator', surface: 'api' },
     });
     if (!merged.ok) throw new Error(`${merged.error}: ${merged.message}`);
+    expect(merged.data.gate).toBe('override');
     expect(merged.data.judgments).toEqual({ total: 2, fix: 1, dismiss: 1, defer: 0 });
     const record = JSON.parse(await readFile(join(tempDir, 'wiki', 'handoffs', `${f.id}.judgments.json`), 'utf-8')) as {
       reviews: { review_id: string }[];

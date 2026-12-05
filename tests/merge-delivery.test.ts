@@ -26,7 +26,7 @@ import type { DeliveryOutcome } from '../packages/dispatch-core/src/delivery.js'
 import { mergeDelivery, selectLatestReview } from '../packages/dispatch-core/src/merge-delivery.js';
 import { validateRecoveryPayload, type RecoveryBlockEvidence } from '../packages/dispatch-core/src/recovery-block.js';
 import type { Handoff } from '../packages/dispatch-core/src/ho.js';
-import { validationRegistryFingerprint } from '../packages/dispatch-core/src/repo-config.js';
+import { loadValidationRegistry, validationRegistryFingerprint } from '../packages/dispatch-core/src/repo-config.js';
 import { JAIL_HERMETICITY_TEACHING_SENTENCE } from '../packages/dispatch-core/src/host-validation.js';
 
 const execFile = promisify(execFileCallback);
@@ -51,9 +51,16 @@ async function initRepo(dir: string): Promise<void> {
   await execFile('git', ['config', 'user.email', 'test@test.com'], { cwd: dir });
   await execFile('git', ['config', 'user.name', 'Test'], { cwd: dir });
   await mkdir(join(dir, 'wiki', 'handoffs'), { recursive: true });
+  await mkdir(join(dir, 'wiki', '.dispatch'), { recursive: true });
   await writeFile(join(dir, 'dummy.txt'), 'seed\n');
   // Run dirs are runtime state, never committed (as in every real dispatch repo).
   await writeFile(join(dir, '.gitignore'), '.agent-runs/\n');
+  // Most merge tests gate on a registered, passing command: the
+  // registry is empty only in the tests that explicitly remove this file.
+  await writeFile(
+    join(dir, 'wiki', '.dispatch', 'validation.json'),
+    JSON.stringify({ schema_version: 1, commands: [{ name: 'test', argv: ['bash', '-c', 'exit 0'], timeout_ms: 30000 }] }),
+  );
   await execFile('git', ['add', '-A'], { cwd: dir });
   await execFile('git', ['commit', '-m', 'init'], { cwd: dir });
 }
@@ -141,11 +148,30 @@ function evidencePath(dir: string, handoffId: string, runId = REVIEWED_RUN): str
   return join(dir, '.agent-runs', 'runs', handoffId, runId, 'validation-evidence.json');
 }
 
-/** Host validation evidence as derive-review writes it (WK-0294): passing, for the current branch head, no registry. */
+/** A passing `ValidationStepResult` for the registry's single `test` command, as the host would record it. */
+function passingTestStepResult(): Record<string, unknown> {
+  return {
+    name: 'test',
+    argv: ['bash', '-c', 'exit 0'],
+    network: false,
+    exit_code: 0,
+    signal: null,
+    timed_out: false,
+    duration_ms: 1,
+    stdout_tail: '',
+    stderr_tail: '',
+    output_truncated: false,
+    result: 'pass',
+  };
+}
+
+/** Host validation evidence as derive-review writes it: passing, for the current branch head and registry. */
 async function writeEvidence(dir: string, handoffId: string, overrides: Record<string, unknown>, runId = REVIEWED_RUN): Promise<void> {
   const { stdout } = await execFile('git', ['rev-parse', `dispatch/${handoffId}`], { cwd: dir });
   const path = evidencePath(dir, handoffId, runId);
   await mkdir(join(path, '..'), { recursive: true });
+  const loaded = await loadValidationRegistry(dir);
+  const registryFingerprint = validationRegistryFingerprint(loaded.ok ? loaded.data : null);
   await writeFile(
     path,
     JSON.stringify({
@@ -154,15 +180,21 @@ async function writeEvidence(dir: string, handoffId: string, overrides: Record<s
       run_id: runId,
       delivery_branch: `dispatch/${handoffId}`,
       delivery_sha: stdout.trim(),
-      registry_fingerprint: validationRegistryFingerprint(null),
+      registry_fingerprint: registryFingerprint,
       started_at: '2026-11-09T00:00:00.000Z',
       completed_at: '2026-11-09T00:00:01.000Z',
       setup: null,
-      commands: [],
+      commands: [passingTestStepResult()],
       outcome: 'pass',
       ...overrides,
     }),
   );
+}
+
+/** Removes the registry committed by `initRepo`, leaving the registry empty (T1/T3/T4/T5 below). */
+async function removeValidationRegistry(dir: string): Promise<void> {
+  await execFile('git', ['rm', '-q', 'wiki/.dispatch/validation.json'], { cwd: dir });
+  await execFile('git', ['commit', '-q', '-m', 'remove validation registry'], { cwd: dir });
 }
 
 async function branchExists(dir: string, branchName: string): Promise<boolean> {
@@ -534,6 +566,9 @@ describe('mergeDelivery (WK-0132 Slice 3)', () => {
   // The derived review's stamps live in the wiki repo, so the code repo's base is still an ancestor of the delivery.
   it('fast-forwards a delivery in the nested-private wiki shape', async () => {
     await writeFile(join(repoDir, '.gitignore'), '.agent-runs/\nwiki/\n');
+    // The outer repo must stop tracking the validation registry before the nested wiki repo
+    // claims the path, or the outer repo ends up tracking a file inside the nested repo.
+    await execFile('git', ['rm', '--cached', '-q', 'wiki/.dispatch/validation.json'], { cwd: repoDir });
     await execFile('git', ['commit', '-q', '-a', '-m', 'ignore nested wiki'], { cwd: repoDir });
     const wikiDir = join(repoDir, 'wiki');
     await execFile('git', ['init', '-q', wikiDir]);
@@ -1187,18 +1222,19 @@ describe('mergeDelivery host validation gate (WK-0294, DEC-0047 A1.2 / A2 R6 R8 
     await createDeliveryBranch(repoDir, 'HO-0001');
   }
 
+  // T6: a regression guard for the ordinary gated-evidence path — passes before and after this change.
   it('gates a passing merge on evidence and merges the evidence sha', async () => {
     await setupReviewedDelivery();
     const branchSha = (await execFile('git', ['rev-parse', 'dispatch/HO-0001'], { cwd: repoDir })).stdout.trim();
     const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.data).toMatchObject({ gate: 'evidence', mergedSha: branchSha });
+    expect(result.data).toMatchObject({ gate: 'evidence', mergedSha: branchSha, validationSteps: 1 });
     expect(result.data.overrideRecord).toBeUndefined();
   });
 
   // Why: the head's evidence is produced on demand; a head with no evidence on disk is validated, not refused.
-  it('produces host validation evidence for the head when none is on disk', async () => {
+  it.skipIf(!BWRAP_FUNCTIONAL)('produces host validation evidence for the head when none is on disk', async () => {
     await setupReviewedDelivery();
     await rm(evidencePath(repoDir, 'HO-0001'));
     const branchSha = (await execFile('git', ['rev-parse', 'dispatch/HO-0001'], { cwd: repoDir })).stdout.trim();
@@ -1211,7 +1247,7 @@ describe('mergeDelivery host validation gate (WK-0294, DEC-0047 A1.2 / A2 R6 R8 
   });
 
   // Why: a damaged evidence file is stale, not fatal; the host produces it again and the merge goes on.
-  it('validates the head again over a malformed evidence file, rewrites it, and merges', async () => {
+  it.skipIf(!BWRAP_FUNCTIONAL)('validates the head again over a malformed evidence file, rewrites it, and merges', async () => {
     await setupReviewedDelivery();
     await writeFile(evidencePath(repoDir, 'HO-0001'), '{ not valid json');
     const branchSha = (await execFile('git', ['rev-parse', 'dispatch/HO-0001'], { cwd: repoDir })).stdout.trim();
@@ -1222,13 +1258,86 @@ describe('mergeDelivery host validation gate (WK-0294, DEC-0047 A1.2 / A2 R6 R8 
     expect(JSON.parse(await readFile(evidencePath(repoDir, 'HO-0001'), 'utf8'))).toMatchObject({ delivery_sha: branchSha, outcome: 'pass' });
   });
 
-  // Why: with no command registered the gate passes with nothing run; the result must say so.
-  it('reports zero validation steps when no command is registered', async () => {
+  // T1: an absent registry refuses NO_VALIDATION_REGISTRY, names the file, how to
+  // register a command, and the override; nothing is touched.
+  it('refuses NO_VALIDATION_REGISTRY with no registry, naming the file, registration and the override', async () => {
     await setupReviewedDelivery();
+    await removeValidationRegistry(repoDir);
+    const before = await headSha(repoDir);
     const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error('expected refusal, got ok');
+    expect(result.error).toBe('NO_VALIDATION_REGISTRY');
+    expect(result.message).toContain('wiki/.dispatch/validation.json');
+    expect(result.message).toContain('register a command');
+    expect(result.message).toContain('override_reason');
+    expect(await headSha(repoDir)).toBe(before);
+    expect(await branchExists(repoDir, 'dispatch/HO-0001')).toBe(true);
+    await expect(
+      execFile('git', ['cat-file', '-e', 'HEAD:wiki/handoffs/HO-0001.merge-override.json'], { cwd: repoDir }),
+    ).rejects.toBeTruthy();
+  });
+
+  // T2: a registry with a setup step but an empty commands list is the same empty
+  // registry; no step runs, so the stored evidence file is byte-for-byte unchanged.
+  it('refuses NO_VALIDATION_REGISTRY when the registry has a setup step but no commands, running nothing', async () => {
+    await setupReviewedDelivery();
+    const before = await readFile(evidencePath(repoDir, 'HO-0001'), 'utf8');
+    await mkdir(join(repoDir, 'wiki', '.dispatch'), { recursive: true });
+    await writeAndCommit(
+      repoDir,
+      {
+        'wiki/.dispatch/validation.json': JSON.stringify({
+          schema_version: 1,
+          setup: { argv: ['bash', '-c', 'exit 0'], timeout_ms: 30000 },
+          commands: [],
+        }),
+      },
+      'register a setup-only registry with no commands',
+    );
+    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error('expected refusal, got ok');
+    expect(result.error).toBe('NO_VALIDATION_REGISTRY');
+    expect(await readFile(evidencePath(repoDir, 'HO-0001'), 'utf8')).toBe(before);
+  });
+
+  // T3: an override over an empty registry merges, records the empty-registry problem
+  // and null evidence, and reports zero validation steps.
+  it('merges under an override over an empty registry, recording the problem and null evidence', async () => {
+    await setupReviewedDelivery();
+    await removeValidationRegistry(repoDir);
+    const result = await mergeDelivery({
+      dir: repoDir,
+      handoff_id: 'HO-0001',
+      override: { reason: 'no tests yet', actor: 'operator', surface: 'api' },
+    });
     expect(result.ok).toBe(true);
-    if (!result.ok) return;
+    if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
+    expect(result.data.gate).toBe('override');
     expect(result.data.validationSteps).toBe(0);
+    expect(result.data.overrideRecord).toBe('wiki/handoffs/HO-0001.merge-override.json');
+    const record = JSON.parse((await execFile('git', ['show', 'HEAD:wiki/handoffs/HO-0001.merge-override.json'], { cwd: repoDir })).stdout);
+    expect(record.problems).toContain('no validation command is registered in wiki/.dispatch/validation.json');
+    expect(record.evidence).toBeNull();
+    expect(record.reason).toBe('no tests yet');
+    expect(record.actor).toBe('operator');
+  });
+
+  // T4: a blank override reason over an empty registry still refuses BAD_RECORD.
+  it('refuses BAD_RECORD for a blank override reason over an empty registry', async () => {
+    await setupReviewedDelivery();
+    await removeValidationRegistry(repoDir);
+    const before = await headSha(repoDir);
+    const result = await mergeDelivery({
+      dir: repoDir,
+      handoff_id: 'HO-0001',
+      override: { reason: '  ', actor: 'operator', surface: 'api' },
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error('expected refusal, got ok');
+    expect(result.error).toBe('BAD_RECORD');
+    expect(await headSha(repoDir)).toBe(before);
   });
 
   it.skipIf(!BWRAP_FUNCTIONAL)('reports how many validation steps the evidence holds', async () => {
@@ -1422,7 +1531,7 @@ describe('mergeDelivery host validation gate (WK-0294, DEC-0047 A1.2 / A2 R6 R8 
   });
 
   // Why: stored evidence for another sha proves nothing about the head; the head is validated again.
-  it('revalidates the head when the stored evidence is for another sha', async () => {
+  it.skipIf(!BWRAP_FUNCTIONAL)('revalidates the head when the stored evidence is for another sha', async () => {
     await setupReviewedDelivery();
     await writeEvidence(repoDir, 'HO-0001', { delivery_sha: 'f'.repeat(40) });
     const branchSha = (await execFile('git', ['rev-parse', 'dispatch/HO-0001'], { cwd: repoDir })).stdout.trim();
@@ -2267,5 +2376,35 @@ describe('merge-delivery MCP tool', () => {
     if (!result.ok) return;
     expect(result.data.judgments).toEqual({ total: 1, fix: 0, dismiss: 1, defer: 0 });
     expect(result.data.judgmentsRecord).toBe('wiki/handoffs/HO-0001.judgments.json');
+  });
+
+  // T5: the MCP tool's override_reason/override_actor clear NO_VALIDATION_REGISTRY too,
+  // and the committed record carries the MCP surface.
+  it('merges past NO_VALIDATION_REGISTRY with override_reason and override_actor, recording surface: mcp', async () => {
+    const { tools } = await import('../packages/dispatch-mcp/src/tools.js');
+    const tool = tools.find((t) => t.name === 'merge-delivery')!;
+
+    await writeAndCommit(
+      repoDir,
+      {
+        'wiki/handoffs/HO-0001.md': makeImplementHO('HO-0001', 'Implement thing', 'WK-0001'),
+        'wiki/handoffs/HO-0002.md': makeReviewHO('HO-0002', 'Code review', 'dispatch/HO-0001', 'WK-0001'),
+        'wiki/handoffs/HO-0002.response.md': makeReviewResponse('no_findings', 'HO-0001', false),
+      },
+      'add HOs',
+    );
+    await removeValidationRegistry(repoDir);
+    await createDeliveryBranch(repoDir, 'HO-0001');
+    const result = (await tool.handler({
+      dir: repoDir,
+      handoff_id: 'HO-0001',
+      override_reason: 'no tests yet',
+      override_actor: 'operator',
+    })) as Awaited<ReturnType<typeof mergeDelivery>>;
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
+    expect(result.data.gate).toBe('override');
+    const record = JSON.parse((await execFile('git', ['show', 'HEAD:wiki/handoffs/HO-0001.merge-override.json'], { cwd: repoDir })).stdout);
+    expect(record.surface).toBe('mcp');
   });
 });

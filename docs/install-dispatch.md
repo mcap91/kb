@@ -39,6 +39,10 @@ Edit `models.json` and `backends.json` to register at least one model/backend pa
 (see the generated README for the shape). A local model server (Ollama, vLLM) is just a `pi`-family
 backend entry pointed at a `base_url`.
 
+Also register at least one validation command in `wiki/.dispatch/validation.json` (shape in
+docs/dispatch-protocol.md "Host Validation Evidence"): without one, `merge-delivery` refuses
+`NO_VALIDATION_REGISTRY` unless an operator overrides.
+
 ## Remove
 
 Move `wiki/.dispatch/` out of `wiki/`, then sync. Move it, do not delete it: it holds the config tables

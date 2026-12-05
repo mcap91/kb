@@ -129,7 +129,7 @@ export const tools: ToolDef[] = [
   {
     name: 'merge-delivery',
     description:
-      "Merge the chain's last delivery branch into the target branch. Gates on test evidence (host validation, from derive-review) and on one judgment per review finding. A review advises; it does not veto. Missing, failing, or stale-registry evidence refuses unless override_reason and override_actor are both given; an override commits a provenance record first and never replaces a judgment. The judgments are committed as a record before the merge. No remote push.",
+      "Merge the chain's last delivery branch into the target branch. Gates on test evidence (host validation, from derive-review) and on one judgment per review finding. A review advises; it does not veto. Missing, failing, or stale-registry evidence, or no registered validation command (NO_VALIDATION_REGISTRY), refuses unless override_reason and override_actor are both given; an override commits a provenance record first and never replaces a judgment. The judgments are committed as a record before the merge. No remote push.",
     inputSchema: z.object({
       dir: z.string().describe('Target repo directory'),
       handoff_id: z.string().describe('The implement HO id whose delivery branch to merge (e.g. HO-0034)'),

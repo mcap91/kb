@@ -631,7 +631,9 @@ function describeBaseline(b: HostValidationBaselineSummary | undefined): string 
 function describeHostValidation(v: HostValidationSummary): string {
   switch (v.status) {
     case 'pass':
-      return v.commandCount === 0 ? 'Host validation: pass (no commands registered).' : 'Host validation: pass.';
+      return v.commandCount === 0
+        ? 'Host validation: no command ran (none registered in wiki/.dispatch/validation.json); merge-delivery refuses NO_VALIDATION_REGISTRY unless an operator overrides.'
+        : 'Host validation: pass.';
     case 'fail':
       return `Host validation: fail (${v.failedCommands.join(', ')}).${describeBaseline(v.baseline)}`;
     case 'not_run':
