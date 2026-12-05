@@ -882,4 +882,80 @@ describe('createHandoff from a slice row — fix-up and drift', () => {
     if (admitted.ok) return;
     expect(admitted.error).toBe('BASE_DRIFT');
   });
+
+  it('the CLI copies all seven grants from the original on a fix-up with no grant flags', async () => {
+    const originalId = await authorOriginalHandoff({
+      runtime_envs: ['envs/python'],
+      vars: ['KEY=value'],
+      data_mounts: ['data/one'],
+      export_mounts: ['export/one'],
+      credentials: ['cred-a'],
+      web: true,
+      timeout_secs: 900,
+    });
+    git(repo, 'branch', `dispatch/${originalId}`);
+    execFileSync(TSX, [
+      CLI, 'create-handoff', '--dir', repo, '--subject', 'kb:dispatch', '--allowed-agents', 'claude',
+      '--wk', WK_ID, '--slice', 's1', '--base-ref', `dispatch/${originalId}`, '--fixup-context', 'F1: fix it',
+    ], { cwd: ROOT, stdio: 'pipe' });
+    // The original claims HO-0001, so this fix-up gets HO-0002.
+    const parsed = await parseHandoff(join(repo, 'wiki', 'handoffs', 'HO-0002.md'));
+    if (!parsed.ok) throw new Error(parsed.message);
+    expect(parsed.data).toMatchObject({
+      runtime_envs: ['envs/python'],
+      vars: ['KEY=value'],
+      data_mounts: ['data/one'],
+      export_mounts: ['export/one'],
+      credentials: ['cred-a'],
+      web: true,
+      timeout_secs: 900,
+    });
+  });
+
+  it('the CLI writes empty grants for a fresh slice handoff with no grant flags', async () => {
+    execFileSync(TSX, [
+      CLI, 'create-handoff', '--dir', repo, '--subject', 'kb:dispatch', '--allowed-agents', 'claude',
+      '--wk', WK_ID, '--slice', 's1',
+    ], { cwd: ROOT, stdio: 'pipe' });
+    const parsed = await parseHandoff(join(repo, 'wiki', 'handoffs', 'HO-0001.md'));
+    if (!parsed.ok) throw new Error(parsed.message);
+    expect(parsed.data).toMatchObject({
+      runtime_envs: [],
+      vars: [],
+      data_mounts: [],
+      export_mounts: [],
+      credentials: [],
+      web: false,
+    });
+  });
+
+  it('the CLI writes an explicit --vars flag whole on a fix-up, and still copies the other six grants', async () => {
+    const originalId = await authorOriginalHandoff({
+      runtime_envs: ['envs/python'],
+      vars: ['KEY=value'],
+      data_mounts: ['data/one'],
+      export_mounts: ['export/one'],
+      credentials: ['cred-a'],
+      web: true,
+      timeout_secs: 900,
+    });
+    git(repo, 'branch', `dispatch/${originalId}`);
+    execFileSync(TSX, [
+      CLI, 'create-handoff', '--dir', repo, '--subject', 'kb:dispatch', '--allowed-agents', 'claude',
+      '--wk', WK_ID, '--slice', 's1', '--base-ref', `dispatch/${originalId}`, '--fixup-context', 'F1: fix it',
+      '--vars', 'A=1',
+    ], { cwd: ROOT, stdio: 'pipe' });
+    // The original claims HO-0001, so this fix-up gets HO-0002.
+    const parsed = await parseHandoff(join(repo, 'wiki', 'handoffs', 'HO-0002.md'));
+    if (!parsed.ok) throw new Error(parsed.message);
+    expect(parsed.data).toMatchObject({
+      runtime_envs: ['envs/python'],
+      vars: ['A=1'],
+      data_mounts: ['data/one'],
+      export_mounts: ['export/one'],
+      credentials: ['cred-a'],
+      web: true,
+      timeout_secs: 900,
+    });
+  });
 });
