@@ -80,7 +80,10 @@ below.
 - **Live captures by hand:** rows go to SRC-0048 (dispatch runs and chains) and SRC-0021 (seat chain),
   with the capture date, the machine and the kb commit. `n/r` means not recorded; a gap is never an
   estimate. A row from a machine where code did not read the logs is marked self-reported.
-- **Seat-chain window bracket:** a seat-chain row also carries the operator's five-hour-window usage,
-  read from `.agent-runs/context/statusline-last.json` before launch and after completion, when no other
-  session shared the window. A shared window is `n/r` with the reason; the limiter weights cache reads
-  below fresh output, so a tokens-to-percentage ratio holds only for a similar workload mix.
+- **Seat-chain window bracket (kb dev machines only, never shipped):** on the operator's own machines, a
+  seat-chain row may carry the operator's five-hour-window usage, read from
+  `.agent-runs/context/statusline-last.json` before launch and after completion, when no other session
+  shared the window. A shared window is `n/r` with the reason; the limiter weights cache reads below
+  fresh output, so a tokens-to-percentage ratio holds only for a similar workload mix. This reads the
+  operator's private plan data: it is not part of any shipped or consuming-repo surface, and no spec may
+  require it. The shipped form of agent context awareness is undecided (WK-0223).
