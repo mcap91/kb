@@ -39,7 +39,8 @@
     "overseer": "dispatch"
   },
   "docLayers": {
-    "engineering_guidelines": "planning"
+    "engineering_guidelines": "planning",
+    "parallel_tests": "dispatch"
   },
   "types": {
     "issue": {
