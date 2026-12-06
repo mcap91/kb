@@ -1065,4 +1065,26 @@ describe('adapters/pi.ts — explore_code golden fixture (WK-0183 Tier 4)', () =
     expect(evidence.result?.reported_role).toBe('explorer');
     expect(evidence.result?.reported_outcome).toBe('passed_no_blocking_or_medium_findings');
   });
+
+  it('every /home/<name> path reconstructed from stream deltas redacts to /home/user', () => {
+    const streams = new Map<string, string>();
+    for (const line of fixtureContent.split('\n')) {
+      if (line.trim() === '') continue;
+      const parsed = JSON.parse(line);
+      const event = parsed.assistantMessageEvent;
+      if (event && typeof event.delta === 'string') {
+        const key = `${event.type}:${event.contentIndex}`;
+        streams.set(key, (streams.get(key) ?? '') + event.delta);
+      }
+    }
+
+    let matchCount = 0;
+    for (const stream of streams.values()) {
+      for (const match of stream.matchAll(/\/home\/([A-Za-z0-9._-]*)/g)) {
+        matchCount += 1;
+        expect(match[1]).toBe('user');
+      }
+    }
+    expect(matchCount).toBeGreaterThan(0);
+  });
 });
