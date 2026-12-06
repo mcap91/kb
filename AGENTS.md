@@ -280,6 +280,16 @@ run, a session, or a failure; a new SRC is for a new outside source only.
 One fact goes in one record. Numbers come from logs and commands. Every row carries the capture date, the
 machine, and the kb commit.
 
+A headless seat run (planner or orchestrator launched without the operator in session) closes out with all
+four, in the session that judges its hand-back: a run row and a session row in the seat record (wall time,
+seat tokens, worker tokens and cost, fix-ups, operator messages, outcome); one row per handoff in the
+dispatch record; a yield row per review, redteam or spec-check in the yield record, tagging where each defect
+came from (spec, code, or the seat itself); any new failure class to the failure record's intake. Which
+numbers a row carries, and where each comes from, is defined in `docs/run-metrics.md` — read it before the
+close-out, and put a new metric there, never in the row. Link the work item and the capture records to each
+other (`related`), so the next session reaches the evidence from either end. Why: these runs are the operating evidence the autoshop design is judged on — an unrecorded run
+is a run that never happened, and a row that no record links to is one a future agent will not find.
+
 ### Run metrics
 
 Every run that calls a model or an agent, and every pipeline run, records what `docs/run-metrics.md`
