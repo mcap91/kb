@@ -1,3 +1,6 @@
+<!-- BEGIN kb-managed -->
+Managed by kb — edits inside this block are overwritten by `kb bootstrap` / `kb sync-contract`; edit outside the markers.
+
 # Engineering guidelines
 
 Every build here is judged by: organization, cleanliness, configurability, reproducibility, extensibility,
@@ -94,3 +97,4 @@ The question behind all of it: how can I improve this so that a future agent doe
 66. **Mark every shortcut.** Label it `shortcut: <the limit>, <when to upgrade>`; a shortcut with no upgrade trigger is rot.
 67. **Every deferral carries a written re-open trigger,** checked at every gate.
 68. **Tests carry their own inputs.** A test in the per-change gate reads only files committed with it and calls no network. Record a real output once, commit it, replay it. A check over real data or a whole archive is a separate job on its own schedule.
+<!-- END kb-managed -->
