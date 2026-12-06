@@ -143,13 +143,16 @@ Dispatch must never target the `kb` checkout itself — always a disposable cons
    merges the `.mcp.json` entries. Commit the result — `create-handoff` needs at least one commit
    to stamp `base_sha` from.
 3. Scaffold dispatch config: `init-dispatch` (`kb-dispatch` MCP, or `npm run dispatch -- init-dispatch --dir <repo>`)
-   writes blank `wiki/.dispatch/models.json`, `backends.json`, `profiles.json`, and a `README.md`
-   with worked examples — every file written only if absent. Edit `models.json` to add your model
-   alias (`available_on`, provider `model_id`) and `backends.json` to add your backend name
-   (`family`: `pi` | `codex` | `claude`, `base_url`, `api_key_env`, `secrets_file`) — see the
-   generated `wiki/.dispatch/README.md` and `docs/dispatch-protocol.md`'s "Model and Backend
-   Configuration" for field meaning. Point `api_key_env`/`secrets_file` at a credentials file
-   holding your API key, or leave both `null` to ride the CLI's own logged-in session.
+   writes blank `wiki/.dispatch/models.json`, `backends.json`, `profiles.json`, a `README.md`
+   with worked examples, and (once, host-wide) a skeleton `host.json` — every file written only if
+   absent. Edit `models.json` to add your model alias (`available_on`, provider `model_id`) and
+   `backends.json` to add your backend name (`family`: `pi` | `codex` | `claude`, `base_url`,
+   `api_key_env`) — see the generated `wiki/.dispatch/README.md` and `docs/dispatch-protocol.md`'s
+   "Model and Backend Configuration" for field meaning. Then add the same backend name to the
+   host-local `host.json` (`$XDG_CONFIG_HOME/kb-dispatch/host.json`, else
+   `~/.config/kb-dispatch/host.json`), pointing `secrets_file` at a credentials file holding your
+   API key, or `null` to ride the CLI's own logged-in session — a backend absent from `host.json`
+   refuses `BACKEND_NOT_CONFIGURED` even when it needs no key.
 4. Create a work item with slices: every implement handoff is generated from a slice, so admission
    requires `work_item` to name an existing `wiki/issues/WK-NNNN.md` **inside the target repo**,
    not inside `kb`, whose `## Slices` table has the handoff's `slice` row. One file serves every

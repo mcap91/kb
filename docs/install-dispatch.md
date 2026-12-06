@@ -33,8 +33,10 @@ command and run the `codex mcp add kb-dispatch ...` command it prints.
 `init-dispatch` writes each config file only if it is absent:
 
 - `wiki/.dispatch/models.json` -- model slug to backend + provider `model_id` (starts blank `{}`)
-- `wiki/.dispatch/backends.json` -- backend name to family/base_url/api_key_env/secrets_file (starts blank `{}`)
-- `wiki/.dispatch/profiles.json` -- credential profiles (starts `{"schema_version": 1}`)
+- `wiki/.dispatch/backends.json` -- backend name to family/base_url/api_key_env (starts blank `{}`); no
+  secrets path lives here
+- `wiki/.dispatch/profiles.json` -- credential profiles: variable names only, no paths (starts
+  `{"schema_version": 1}`)
 - `wiki/.dispatch/README.md` -- reference docs for the tables above, including example entries
 
 Edit `models.json` and `backends.json` to register at least one model/backend pair before dispatching
@@ -47,10 +49,10 @@ docs/dispatch-protocol.md "Host Validation Evidence"): without one, `merge-deliv
 
 ### Host config (`host.json`)
 
-`init-dispatch` also writes a host-local `host.json` when absent, in the kb-dispatch config dir
-(`$XDG_CONFIG_HOME/kb-dispatch/`, else `~/.config/kb-dispatch/`) -- outside this repo, and outside
-every other repo's tree. **Dispatch does not read this file yet; secrets paths still come from
-`backends.json` and `profiles.json`.** It starts as an empty, valid skeleton:
+Secrets paths and backend reachability live outside every repo, in one host-local `host.json`,
+in the kb-dispatch config dir (`$XDG_CONFIG_HOME/kb-dispatch/`, else `~/.config/kb-dispatch/`) --
+shared by every repo that host dispatches. `init-dispatch` writes it once, when absent, as an
+empty, valid skeleton:
 
 ```json
 {
@@ -60,8 +62,7 @@ every other repo's tree. **Dispatch does not read this file yet; secrets paths s
 }
 ```
 
-The eventual shape (once dispatch reads it) names which backends and profile variables this host can
-reach, and where their secret files live:
+Fill it in with where each backend's key and each profile's variables live:
 
 ```json
 {
@@ -74,11 +75,29 @@ reach, and where their secret files live:
 A backend entry's `secrets_file` is a path, or `null` for a backend that needs no key. A leading `~/`
 expands against this host's home directory; every other path must be absolute. Backend and profile
 names in `host.json` are shared by every repo on this host: one name means one secrets file, for every
-repo that dispatches here.
+repo that dispatches here. Every backend a repo's `backends.json` names must be listed here too, with
+`secrets_file: null` when it needs no key -- a backend absent from `host.json` refuses
+`BACKEND_NOT_CONFIGURED`, even a keyless one, because presence IS the reachability fact.
 
 `check-environment --dir "$MY_REPO"` reports this file's path, whether it exists, and -- compared
 against that repo's own `wiki/.dispatch/` tables -- every backend and profile it does not yet cover, so
 you can see what to add before relying on it.
+
+### New-machine setup
+
+On a host that has never dispatched before, in order:
+
+```bash
+git clone <kb-repo-url> && cd kb && npm install
+npm run wiki -- bootstrap --dir "$MY_REPO" --repo <org>/<name>
+mkdir -p ~/.secrets && printf 'OPENROUTER_API_KEY=...\n' > ~/.secrets/dispatch.env
+npm run dispatch -- init-dispatch --dir "$MY_REPO"
+# fill in $XDG_CONFIG_HOME/kb-dispatch/host.json (else ~/.config/kb-dispatch/host.json)
+npm run dispatch -- check-environment --dir "$MY_REPO"
+```
+
+`check-environment`'s `hostConfig` report confirms every backend/profile this repo's tables name is
+now covered before the first real dispatch.
 
 ## Remove
 

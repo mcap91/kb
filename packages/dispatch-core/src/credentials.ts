@@ -22,8 +22,9 @@
  */
 import type { DispatchResult } from './errors.js';
 import { fail, ok } from './errors.js';
+import type { HostConfig } from './host-config.js';
 import type { Handoff } from './ho.js';
-import type { ProfilesConfig, ProfileEntry, BackendEntry } from './repo-config.js';
+import type { ProfilesConfig, ProfileEntry } from './repo-config.js';
 
 export interface CredentialResolution {
   /** Profile names that were granted (names only, never values). */
@@ -62,19 +63,24 @@ function parseVarEntry(entry: string): { key: string; value: string } | null {
 
 /**
  * Resolve each HO `credentials:` profile name against `profilesConfig`,
- * failing closed on the first name not present there (`UNKNOWN_PROFILE`).
- * Pure/sync: whether an `inject` file actually exists/holds its var is a
- * script-side check (`buildInjectionScript`'s `existenceCheckLines`), not
- * verified here — this function only collects what a valid profile
- * reference implies. The backend's `api_key_env`/`secrets_file` pass straight
- * through for script-side injection alongside the granted profiles — model
- * keys are backend-owned infrastructure, never gated by `credentials:`
- * (s3-rulings.md ruling 2).
+ * failing closed on the first name not present there (`UNKNOWN_PROFILE`), and
+ * each of that profile's `inject` variable names against `hostConfig` --
+ * failing closed (`PROFILE_NOT_CONFIGURED`) on a profile, or a variable, this
+ * host's config does not cover. Pure/sync: whether an injected file actually
+ * exists/holds its var is a script-side check (`buildInjectionScript`'s
+ * `existenceCheckLines`), not verified here. The backend's
+ * `api_key_env`/`secretsFile` pass straight through for script-side
+ * injection alongside the granted profiles — model keys are backend-owned
+ * infrastructure, never gated by `credentials:` (s3-rulings.md ruling 2).
+ * `backend.secretsFile` is the host-config-resolved path
+ * (`ResolvedModel.secretsFile`, model-registry.ts), never backends.json.
  */
 export function resolveCredentials(
   handoff: Handoff,
   profilesConfig: ProfilesConfig,
-  backend: BackendEntry,
+  hostConfig: HostConfig,
+  hostConfigPath: string,
+  backend: { api_key_env: string | null; secretsFile: string | null },
 ): DispatchResult<CredentialResolution> {
   const granted: string[] = [];
   const injections: CredentialResolution['injections'] = [];
@@ -90,7 +96,22 @@ export function resolveCredentials(
     }
 
     granted.push(profileName);
-    for (const [varName, filePath] of Object.entries(profile.inject)) {
+
+    const hostProfile = hostConfig.profiles[profileName];
+    if (!hostProfile) {
+      return fail(
+        'PROFILE_NOT_CONFIGURED',
+        `Handoff ${handoff.id}'s credential profile "${profileName}" is not configured in the host config at ${hostConfigPath}.`,
+      );
+    }
+    for (const varName of profile.inject) {
+      const filePath = hostProfile[varName];
+      if (filePath === undefined) {
+        return fail(
+          'PROFILE_NOT_CONFIGURED',
+          `Handoff ${handoff.id}'s credential profile "${profileName}" variable "${varName}" is not configured in the host config at ${hostConfigPath}.`,
+        );
+      }
       injections.push({ profileName, varName, filePath });
     }
     if (profile.endpoints) {
@@ -102,7 +123,7 @@ export function resolveCredentials(
     granted,
     injections,
     backendApiKeyEnv: backend.api_key_env,
-    backendSecretsFile: backend.secrets_file,
+    backendSecretsFile: backend.secretsFile,
     credentialEndpoints,
   });
 }

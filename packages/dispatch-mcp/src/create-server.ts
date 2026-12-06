@@ -100,7 +100,7 @@ export const REFERENCE = [
   '',
   '## Available models',
   '',
-  'Configure models and backends in <repo>/wiki/.dispatch/ (run init-dispatch to scaffold). Resolve with --model <slug> --backend <name>.',
+  'Configure models and backends in <repo>/wiki/.dispatch/ (run init-dispatch to scaffold), and secrets paths + backend reachability in the host-local host.json (run init-dispatch once per host, then fill it in). Resolve with --model <slug> --backend <name>.',
   '',
   '## Credentials',
   '',

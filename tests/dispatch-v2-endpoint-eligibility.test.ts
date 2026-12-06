@@ -29,6 +29,7 @@ import {
   probeEndpointEligibility,
 } from '../packages/dispatch-core/src/environment.js';
 import { checkEnvironment } from '../packages/dispatch-core/src/environment.js';
+import { writeHostConfig } from './helpers/host-config-fixture.js';
 
 const FIXTURES_DIR = join(__dirname, 'fixtures');
 
@@ -119,7 +120,7 @@ describe('probeEndpointEligibility (candidate selection + config-time wiring)', 
     await writeFile(
       join(dir, 'wiki', '.dispatch', 'backends.json'),
       JSON.stringify({
-        'claude-saas': { family: 'claude', base_url: null, api_key_env: null, secrets_file: null },
+        'claude-saas': { family: 'claude', base_url: null, api_key_env: null },
       }),
       'utf8',
     );
@@ -141,7 +142,6 @@ describe('probeEndpointEligibility (candidate selection + config-time wiring)', 
           family: 'pi',
           base_url: 'https://openrouter.ai/api/v1',
           api_key_env: 'OPENROUTER_API_KEY',
-          secrets_file: join(dir, 'does-not-exist.env'),
           request_params: { provider: { only: ['OpenAI'], data_collection: 'deny' }, zdr: true },
         },
       }),
@@ -154,6 +154,7 @@ describe('probeEndpointEligibility (candidate selection + config-time wiring)', 
       }),
       'utf8',
     );
+    await writeHostConfig({ backends: { 'openrouter-openai': join(dir, 'does-not-exist.env') } });
 
     const result = await probeEndpointEligibility(dir);
     expect(result).toHaveLength(1);
@@ -164,6 +165,34 @@ describe('probeEndpointEligibility (candidate selection + config-time wiring)', 
       status: 'unknown',
       ineligibilityReasons: null,
     });
+  });
+
+  it('reports unknown naming the host config path for a qualifying pair whose backend is absent from the host config', async () => {
+    await writeFile(
+      join(dir, 'wiki', '.dispatch', 'backends.json'),
+      JSON.stringify({
+        'openrouter-openai': {
+          family: 'pi',
+          base_url: 'https://openrouter.ai/api/v1',
+          api_key_env: 'OPENROUTER_API_KEY',
+          request_params: { provider: { only: ['OpenAI'], data_collection: 'deny' }, zdr: true },
+        },
+      }),
+      'utf8',
+    );
+    await writeFile(
+      join(dir, 'wiki', '.dispatch', 'models.json'),
+      JSON.stringify({
+        'gpt-5.6-terra-or': { available_on: ['openrouter-openai'], model_id: 'openai/gpt-5.6-terra' },
+      }),
+      'utf8',
+    );
+    const hostConfigPath = await writeHostConfig({});
+
+    const result = await probeEndpointEligibility(dir);
+    expect(result).toHaveLength(1);
+    expect(result[0].status).toBe('unknown');
+    expect(result[0].detail).toContain(hostConfigPath);
   });
 });
 
@@ -213,7 +242,6 @@ describe('probeEndpointEligibility (end-to-end against a real spawned process)',
             family: 'pi',
             base_url: 'https://openrouter.ai/api/v1',
             api_key_env: 'OPENROUTER_API_KEY',
-            secrets_file: secretsPath,
             request_params: { provider: { only: ['OpenAI'], data_collection: 'deny' }, zdr: true },
           },
         }),
@@ -226,6 +254,7 @@ describe('probeEndpointEligibility (end-to-end against a real spawned process)',
         }),
         'utf8',
       );
+      await writeHostConfig({ backends: { 'openrouter-openai': secretsPath } });
 
       const result = await probeEndpointEligibility(dir);
       expect(result).toHaveLength(1);
@@ -251,7 +280,6 @@ describe('probeEndpointEligibility (end-to-end against a real spawned process)',
             family: 'pi',
             base_url: 'https://openrouter.ai/api/v1',
             api_key_env: 'OPENROUTER_API_KEY',
-            secrets_file: secretsPath,
             request_params: { provider: { only: ['Fireworks', 'CoreWeave'], data_collection: 'deny' }, zdr: true },
           },
         }),
@@ -264,6 +292,7 @@ describe('probeEndpointEligibility (end-to-end against a real spawned process)',
         }),
         'utf8',
       );
+      await writeHostConfig({ backends: { 'openrouter-oss': secretsPath } });
 
       const result = await probeEndpointEligibility(dir);
       expect(result).toHaveLength(1);

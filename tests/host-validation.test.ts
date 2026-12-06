@@ -22,6 +22,7 @@ import { bootstrap } from '@kb/wiki-core';
 import { CANONICAL_CLONE_ROOT } from '../packages/dispatch-core/src/clone.js';
 import { createHandoff } from '../packages/dispatch-core/src/create-handoff.js';
 import { SLICE_ID, writeSliceWorkItem } from './helpers/slice-fixture.js';
+import { writeHostConfig } from './helpers/host-config-fixture.js';
 import { deriveReview } from '../packages/dispatch-core/src/derive-review.js';
 import { mergeDelivery } from '../packages/dispatch-core/src/merge-delivery.js';
 import {
@@ -600,9 +601,10 @@ describe.skipIf(!BWRAP_FUNCTIONAL)('runHostValidation (WK-0294) — real bwrap',
       await mkdir(join(repo, 'wiki', '.dispatch'), { recursive: true });
       await writeFile(
         join(repo, 'wiki', '.dispatch', 'profiles.json'),
-        JSON.stringify({ schema_version: 1, hf: { inject: { HF_TOKEN: secretsFile } } }),
+        JSON.stringify({ schema_version: 1, hf: { inject: ['HF_TOKEN'] } }),
         'utf8',
       );
+      await writeHostConfig({ profiles: { hf: { HF_TOKEN: secretsFile } } });
       const result = await run(
         registry({ commands: [{ name: 'echo-secret', argv: ['bash', 'secret.sh'], timeout_ms: 30_000 }] }),
       );

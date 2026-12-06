@@ -28,6 +28,7 @@ import { readFile } from 'node:fs/promises';
 
 import type { DispatchResult } from './errors.js';
 import { fail, ok } from './errors.js';
+import { getHostConfigPath, loadHostConfig } from './host-config.js';
 import { loadBackendsTable, loadProfilesConfig } from './repo-config.js';
 import { writeAtomic } from './run-state.js';
 
@@ -400,11 +401,16 @@ export async function readCredentialLine(varName: string, filePath: string): Pro
 
 /**
  * Build the value list from the credentials kb already knows about on this
- * host: every profile `inject` value in profiles.json and every backend's
- * `api_key_env` read from its `secrets_file`. A value whose read fails is
+ * host: every profile `inject` variable and every backend's `api_key_env`,
+ * each read through the host config's entry for it (WK-0252 slice b) --
+ * never from a repo-tracked table directly. A value whose read fails is
  * skipped with one stderr line that names the var and its file and carries
- * no content. A loader failure (e.g. `BAD_RECORD`) is returned as the
- * failure. Credential-file leaves (claude, codex) are not included.
+ * no content. An absent host config adds no values and, only when the
+ * tables name at least one backend key or profile variable, writes one
+ * stderr line naming the host config path (no key can have been read on a
+ * host with no host config). A loader failure (e.g. `BAD_RECORD`) is
+ * returned as the failure. Credential-file leaves (claude, codex) are not
+ * included.
  */
 export async function loadKnownSecretValues(dir: string): Promise<DispatchResult<SecretValue[]>> {
   const profiles = await loadProfilesConfig(dir);
@@ -412,9 +418,34 @@ export async function loadKnownSecretValues(dir: string): Promise<DispatchResult
   const backends = await loadBackendsTable(dir);
   if (!backends.ok) return backends;
 
+  const hostConfigResult = await loadHostConfig();
+  if (!hostConfigResult.ok && hostConfigResult.error !== 'HOST_CONFIG_NOT_FOUND') {
+    return hostConfigResult;
+  }
+
+  const hostConfigPathResult = getHostConfigPath();
+  const hostConfigPath = hostConfigPathResult.ok ? hostConfigPathResult.data : hostConfigResult.ok ? '' : hostConfigResult.message;
+
+  const namedBackendKeys = Object.values(backends.data).filter((backend) => backend.api_key_env !== null);
+  const namedProfileVars = Object.values(profiles.data.profiles).some((profile) => profile.inject.length > 0);
+
+  if (!hostConfigResult.ok) {
+    if (namedBackendKeys.length > 0 || namedProfileVars) {
+      process.stderr.write(`[secret-scrub] warning: no host config at ${hostConfigPath}; skipped every named backend key and profile variable\n`);
+    }
+    return buildSecretValueList({ values: [] });
+  }
+  const hostConfig = hostConfigResult.data;
+
   const pairs: SecretValuePair[] = [];
-  for (const profile of Object.values(profiles.data.profiles)) {
-    for (const [varName, filePath] of Object.entries(profile.inject)) {
+  for (const [profileName, profile] of Object.entries(profiles.data.profiles)) {
+    const hostProfile = hostConfig.profiles[profileName];
+    for (const varName of profile.inject) {
+      const filePath = hostProfile?.[varName];
+      if (filePath === undefined) {
+        process.stderr.write(`[secret-scrub] warning: skipped ${profileName}.${varName}: not configured in the host config at ${hostConfigPath}\n`);
+        continue;
+      }
       const line = await readCredentialLine(varName, filePath);
       if (!line.ok) {
         process.stderr.write(`[secret-scrub] warning: skipped ${varName} from ${filePath}: ${line.error}\n`);
@@ -423,11 +454,16 @@ export async function loadKnownSecretValues(dir: string): Promise<DispatchResult
       pairs.push({ name: varName, value: line.data });
     }
   }
-  for (const backend of Object.values(backends.data)) {
-    if (backend.api_key_env === null || backend.secrets_file === null) continue;
-    const line = await readCredentialLine(backend.api_key_env, backend.secrets_file);
+  for (const [backendName, backend] of Object.entries(backends.data)) {
+    if (backend.api_key_env === null) continue;
+    const hostBackend = hostConfig.backends[backendName];
+    if (!hostBackend || hostBackend.secrets_file === null) {
+      process.stderr.write(`[secret-scrub] warning: skipped ${backendName}'s api_key_env: not configured in the host config at ${hostConfigPath}\n`);
+      continue;
+    }
+    const line = await readCredentialLine(backend.api_key_env, hostBackend.secrets_file);
     if (!line.ok) {
-      process.stderr.write(`[secret-scrub] warning: skipped ${backend.api_key_env} from ${backend.secrets_file}: ${line.error}\n`);
+      process.stderr.write(`[secret-scrub] warning: skipped ${backend.api_key_env} from ${hostBackend.secrets_file}: ${line.error}\n`);
       continue;
     }
     pairs.push({ name: backend.api_key_env, value: line.data });

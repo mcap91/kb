@@ -54,6 +54,7 @@ import { runDispatch } from '../packages/dispatch-core/src/pipeline.js';
 import * as spawnIsolatedModule from '../packages/dispatch-core/src/spawn-isolated.js';
 import { slicesSection } from './helpers/slice-fixture.js';
 import { stubToolchainProbes } from './helpers/toolchain-stub.js';
+import { writeHostConfig } from './helpers/host-config-fixture.js';
 
 /**
  * A minimal, known-good pi fixture -- the same shapes `dispatch-v2-e2e` /
@@ -110,12 +111,13 @@ worker invocation, so this body is never read by a real worker.
   await mkdir(join(repoRoot, 'wiki', '.dispatch'), { recursive: true });
   const models = { deepseek: { available_on: ['openrouter'], model_id: 'deepseek/deepseek-v4-flash-0731' } };
   const backends = {
-    openrouter: { family: 'pi', base_url: 'https://openrouter.ai/api/v1', api_key_env: null, secrets_file: null },
+    openrouter: { family: 'pi', base_url: 'https://openrouter.ai/api/v1', api_key_env: null },
   };
   const profiles = { schema_version: 1 };
   await writeFile(join(repoRoot, 'wiki', '.dispatch', 'models.json'), JSON.stringify(models, null, 2), 'utf8');
   await writeFile(join(repoRoot, 'wiki', '.dispatch', 'backends.json'), JSON.stringify(backends, null, 2), 'utf8');
   await writeFile(join(repoRoot, 'wiki', '.dispatch', 'profiles.json'), JSON.stringify(profiles, null, 2), 'utf8');
+  await writeHostConfig({ backends: { openrouter: null } });
 
   execFileSync('git', ['add', '-A'], { cwd: repoRoot });
   execFileSync('git', ['commit', '-m', 'initial commit'], { cwd: repoRoot });

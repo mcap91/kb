@@ -19,6 +19,7 @@ import * as spawnIsolatedModule from '../packages/dispatch-core/src/spawn-isolat
 import { VALIDATION_EVIDENCE_FILE } from '../packages/dispatch-core/src/host-validation.js';
 import { slicesSection } from './helpers/slice-fixture.js';
 import { stubToolchainProbes } from './helpers/toolchain-stub.js';
+import { writeHostConfig } from './helpers/host-config-fixture.js';
 
 const SUITE_COMMAND = 'check-suite';
 
@@ -79,10 +80,11 @@ Fixture body.
   );
   await writeFile(
     join(dispatchDir, 'backends.json'),
-    JSON.stringify({ 'claude-saas': { family: 'claude', base_url: null, api_key_env: null, secrets_file: null } }),
+    JSON.stringify({ 'claude-saas': { family: 'claude', base_url: null, api_key_env: null } }),
     'utf8',
   );
   await writeFile(join(dispatchDir, 'profiles.json'), JSON.stringify({ schema_version: 1 }), 'utf8');
+  await writeHostConfig({ backends: { 'claude-saas': null } });
   if (opts.registry !== undefined && opts.registry !== null) {
     await writeFile(join(dispatchDir, 'validation.json'), opts.registry, 'utf8');
   }

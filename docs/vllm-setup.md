@@ -266,8 +266,7 @@ Add an entry keyed by whatever name you want to call this backend:
   "vllm-local": {
     "family": "pi",
     "base_url": "http://localhost:8000/v1",
-    "api_key_env": null,
-    "secrets_file": null
+    "api_key_env": null
   }
 }
 ```
@@ -277,9 +276,11 @@ Add an entry keyed by whatever name you want to call this backend:
 - **`base_url`** — must be a real URL for the `pi` family; dispatch refuses (`BAD_RECORD`) if
   it's `null` here. Point it at your vLLM server's `/v1` path — swap `localhost:8000` for the
   instance's address if it's remote.
-- **`api_key_env` / `secrets_file`** — both `null`. vLLM's OpenAI-compatible server has no auth
-  by default, so there's no key to inject. This is the exact shape WK-0124 used against a real
-  local vLLM instance.
+- **`api_key_env`** — `null`. vLLM's OpenAI-compatible server has no auth by default, so there's
+  no key to inject. This is the exact shape WK-0124 used against a real local vLLM instance. The
+  backend's secrets path never lives in `backends.json`: add `"vllm-local": { "secrets_file": null }`
+  to the host-local `host.json` too — a backend absent from `host.json` refuses
+  `BACKEND_NOT_CONFIGURED` even when it needs no key.
 - **Optional `serving.context_window`** — set this to match whatever `--max-model-len` you
   passed to `vllm serve`. Leave it out and dispatch defaults to 131072 tokens
   (`DEFAULT_CONTEXT_WINDOW` in `model-registry.ts`), which is wrong for a capped deployment and
@@ -305,7 +306,10 @@ Add a matching model entry:
 ```
 
 - **`available_on`** — the backend name(s) from `backends.json` that can serve this model slug.
-- **`model_id`** — must match exactly what you passed to `vllm serve <MODEL_ID>`.
+- **`model_id`** — must match exactly what you passed to `vllm serve <MODEL_ID>`. If you served a
+  local checkpoint by filesystem path, pass `--served-model-name <alias>` to `vllm serve` and use
+  that alias here instead — `model_id` is one of the repo tables a path-shaped value now refuses
+  (`BAD_RECORD`).
 - **`tool_call_parser`** — the vLLM `--tool-call-parser` value for this model family. Required
   for vLLM models. Dispatch validates this field is non-empty if present (WK-0129). The
   operator starts vLLM with this value; dispatch stores it but does not consume it directly.

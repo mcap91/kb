@@ -242,13 +242,13 @@ describe('checkEnvironment hostConfig report', () => {
     await writeFile(
       join(configDir, 'backends.json'),
       JSON.stringify({
-        openrouter: { family: 'pi', base_url: 'https://example.invalid', api_key_env: 'OPENROUTER_API_KEY', secrets_file: '/tmp/does-not-matter.env' },
+        openrouter: { family: 'pi', base_url: 'https://example.invalid', api_key_env: 'OPENROUTER_API_KEY' },
       }),
       'utf8',
     );
     await writeFile(
       join(configDir, 'profiles.json'),
-      JSON.stringify({ schema_version: 1, aws: { inject: { AWS_ACCESS_KEY_ID: '/tmp/does-not-matter.env' } } }),
+      JSON.stringify({ schema_version: 1, aws: { inject: ['AWS_ACCESS_KEY_ID'] } }),
       'utf8',
     );
   }
@@ -362,6 +362,21 @@ describe('initDispatch host config', () => {
     expect(result.data.hostConfig.path).toBe(path);
     const after = await readFile(path, 'utf8');
     expect(after).toBe(before);
+  });
+
+  // WK-0252 slice b: backends.json no longer carries secrets_file, and the
+  // README must never leak an operator home path.
+  it('writes a README with no secrets_file in the backends example, no /home/ path anywhere, and a host.json example', async () => {
+    const result = await initDispatch({ dir: repoRoot });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    const readmePath = join(repoRoot, 'wiki', '.dispatch', 'README.md');
+    const readme = await readFile(readmePath, 'utf8');
+    const backendsExample = readme.split('## Example backends.json')[1]?.split(/\n## /)[0] ?? '';
+    expect(backendsExample).not.toContain('secrets_file');
+    expect(readme).not.toContain('/home/');
+    expect(readme).toContain('host.json');
   });
 });
 

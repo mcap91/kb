@@ -36,6 +36,8 @@ import {
 import { spawnIsolated } from '../packages/dispatch-core/src/spawn-isolated.js';
 import { buildBwrapPlan, type BwrapPlan } from '../packages/dispatch-core/src/jail.js';
 import { readLogTail } from '../packages/dispatch-core/src/status.js';
+import { writeHostConfig } from './helpers/host-config-fixture.js';
+import { getHostConfigPath } from '../packages/dispatch-core/src/host-config.js';
 
 /** Build a list directly, failing loudly on a build error (test fixture only). */
 function makeList(...pairs: Array<[string, string]>): SecretValue[] {
@@ -476,14 +478,18 @@ describe('loadKnownSecretValues', () => {
     const backendFile = await writeSecrets('backend.env', 'OPENROUTER_API_KEY', backendValue);
     await writeFile(
       join(dir, 'wiki', '.dispatch', 'profiles.json'),
-      JSON.stringify({ schema_version: 1, hf: { inject: { HF_TOKEN: profileFile } } }),
+      JSON.stringify({ schema_version: 1, hf: { inject: ['HF_TOKEN'] } }),
       'utf8',
     );
     await writeFile(
       join(dir, 'wiki', '.dispatch', 'backends.json'),
-      JSON.stringify({ openrouter: { family: 'pi', base_url: null, api_key_env: 'OPENROUTER_API_KEY', secrets_file: backendFile } }),
+      JSON.stringify({ openrouter: { family: 'pi', base_url: null, api_key_env: 'OPENROUTER_API_KEY' } }),
       'utf8',
     );
+    await writeHostConfig({
+      backends: { openrouter: backendFile },
+      profiles: { hf: { HF_TOKEN: profileFile } },
+    });
 
     const result = await loadKnownSecretValues(dir);
     expect(result.ok).toBe(true);
@@ -498,9 +504,10 @@ describe('loadKnownSecretValues', () => {
     const missingFile = join(dir, 'missing.env');
     await writeFile(
       join(dir, 'wiki', '.dispatch', 'profiles.json'),
-      JSON.stringify({ schema_version: 1, hf: { inject: { LOST_TOKEN: missingFile } } }),
+      JSON.stringify({ schema_version: 1, hf: { inject: ['LOST_TOKEN'] } }),
       'utf8',
     );
+    await writeHostConfig({ profiles: { hf: { LOST_TOKEN: missingFile } } });
 
     const chunks: string[] = [];
     const stderrSpy = vi.spyOn(process.stderr, 'write').mockImplementation(((chunk: unknown) => {
@@ -530,6 +537,38 @@ describe('loadKnownSecretValues', () => {
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error).toBe('BAD_RECORD');
+  });
+
+  it('with no host config and tables that name a key, returns ok with neither value and one stderr line naming the path', async () => {
+    await writeFile(
+      join(dir, 'wiki', '.dispatch', 'profiles.json'),
+      JSON.stringify({ schema_version: 1, hf: { inject: ['HF_TOKEN'] } }),
+      'utf8',
+    );
+    await writeFile(
+      join(dir, 'wiki', '.dispatch', 'backends.json'),
+      JSON.stringify({ openrouter: { family: 'pi', base_url: null, api_key_env: 'OPENROUTER_API_KEY' } }),
+      'utf8',
+    );
+    const pathResult = getHostConfigPath();
+    if (!pathResult.ok) throw new Error(pathResult.message);
+
+    const chunks: string[] = [];
+    const stderrSpy = vi.spyOn(process.stderr, 'write').mockImplementation(((chunk: unknown) => {
+      chunks.push(String(chunk));
+      return true;
+    }) as typeof process.stderr.write);
+    try {
+      const result = await loadKnownSecretValues(dir);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.data).toEqual([]);
+      const text = chunks.join('');
+      expect(text).toContain(pathResult.data);
+      expect((text.match(/\n/g) ?? []).length).toBe(1);
+    } finally {
+      stderrSpy.mockRestore();
+    }
   });
 });
 

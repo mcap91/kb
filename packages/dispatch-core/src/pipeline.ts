@@ -88,6 +88,7 @@ import { commitArtifacts } from './commit-artifacts.js';
 import { stageReviewEvidence, validateDelivery, type HostValidationSummary } from './host-validation.js';
 import { runPreflight, gateGitVersion } from './preflight.js';
 import { getRunDir, isRunId } from './paths.js';
+import { getHostConfigPath, loadHostConfig } from './host-config.js';
 import { loadProfilesConfig, loadBackendsTable, loadLimitsConfig, type BackendFamily, type EffortMapping } from './repo-config.js';
 import {
   resolveCredentials,
@@ -1188,6 +1189,8 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
 
   // 3c. Credential resolution + policy (S3 T10/T12) — after admission+model resolution,
   // before spawn (S1 ruling 2 order: synchronous gate checks run before any clone/jail work).
+  // Host config loaded once here (WK-0252 slice b) — resolveModelFromConfig
+  // above already proved it loads, for this backend at least.
   logVerbose(verbose, 'resolving credential profiles');
   const profilesResult = await loadProfilesConfig(dir);
   if (!profilesResult.ok) {
@@ -1196,12 +1199,20 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
     if (handoff.credentials.length > 0) return profilesResult;
   }
   const profilesConfig = profilesResult.ok ? profilesResult.data : { schemaVersion: 1 as const, profiles: {} };
-  const credResult = resolveCredentials(handoff, profilesConfig, {
-    family: model.family,
-    base_url: model.baseUrl,
-    api_key_env: model.apiKeyEnv,
-    secrets_file: model.secretsFile,
-  });
+  const hostConfigForCredsResult = await loadHostConfig();
+  if (!hostConfigForCredsResult.ok) return hostConfigForCredsResult;
+  const hostConfigPathForCredsResult = getHostConfigPath();
+  if (!hostConfigPathForCredsResult.ok) return hostConfigPathForCredsResult;
+  const credResult = resolveCredentials(
+    handoff,
+    profilesConfig,
+    hostConfigForCredsResult.data,
+    hostConfigPathForCredsResult.data,
+    {
+      api_key_env: model.apiKeyEnv,
+      secretsFile: model.secretsFile,
+    },
+  );
   if (!credResult.ok) return credResult;
 
   const policyResult = checkCredentialPolicy(handoff, credResult.data);

@@ -69,6 +69,7 @@ function stubPiCliOnPath(): void {
   });
 }
 import { slicesSection } from './helpers/slice-fixture.js';
+import { writeHostConfig } from './helpers/host-config-fixture.js';
 
 // ---------------------------------------------------------------------------
 // Bwrap availability gate — FUNCTIONAL probe (WK-0159 rewrite plan item 2),
@@ -644,12 +645,13 @@ describe('runDispatch() wiring -- skeleton functions run before plan build/spawn
       await writeFile(
         join(wikiDir, '.dispatch', 'backends.json'),
         JSON.stringify(
-          { openrouter: { family: 'pi', base_url: 'https://openrouter.ai/api/v1', api_key_env: null, secrets_file: null } },
+          { openrouter: { family: 'pi', base_url: 'https://openrouter.ai/api/v1', api_key_env: null } },
           null,
           2,
         ),
       );
       await writeFile(join(wikiDir, '.dispatch', 'profiles.json'), JSON.stringify({ schema_version: 1 }, null, 2));
+      await writeHostConfig({ backends: { openrouter: null } });
       initRepo(wikiDir);
       const wikiSha = commitAll(wikiDir, 'wiki init');
       const headSha = git(repoRoot, 'rev-parse', 'HEAD');

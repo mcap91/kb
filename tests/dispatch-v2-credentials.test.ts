@@ -17,7 +17,8 @@ import {
 } from '../packages/dispatch-core/src/credentials.js';
 import type { CredentialResolution } from '../packages/dispatch-core/src/credentials.js';
 import type { Handoff } from '../packages/dispatch-core/src/ho.js';
-import type { ProfilesConfig, ProfileEntry, BackendEntry } from '../packages/dispatch-core/src/repo-config.js';
+import type { ProfilesConfig, ProfileEntry } from '../packages/dispatch-core/src/repo-config.js';
+import type { HostConfig } from '../packages/dispatch-core/src/host-config.js';
 
 function makeHandoff(overrides: Partial<Handoff> = {}): Handoff {
   return {
@@ -44,12 +45,13 @@ function makeProfilesConfig(profiles: Record<string, ProfileEntry> = {}): Profil
   return { schemaVersion: 1, profiles };
 }
 
-function makeBackend(overrides: Partial<BackendEntry> = {}): BackendEntry {
+function makeBackend(overrides: Partial<{ api_key_env: string | null; secretsFile: string | null }> = {}): {
+  api_key_env: string | null;
+  secretsFile: string | null;
+} {
   return {
-    family: 'pi' as const,
-    base_url: 'https://openrouter.ai/api/v1',
     api_key_env: null,
-    secrets_file: null,
+    secretsFile: null,
     ...overrides,
   };
 }
@@ -65,8 +67,18 @@ function makeResolution(overrides: Partial<CredentialResolution> = {}): Credenti
   };
 }
 
+function makeHostConfig(overrides: Partial<HostConfig> = {}): HostConfig {
+  return { schema_version: 1, backends: {}, profiles: {}, ...overrides };
+}
+
+const HOST_CONFIG_PATH = '/home/operator/.config/kb-dispatch/host.json';
+
 const HF_PROFILES = makeProfilesConfig({
-  hf: { inject: { HF_TOKEN: '/home/operator/.secrets/hf-token.env' } },
+  hf: { inject: ['HF_TOKEN'] },
+});
+
+const HF_HOST_CONFIG = makeHostConfig({
+  profiles: { hf: { HF_TOKEN: '/home/operator/.secrets/hf-token.env' } },
 });
 
 // ---------------------------------------------------------------------------
@@ -76,7 +88,7 @@ const HF_PROFILES = makeProfilesConfig({
 describe('credentials.ts — resolveCredentials', () => {
   it('HO with no credentials resolves to an empty grant', () => {
     const handoff = makeHandoff({ credentials: [] });
-    const result = resolveCredentials(handoff, HF_PROFILES, makeBackend());
+    const result = resolveCredentials(handoff, HF_PROFILES, HF_HOST_CONFIG, HOST_CONFIG_PATH, makeBackend());
 
     expect(result.ok).toBe(true);
     if (!result.ok) return;
@@ -86,7 +98,7 @@ describe('credentials.ts — resolveCredentials', () => {
 
   it('HO with one valid credential grants the profile and populates injections', () => {
     const handoff = makeHandoff({ credentials: ['hf'] });
-    const result = resolveCredentials(handoff, HF_PROFILES, makeBackend());
+    const result = resolveCredentials(handoff, HF_PROFILES, HF_HOST_CONFIG, HOST_CONFIG_PATH, makeBackend());
 
     expect(result.ok).toBe(true);
     if (!result.ok) return;
@@ -98,7 +110,7 @@ describe('credentials.ts — resolveCredentials', () => {
 
   it('HO naming a profile not in profiles.json refuses with UNKNOWN_PROFILE naming the profile', () => {
     const handoff = makeHandoff({ credentials: ['nonexistent'] });
-    const result = resolveCredentials(handoff, HF_PROFILES, makeBackend());
+    const result = resolveCredentials(handoff, HF_PROFILES, HF_HOST_CONFIG, HOST_CONFIG_PATH, makeBackend());
 
     expect(result.ok).toBe(false);
     if (result.ok) return;
@@ -108,11 +120,17 @@ describe('credentials.ts — resolveCredentials', () => {
 
   it('resolves multiple credentials, all granted with their injections populated', () => {
     const profiles = makeProfilesConfig({
-      hf: { inject: { HF_TOKEN: '/home/operator/.secrets/hf-token.env' } },
-      aws: { inject: { AWS_ACCESS_KEY_ID: '/home/operator/.secrets/aws.env' } },
+      hf: { inject: ['HF_TOKEN'] },
+      aws: { inject: ['AWS_ACCESS_KEY_ID'] },
+    });
+    const hostConfig = makeHostConfig({
+      profiles: {
+        hf: { HF_TOKEN: '/home/operator/.secrets/hf-token.env' },
+        aws: { AWS_ACCESS_KEY_ID: '/home/operator/.secrets/aws.env' },
+      },
     });
     const handoff = makeHandoff({ credentials: ['hf', 'aws'] });
-    const result = resolveCredentials(handoff, profiles, makeBackend());
+    const result = resolveCredentials(handoff, profiles, hostConfig, HOST_CONFIG_PATH, makeBackend());
 
     expect(result.ok).toBe(true);
     if (!result.ok) return;
@@ -123,10 +141,35 @@ describe('credentials.ts — resolveCredentials', () => {
     ]);
   });
 
-  it('passes the resolved backend api_key_env/secrets_file through unchanged', () => {
+  it('refuses PROFILE_NOT_CONFIGURED naming the handoff, profile and host config path when a granted profile is absent from the host config', () => {
+    const handoff = makeHandoff({ id: 'HO-0005', credentials: ['hf'] });
+    const result = resolveCredentials(handoff, HF_PROFILES, makeHostConfig(), HOST_CONFIG_PATH, makeBackend());
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('PROFILE_NOT_CONFIGURED');
+    expect(result.message).toContain('HO-0005');
+    expect(result.message).toContain('hf');
+    expect(result.message).toContain(HOST_CONFIG_PATH);
+  });
+
+  it('refuses PROFILE_NOT_CONFIGURED naming the handoff, profile, variable and host config path when the host profile is missing one variable', () => {
+    const handoff = makeHandoff({ id: 'HO-0005', credentials: ['hf'] });
+    const result = resolveCredentials(handoff, HF_PROFILES, makeHostConfig({ profiles: { hf: {} } }), HOST_CONFIG_PATH, makeBackend());
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('PROFILE_NOT_CONFIGURED');
+    expect(result.message).toContain('HO-0005');
+    expect(result.message).toContain('hf');
+    expect(result.message).toContain('HF_TOKEN');
+    expect(result.message).toContain(HOST_CONFIG_PATH);
+  });
+
+  it('passes the resolved backend api_key_env/secretsFile through unchanged', () => {
     const handoff = makeHandoff({ credentials: [] });
-    const backend = makeBackend({ api_key_env: 'OPENROUTER_API_KEY', secrets_file: '/home/operator/.config/kb-dispatch/secrets.env' });
-    const result = resolveCredentials(handoff, HF_PROFILES, backend);
+    const backend = makeBackend({ api_key_env: 'OPENROUTER_API_KEY', secretsFile: '/home/operator/.config/kb-dispatch/secrets.env' });
+    const result = resolveCredentials(handoff, HF_PROFILES, HF_HOST_CONFIG, HOST_CONFIG_PATH, backend);
 
     expect(result.ok).toBe(true);
     if (!result.ok) return;
@@ -141,16 +184,22 @@ describe('credentials.ts — resolveCredentials', () => {
 
 describe('credentials.ts — resolveCredentials collects credentialEndpoints', () => {
   const AWS_PROFILES = makeProfilesConfig({
-    hf: { inject: { HF_TOKEN: '/home/operator/.secrets/hf-token.env' } },
+    hf: { inject: ['HF_TOKEN'] },
     aws: {
-      inject: { AWS_ACCESS_KEY_ID: '/home/operator/.secrets/aws.env' },
+      inject: ['AWS_ACCESS_KEY_ID'],
       endpoints: ['*.amazonaws.com', '*.aws.amazon.com'],
+    },
+  });
+  const AWS_HOST_CONFIG = makeHostConfig({
+    profiles: {
+      hf: { HF_TOKEN: '/home/operator/.secrets/hf-token.env' },
+      aws: { AWS_ACCESS_KEY_ID: '/home/operator/.secrets/aws.env' },
     },
   });
 
   it('HO with no credentials resolves credentialEndpoints to an empty array (always an array, never undefined)', () => {
     const handoff = makeHandoff({ credentials: [] });
-    const result = resolveCredentials(handoff, AWS_PROFILES, makeBackend());
+    const result = resolveCredentials(handoff, AWS_PROFILES, AWS_HOST_CONFIG, HOST_CONFIG_PATH, makeBackend());
 
     expect(result.ok).toBe(true);
     if (!result.ok) return;
@@ -159,7 +208,7 @@ describe('credentials.ts — resolveCredentials collects credentialEndpoints', (
 
   it('a granted profile with no endpoints field contributes nothing to credentialEndpoints', () => {
     const handoff = makeHandoff({ credentials: ['hf'] });
-    const result = resolveCredentials(handoff, AWS_PROFILES, makeBackend());
+    const result = resolveCredentials(handoff, AWS_PROFILES, AWS_HOST_CONFIG, HOST_CONFIG_PATH, makeBackend());
 
     expect(result.ok).toBe(true);
     if (!result.ok) return;
@@ -168,7 +217,7 @@ describe('credentials.ts — resolveCredentials collects credentialEndpoints', (
 
   it('a granted profile carrying endpoints collects them into credentialEndpoints', () => {
     const handoff = makeHandoff({ credentials: ['aws'] });
-    const result = resolveCredentials(handoff, AWS_PROFILES, makeBackend());
+    const result = resolveCredentials(handoff, AWS_PROFILES, AWS_HOST_CONFIG, HOST_CONFIG_PATH, makeBackend());
 
     expect(result.ok).toBe(true);
     if (!result.ok) return;
@@ -177,11 +226,12 @@ describe('credentials.ts — resolveCredentials collects credentialEndpoints', (
 
   it('multiple granted profiles union all their endpoints sets, in grant order', () => {
     const profiles = makeProfilesConfig({
-      aws: { inject: {}, endpoints: ['*.amazonaws.com'] },
-      gcp: { inject: {}, endpoints: ['*.googleapis.com'] },
+      aws: { inject: [], endpoints: ['*.amazonaws.com'] },
+      gcp: { inject: [], endpoints: ['*.googleapis.com'] },
     });
+    const hostConfig = makeHostConfig({ profiles: { aws: {}, gcp: {} } });
     const handoff = makeHandoff({ credentials: ['aws', 'gcp'] });
-    const result = resolveCredentials(handoff, profiles, makeBackend());
+    const result = resolveCredentials(handoff, profiles, hostConfig, HOST_CONFIG_PATH, makeBackend());
 
     expect(result.ok).toBe(true);
     if (!result.ok) return;
@@ -190,7 +240,7 @@ describe('credentials.ts — resolveCredentials collects credentialEndpoints', (
 
   it('an unrelated ungranted profile with endpoints never contributes them', () => {
     const handoff = makeHandoff({ credentials: ['hf'] });
-    const result = resolveCredentials(handoff, AWS_PROFILES, makeBackend());
+    const result = resolveCredentials(handoff, AWS_PROFILES, AWS_HOST_CONFIG, HOST_CONFIG_PATH, makeBackend());
 
     expect(result.ok).toBe(true);
     if (!result.ok) return;
@@ -205,7 +255,7 @@ describe('credentials.ts — resolveCredentials collects credentialEndpoints', (
 describe('credentials.ts — checkCredentialPolicy', () => {
   it('refuses CREDENTIALS_WITH_WEB when credentials are granted and web is true', () => {
     const handoff = makeHandoff({ credentials: ['hf'], web: true });
-    const resolved = resolveCredentials(handoff, HF_PROFILES, makeBackend());
+    const resolved = resolveCredentials(handoff, HF_PROFILES, HF_HOST_CONFIG, HOST_CONFIG_PATH, makeBackend());
     expect(resolved.ok).toBe(true);
     if (!resolved.ok) return;
 
@@ -217,7 +267,7 @@ describe('credentials.ts — checkCredentialPolicy', () => {
 
   it('allows credentials with web: false', () => {
     const handoff = makeHandoff({ credentials: ['hf'], web: false });
-    const resolved = resolveCredentials(handoff, HF_PROFILES, makeBackend());
+    const resolved = resolveCredentials(handoff, HF_PROFILES, HF_HOST_CONFIG, HOST_CONFIG_PATH, makeBackend());
     expect(resolved.ok).toBe(true);
     if (!resolved.ok) return;
 
@@ -227,7 +277,7 @@ describe('credentials.ts — checkCredentialPolicy', () => {
 
   it('allows web: true with no credentials (no conflict)', () => {
     const handoff = makeHandoff({ credentials: [], web: true });
-    const resolved = resolveCredentials(handoff, HF_PROFILES, makeBackend());
+    const resolved = resolveCredentials(handoff, HF_PROFILES, HF_HOST_CONFIG, HOST_CONFIG_PATH, makeBackend());
     expect(resolved.ok).toBe(true);
     if (!resolved.ok) return;
 
@@ -237,7 +287,7 @@ describe('credentials.ts — checkCredentialPolicy', () => {
 
   it('refuses BAD_RECORD naming the key when a vars entry collides with an injected profile var', () => {
     const handoff = makeHandoff({ credentials: ['hf'], vars: ['HF_TOKEN=foo'] });
-    const resolved = resolveCredentials(handoff, HF_PROFILES, makeBackend());
+    const resolved = resolveCredentials(handoff, HF_PROFILES, HF_HOST_CONFIG, HOST_CONFIG_PATH, makeBackend());
     expect(resolved.ok).toBe(true);
     if (!resolved.ok) return;
 
@@ -250,8 +300,8 @@ describe('credentials.ts — checkCredentialPolicy', () => {
 
   it('refuses BAD_RECORD when a vars entry collides with the backend api_key_env', () => {
     const handoff = makeHandoff({ credentials: [], vars: ['OPENROUTER_API_KEY=foo'] });
-    const backend = makeBackend({ api_key_env: 'OPENROUTER_API_KEY', secrets_file: '/home/operator/.config/kb-dispatch/secrets.env' });
-    const resolved = resolveCredentials(handoff, HF_PROFILES, backend);
+    const backend = makeBackend({ api_key_env: 'OPENROUTER_API_KEY', secretsFile: '/home/operator/.config/kb-dispatch/secrets.env' });
+    const resolved = resolveCredentials(handoff, HF_PROFILES, HF_HOST_CONFIG, HOST_CONFIG_PATH, backend);
     expect(resolved.ok).toBe(true);
     if (!resolved.ok) return;
 
@@ -264,7 +314,7 @@ describe('credentials.ts — checkCredentialPolicy', () => {
 
   it('allows vars entries that do not collide with anything injected', () => {
     const handoff = makeHandoff({ credentials: ['hf'], vars: ['UNRELATED_VAR=foo'] });
-    const resolved = resolveCredentials(handoff, HF_PROFILES, makeBackend());
+    const resolved = resolveCredentials(handoff, HF_PROFILES, HF_HOST_CONFIG, HOST_CONFIG_PATH, makeBackend());
     expect(resolved.ok).toBe(true);
     if (!resolved.ok) return;
 

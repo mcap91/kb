@@ -502,12 +502,14 @@ function selectEligibilityCandidates(
   return candidates;
 }
 
-/** One minimal (max_tokens: 1) dry-run completion against a real backend×model pair. */
+/** One minimal (max_tokens: 1) dry-run completion against a real backend×model pair. The backend key, and whether this host can reach the backend at all, come only from the host config (WK-0252 slice b). */
 async function probeOneEndpointEligibility(
   backendName: string,
   backend: BackendEntry,
   modelAlias: string,
   modelEntry: ModelTableEntry,
+  hostConfigResult: DispatchResult<HostConfig>,
+  hostConfigPath: string,
 ): Promise<EndpointEligibilityVerdict> {
   const base = { backend: backendName, modelAlias, modelId: modelEntry.model_id };
 
@@ -515,14 +517,35 @@ async function probeOneEndpointEligibility(
     return { ...base, status: 'unknown', detail: `Backend "${backendName}" has no base_url; cannot fire a dry-run completion.`, ineligibilityReasons: null };
   }
 
-  const apiKeyValue = backend.api_key_env && backend.secrets_file
-    ? await resolveSecretValue(backend.secrets_file, backend.api_key_env)
+  if (!hostConfigResult.ok) {
+    return {
+      ...base,
+      status: 'unknown',
+      detail: `Could not load the host config at ${hostConfigPath}: ${hostConfigResult.message}`,
+      ineligibilityReasons: null,
+    };
+  }
+  // A backend absent from the host config is not reachable from this host,
+  // even when it needs no key (api_key_env: null) -- presence in the host
+  // config IS the reachability fact (host-config.ts).
+  const hostBackend = hostConfigResult.data.backends[backendName];
+  if (!hostBackend) {
+    return {
+      ...base,
+      status: 'unknown',
+      detail: `Backend "${backendName}" is not configured in the host config at ${hostConfigPath}; it is not reachable from this host.`,
+      ineligibilityReasons: null,
+    };
+  }
+
+  const apiKeyValue = backend.api_key_env && hostBackend.secrets_file
+    ? await resolveSecretValue(hostBackend.secrets_file, backend.api_key_env)
     : null;
   if (backend.api_key_env !== null && apiKeyValue === null) {
     return {
       ...base,
       status: 'unknown',
-      detail: `Could not resolve "${backend.api_key_env}" from ${backend.secrets_file ?? '(no secrets_file configured)'}; skipped the dry-run probe for "${modelEntry.model_id}" on "${backendName}".`,
+      detail: `Could not resolve "${backend.api_key_env}" from ${hostBackend.secrets_file ?? `(no secrets_file configured in the host config at ${hostConfigPath})`}; skipped the dry-run probe for "${modelEntry.model_id}" on "${backendName}".`,
       ineligibilityReasons: null,
     };
   }
@@ -584,9 +607,15 @@ export async function probeEndpointEligibility(dir: string): Promise<EndpointEli
   if (!backendsResult.ok || !modelsResult.ok) return [];
 
   const candidates = selectEligibilityCandidates(backendsResult.data, modelsResult.data);
+  if (candidates.length === 0) return [];
+
+  const hostConfigResult = await loadHostConfig();
+  const hostConfigPathResult = getHostConfigPath();
+  const hostConfigPath = hostConfigPathResult.ok ? hostConfigPathResult.data : hostConfigPathResult.message;
+
   return Promise.all(
     candidates.map(({ backendName, backend, modelAlias, modelEntry }) =>
-      probeOneEndpointEligibility(backendName, backend, modelAlias, modelEntry),
+      probeOneEndpointEligibility(backendName, backend, modelAlias, modelEntry, hostConfigResult, hostConfigPath),
     ),
   );
 }
@@ -686,7 +715,7 @@ async function buildHostConfigReport(dir: string): Promise<HostConfigReport> {
   const backends = backendsResult.data;
   const profileVarNames: Record<string, string[]> = {};
   for (const [name, entry] of Object.entries(profilesResult.data.profiles)) {
-    profileVarNames[name] = Object.keys(entry.inject);
+    profileVarNames[name] = entry.inject;
   }
 
   const hostConfigResult = await loadHostConfig();

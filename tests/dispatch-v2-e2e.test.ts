@@ -67,6 +67,7 @@ import {
 } from '../packages/dispatch-core/src/pipeline.js';
 import { slicesSection } from './helpers/slice-fixture.js';
 import { stubToolchainProbes } from './helpers/toolchain-stub.js';
+import { writeHostConfig } from './helpers/host-config-fixture.js';
 
 function readFixtureFile(name: string): string {
   return readFileSync(join(__dirname, 'fixtures', name), 'utf8');
@@ -766,6 +767,13 @@ interface S3RepoOpts {
   mode?: 'implement' | 'code_review' | 'redteam' | 'research';
   /** Host paths bound rw into the jail and scanned for granted values afterwards. */
   exportMounts?: string[];
+  /**
+   * Host config (host.json) override (WK-0252 slice b). Defaults to every
+   * backend name in `backends` mapped to `secrets_file: null` and no
+   * profiles -- the common no-key, no-credential fixture shape. Pass this
+   * to cover a real backend key or a granted profile's variable.
+   */
+  hostConfig?: { backends?: Record<string, string | null>; profiles?: Record<string, Record<string, string>> };
 }
 
 /** A clean, committed temp repo with an HO fixture + wiki/.dispatch/ tables (S3 ruling 1). */
@@ -827,12 +835,17 @@ clone/jail/worker step runs, so this body is never read by a worker.
     deepseek: { available_on: ['openrouter'], model_id: 'deepseek/deepseek-v4-flash-0731' },
   };
   const backends = opts.backends ?? {
-    openrouter: { family: 'pi', base_url: 'https://openrouter.ai/api/v1', api_key_env: null, secrets_file: null },
+    openrouter: { family: 'pi', base_url: 'https://openrouter.ai/api/v1', api_key_env: null },
   };
   const profiles = opts.profiles ?? { schema_version: 1 };
   await writeFile(join(repoRoot, 'wiki', '.dispatch', 'models.json'), JSON.stringify(models, null, 2), 'utf8');
   await writeFile(join(repoRoot, 'wiki', '.dispatch', 'backends.json'), JSON.stringify(backends, null, 2), 'utf8');
   await writeFile(join(repoRoot, 'wiki', '.dispatch', 'profiles.json'), JSON.stringify(profiles, null, 2), 'utf8');
+  const defaultHostBackends = Object.fromEntries(Object.keys(backends).map((name) => [name, null]));
+  await writeHostConfig({
+    backends: opts.hostConfig?.backends ?? defaultHostBackends,
+    profiles: opts.hostConfig?.profiles ?? {},
+  });
 
   execFileSync('git', ['add', '-A'], { cwd: repoRoot });
   execFileSync('git', ['commit', '-m', 'initial commit'], { cwd: repoRoot });
@@ -864,7 +877,8 @@ describe('dispatch v2 e2e (fake-tier) — S3 wave 3 refusal gates (real runDispa
     const repoRoot = await setupS3Repo({
       credentials: ['hf'],
       web: true,
-      profiles: { schema_version: 1, hf: { inject: { HF_TOKEN: '/home/operator/.secrets/hf-token.env' } } },
+      profiles: { schema_version: 1, hf: { inject: ['HF_TOKEN'] } },
+      hostConfig: { profiles: { hf: { HF_TOKEN: '/home/operator/.secrets/hf-token.env' } } },
     });
     try {
       const result = await runDispatch({
@@ -1045,7 +1059,7 @@ describe('dispatch v2 e2e (fake-tier) — isolation route (mocked bwrap probe)',
 
     const repoRoot = await setupS3Repo({
       backends: {
-        'claude-saas': { family: 'claude', base_url: null, api_key_env: null, secrets_file: null },
+        'claude-saas': { family: 'claude', base_url: null, api_key_env: null },
       },
       models: {
         'claude-sonnet-5': { available_on: ['claude-saas'], model_id: 'claude-sonnet-5' },
@@ -1173,7 +1187,6 @@ describe('dispatch v2 e2e (fake-tier) — WK-0122 effort passthrough (mocked spa
           family: 'claude',
           base_url: null,
           api_key_env: null,
-          secrets_file: null,
           effort_mapping: { flag: '--effort', style: 'flag_value' },
         },
       },
@@ -1222,7 +1235,6 @@ describe('dispatch v2 e2e (fake-tier) — WK-0122 effort passthrough (mocked spa
           family: 'codex',
           base_url: null,
           api_key_env: null,
-          secrets_file: null,
           effort_mapping: { flag: '-c', style: 'key_equals_value', key: 'model_reasoning_effort' },
         },
       },
@@ -1264,7 +1276,6 @@ describe('dispatch v2 e2e (fake-tier) — WK-0122 effort passthrough (mocked spa
           family: 'claude',
           base_url: null,
           api_key_env: null,
-          secrets_file: null,
           effort_mapping: { flag: '--effort', style: 'flag_value' },
         },
       },
@@ -1447,7 +1458,8 @@ describe('dispatch v2 e2e (fake-tier) — export_mount value scan (mocked spawnI
     const repoRoot = await setupS3Repo({
       credentials: ['hf'],
       exportMounts: [mountDir],
-      profiles: { schema_version: 1, hf: { inject: { HF_TOKEN: secretFile } } },
+      profiles: { schema_version: 1, hf: { inject: ['HF_TOKEN'] } },
+      hostConfig: { profiles: { hf: { HF_TOKEN: secretFile } } },
     });
     vi.spyOn(spawnIsolatedModule, 'spawnIsolated').mockImplementation(async (plan, spawnOpts) => {
       if (spawnOpts?.stdoutLogPath) {
@@ -1691,7 +1703,7 @@ describe('dispatch v2 e2e (fake-tier) — WK-0156 relay cleanup (mocked spawnIso
   it('claude family (multi-line execLines): worker line is backgrounded + trap-cleaned, not exec\'d', async () => {
     const repoRoot = await setupS3Repo({
       backends: {
-        'claude-saas': { family: 'claude', base_url: null, api_key_env: null, secrets_file: null },
+        'claude-saas': { family: 'claude', base_url: null, api_key_env: null },
       },
       models: {
         'claude-sonnet-5': { available_on: ['claude-saas'], model_id: 'claude-sonnet-5' },
@@ -1739,7 +1751,7 @@ describe('dispatch v2 e2e (fake-tier) — WK-0156 relay cleanup (mocked spawnIso
   it('codex family (multi-line execLines, different flag shape): worker line is backgrounded + trap-cleaned, not exec\'d', async () => {
     const repoRoot = await setupS3Repo({
       backends: {
-        'codex-saas': { family: 'codex', base_url: null, api_key_env: null, secrets_file: null },
+        'codex-saas': { family: 'codex', base_url: null, api_key_env: null },
       },
       models: {
         'gpt-5.5': { available_on: ['codex-saas'], model_id: 'gpt-5.5' },
@@ -1965,13 +1977,13 @@ describe('dispatch v2 e2e (fake-tier) — WK-0125 implement-mode constrained dec
   }
 
   const CLAUDE_BACKENDS = {
-    'claude-saas': { family: 'claude', base_url: null, api_key_env: null, secrets_file: null },
+    'claude-saas': { family: 'claude', base_url: null, api_key_env: null },
   };
   const CLAUDE_MODELS = {
     'claude-sonnet-5': { available_on: ['claude-saas'], model_id: 'claude-sonnet-5' },
   };
   const CODEX_BACKENDS = {
-    'codex-saas': { family: 'codex', base_url: null, api_key_env: null, secrets_file: null },
+    'codex-saas': { family: 'codex', base_url: null, api_key_env: null },
   };
   const CODEX_MODELS = {
     'gpt-5.5': { available_on: ['codex-saas'], model_id: 'gpt-5.5' },
@@ -2147,13 +2159,14 @@ describe('dispatch v2 e2e (fake-tier) — value-list secret scrubber wiring (moc
 
     const repoRoot = await setupS3Repo({
       credentials: ['hf'],
-      profiles: { schema_version: 1, hf: { inject: { HF_TOKEN: secretFile } } },
+      profiles: { schema_version: 1, hf: { inject: ['HF_TOKEN'] } },
       backends: {
-        'claude-saas': { family: 'claude', base_url: null, api_key_env: null, secrets_file: null },
+        'claude-saas': { family: 'claude', base_url: null, api_key_env: null },
       },
       models: {
         'claude-sonnet-5': { available_on: ['claude-saas'], model_id: 'claude-sonnet-5' },
       },
+      hostConfig: { profiles: { hf: { HF_TOKEN: secretFile } } },
     });
     const { getSecretValues } = mockSpawnIsolatedCaptureSecrets(readFixtureFile('claude-p-output.txt'));
     stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
@@ -2184,13 +2197,14 @@ describe('dispatch v2 e2e (fake-tier) — value-list secret scrubber wiring (moc
 
     const repoRoot = await setupS3Repo({
       credentials: ['hf'],
-      profiles: { schema_version: 1, hf: { inject: { HF_TOKEN: secretFile } } },
+      profiles: { schema_version: 1, hf: { inject: ['HF_TOKEN'] } },
       backends: {
-        'codex-saas': { family: 'codex', base_url: null, api_key_env: null, secrets_file: null },
+        'codex-saas': { family: 'codex', base_url: null, api_key_env: null },
       },
       models: {
         'gpt-5.5': { available_on: ['codex-saas'], model_id: 'gpt-5.5' },
       },
+      hostConfig: { profiles: { hf: { HF_TOKEN: secretFile } } },
     });
     const { getSecretValues } = mockSpawnIsolatedCaptureSecrets(
       readFixtureFile('codex-exec-output-stream-json.jsonl'),
@@ -2219,7 +2233,7 @@ describe('dispatch v2 e2e (fake-tier) — value-list secret scrubber wiring (moc
     const home = process.env.HOME as string;
     const repoRoot = await setupS3Repo({
       backends: {
-        'claude-saas': { family: 'claude', base_url: null, api_key_env: null, secrets_file: null },
+        'claude-saas': { family: 'claude', base_url: null, api_key_env: null },
       },
       models: {
         'claude-sonnet-5': { available_on: ['claude-saas'], model_id: 'claude-sonnet-5' },
@@ -2273,7 +2287,7 @@ describe('dispatch v2 e2e (fake-tier) — value-list secret scrubber wiring (moc
     const home = process.env.HOME as string;
     const repoRoot = await setupS3Repo({
       backends: {
-        'codex-saas': { family: 'codex', base_url: null, api_key_env: null, secrets_file: null },
+        'codex-saas': { family: 'codex', base_url: null, api_key_env: null },
       },
       models: {
         'gpt-5.5': { available_on: ['codex-saas'], model_id: 'gpt-5.5' },
@@ -2324,7 +2338,7 @@ describe('dispatch v2 e2e (fake-tier) — value-list secret scrubber wiring (moc
     process.env.HOME = emptyHome;
     const repoRoot = await setupS3Repo({
       backends: {
-        'claude-saas': { family: 'claude', base_url: null, api_key_env: null, secrets_file: null },
+        'claude-saas': { family: 'claude', base_url: null, api_key_env: null },
       },
       models: {
         'claude-sonnet-5': { available_on: ['claude-saas'], model_id: 'claude-sonnet-5' },
@@ -2362,14 +2376,17 @@ describe('dispatch v2 e2e (fake-tier) — value-list secret scrubber wiring (moc
 
     const repoRoot = await setupS3Repo({
       credentials: ['hf'],
-      profiles: { schema_version: 1, hf: { inject: { HF_TOKEN: profileFile } } },
+      profiles: { schema_version: 1, hf: { inject: ['HF_TOKEN'] } },
       backends: {
         openrouter: {
           family: 'pi',
           base_url: 'https://openrouter.ai/api/v1',
           api_key_env: 'OPENROUTER_API_KEY',
-          secrets_file: backendFile,
         },
+      },
+      hostConfig: {
+        backends: { openrouter: backendFile },
+        profiles: { hf: { HF_TOKEN: profileFile } },
       },
     });
     const { getSecretValues } = mockSpawnIsolatedCaptureSecrets(readFixtureFile('pi-output-vllm-qwen25.jsonl'));
@@ -2487,7 +2504,8 @@ async function setupSecretRepo(grantProfile: boolean): Promise<{ repoRoot: strin
   await writeFile(secretFile, `${E2E_SECRET_NAME}=${E2E_SECRET_VALUE}\n`, 'utf8');
   const repoRoot = await setupS3Repo({
     credentials: ['hf'],
-    profiles: { schema_version: 1, hf: { inject: { [E2E_SECRET_NAME]: secretFile } } },
+    profiles: { schema_version: 1, hf: { inject: [E2E_SECRET_NAME] } },
+    hostConfig: { profiles: { hf: { [E2E_SECRET_NAME]: secretFile } } },
   });
   return { repoRoot, secretsDir };
 }
@@ -2684,9 +2702,9 @@ describe('dispatch v2 e2e (fake-tier) — delivery value scan refuses an in-scop
           family: 'pi',
           base_url: 'https://openrouter.ai/api/v1',
           api_key_env: 'OPENROUTER_API_KEY',
-          secrets_file: backendFile,
         },
       },
+      hostConfig: { backends: { openrouter: backendFile } },
     });
     mockSecretWorker({
       fixture: readFixtureFile('pi-output-vllm-qwen25.jsonl'),

@@ -143,6 +143,9 @@ export const V2_REFUSAL_CODES = [
   'AMBIGUOUS_BACKEND',
   'SERVER_STALE',
   'NO_VALIDATION_REGISTRY',
+  'HOST_CONFIG_NOT_FOUND',
+  'BACKEND_NOT_CONFIGURED',
+  'PROFILE_NOT_CONFIGURED',
 ] as const satisfies readonly DispatchErrorCode[];
 
 /**

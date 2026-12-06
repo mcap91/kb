@@ -140,9 +140,16 @@ overwrites existing content.
 
 **Removed: `init-config`.** The old user-global dispatch config layer (`init-config`,
 `~/.config/kb-dispatch/token.key`, `~/.config/kb-dispatch/launchers.v1.json`) is retired (WK-0133
-ruling 1, executed in WK-0134). `~/.config/kb-dispatch/` is no longer a kb concept. Credential secrets
-are operator-owned files at any path; a repo's `wiki/.dispatch/profiles.json` names them — kb verifies
-they exist, never writes them.
+ruling 1, executed in WK-0134). Credential secrets are operator-owned files at any path; the
+host-local `host.json` (also under `~/.config/kb-dispatch/`, one file per host) names where they
+live — never a repo-tracked table (WK-0252).
+
+**Migrating a repo whose tables still carry `secrets_file`/path-shaped `inject` (pre-cutover):** for
+each `backends.json` entry's `secrets_file` and each `profiles.json` profile's `inject` name → path
+map, move the path into `host.json` under the same backend/profile name, then delete the path from the
+repo table — `backends.json` keeps only the `api_key_env` name, and `profiles.json`'s `inject` becomes
+an array of variable names. A table that still carries a path refuses `BAD_RECORD` at load, naming the
+file and the field.
 
 ## Role Delivery (`.claude/commands/`, `.agents/skills/`)
 

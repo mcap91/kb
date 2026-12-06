@@ -23,6 +23,7 @@ import { runDispatch } from '../packages/dispatch-core/src/pipeline.js';
 import type { CreateHandoffInput } from '../packages/dispatch-core/src/types.js';
 import { probeWikiSource } from '../packages/dispatch-core/src/wiki-source.js';
 import { SLICE_ID, sliceWorkItemText, writeSliceWorkItem } from './helpers/slice-fixture.js';
+import { writeHostConfig } from './helpers/host-config-fixture.js';
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', args, { cwd }).toString().trim();
@@ -508,12 +509,13 @@ describe('runDispatch — base drift end to end (WK-0152)', () => {
     await writeFile(
       join(repo, 'wiki', '.dispatch', 'backends.json'),
       JSON.stringify(
-        { openrouter: { family: 'pi', base_url: 'https://openrouter.ai/api/v1', api_key_env: null, secrets_file: null } },
+        { openrouter: { family: 'pi', base_url: 'https://openrouter.ai/api/v1', api_key_env: null } },
         null,
         2,
       ),
     );
     await writeFile(join(repo, 'wiki', '.dispatch', 'profiles.json'), JSON.stringify({ schema_version: 1 }, null, 2));
+    await writeHostConfig({ backends: { openrouter: null } });
     const stampSha = commitAll(repo, 'init');
     await mkdir(join(repo, 'wiki', 'handoffs'), { recursive: true });
     await writeFile(join(repo, HO_PATH), hoMarkdown(stampSha));

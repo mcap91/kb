@@ -40,10 +40,14 @@ to configure models and backends for your repository.
 | File | Purpose | Blank default |
 |------|---------|---------------|
 | \`models.json\` | Model slug → available backends + provider model_id | \`{}\` |
-| \`backends.json\` | Backend name → family, base_url, api_key_env, secrets_file | \`{}\` |
-| \`profiles.json\` | Credential profiles (schema_version 1, inject + optional endpoints) | \`{"schema_version": 1}\` |
+| \`backends.json\` | Backend name → family, base_url, api_key_env | \`{}\` |
+| \`profiles.json\` | Credential profiles (schema_version 1, inject variable names + optional endpoints) | \`{"schema_version": 1}\` |
 | \`validation.json\` | Optional, not scaffolded: commands the host runs against a delivery before review (docs/dispatch-protocol.md "Host Validation Evidence") | \`absent = no command; merge-delivery refuses NO_VALIDATION_REGISTRY unless an operator overrides\` |
 | \`limits.json\` | Optional, not scaffolded: the operator cap on a handoff's \`timeout_secs\`, plus an optional repo default | absent = 1800s cap, no repo default |
+
+Secrets paths and backend reachability live outside this directory, in the host-local host config —
+see "Host config" below. None of the four tables above may carry a path: every loader refuses the
+first string value anywhere in the file that looks like a host path (except under a \`base_url\` key).
 
 ## Example models.json
 
@@ -60,8 +64,10 @@ to configure models and backends for your repository.
 ## Example backends.json
 
 Every entry needs a \`family\` (\`"pi"\` | \`"codex"\` | \`"claude"\`) naming which adapter
-handles it. Set \`api_key_env\` (paired with \`secrets_file\`) to inject an API key, or
-leave both \`null\` to use the CLI's own authentication (subscription seat, SSO).
+handles it. Set \`api_key_env\` to the env var name an API key is injected under, or leave it
+\`null\` to use the CLI's own authentication (subscription seat, SSO). The file holding that key's
+value is never named here — it lives in the host config (see "Host config" below), keyed by this
+same backend name.
 \`base_url\` may be \`null\` too — for a SaaS backend the CLI reaches on its own (the
 common case for codex/claude); set it only to point at a custom endpoint (Azure
 OpenAI, a proxy, a local Ollama/vLLM server).
@@ -72,7 +78,6 @@ OpenAI, a proxy, a local Ollama/vLLM server).
     "family": "pi",
     "base_url": "https://openrouter.ai/api/v1",
     "api_key_env": "OPENROUTER_API_KEY",
-    "secrets_file": "/home/user/.secrets/dispatch.env",
     "rate_key_prefix": "openrouter/",
     "request_params": {
       "provider": { "only": ["DeepInfra"], "data_collection": "deny" }
@@ -81,11 +86,38 @@ OpenAI, a proxy, a local Ollama/vLLM server).
   "ollama": {
     "family": "pi",
     "base_url": "http://localhost:11434/v1",
-    "api_key_env": null,
-    "secrets_file": null
+    "api_key_env": null
   }
 }
 \`\`\`
+
+## Host config
+
+Every backend \`openrouter\`/\`ollama\` above dispatches to must also be listed in the host-local
+host config (\`host.json\`, outside this repo — one file per host, shared by every repo that host
+dispatches), naming where each key's value lives, or \`null\` when the backend needs no key:
+
+\`\`\`json
+{
+  "schema_version": 1,
+  "backends": {
+    "openrouter": { "secrets_file": "~/.secrets/dispatch.env" },
+    "ollama": { "secrets_file": null }
+  },
+  "profiles": {
+    "hf": { "HF_TOKEN": "~/.secrets/hf-token.env" },
+    "aws": {
+      "AWS_ACCESS_KEY_ID": "~/.secrets/aws.env",
+      "AWS_SECRET_ACCESS_KEY": "~/.secrets/aws.env",
+      "AWS_DEFAULT_REGION": "~/.secrets/aws.env"
+    }
+  }
+}
+\`\`\`
+
+A backend absent from \`host.json\` is not reachable from this host, even one that needs no key —
+list every backend this repo dispatches to. \`check-environment\` reports this file's path and every
+backend/profile this repo's tables use that it does not yet cover.
 
 ## rate_key_prefix (optional)
 
@@ -192,20 +224,17 @@ The pipeline derives two response-doc facts from this file, never from Pi's own 
 
 ## Example profiles.json
 
+\`inject\` names the variables this profile injects — never a path; each variable's file lives in
+the host config (see "Host config" above), keyed by this same profile name.
+
 \`\`\`json
 {
   "schema_version": 1,
   "hf": {
-    "inject": {
-      "HF_TOKEN": "/home/user/.secrets/hf-token.env"
-    }
+    "inject": ["HF_TOKEN"]
   },
   "aws": {
-    "inject": {
-      "AWS_ACCESS_KEY_ID": "/home/user/.aws/kb-dispatch-creds.env",
-      "AWS_SECRET_ACCESS_KEY": "/home/user/.aws/kb-dispatch-creds.env",
-      "AWS_DEFAULT_REGION": "/home/user/.aws/kb-dispatch-creds.env"
-    },
+    "inject": ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_DEFAULT_REGION"],
     "endpoints": ["*.amazonaws.com", "*.aws.amazon.com"]
   }
 }

@@ -13,6 +13,7 @@ import { parse, lt, gt } from 'semver';
 
 import type { DispatchResult } from './errors.js';
 import { fail, ok } from './errors.js';
+import { getHostConfigPath, loadHostConfig } from './host-config.js';
 import type { BackendFamily, EffortMapping } from './repo-config.js';
 import { loadModelsTable, loadBackendsTable } from './repo-config.js';
 
@@ -194,6 +195,31 @@ export async function resolveModelFromConfig(
     );
   }
 
+  // Cutover (WK-0252 slice b): the backend's secrets path and reachability
+  // now come only from the host config -- never from backends.json.
+  const hostConfigResult = await loadHostConfig();
+  if (!hostConfigResult.ok) return hostConfigResult;
+  const hostConfig = hostConfigResult.data;
+
+  const hostConfigPathResult = getHostConfigPath();
+  const hostConfigPath = hostConfigPathResult.ok ? hostConfigPathResult.data : hostConfigPathResult.message;
+
+  const hostBackendEntry = hostConfig.backends[backend];
+  if (!hostBackendEntry) {
+    return fail(
+      'BACKEND_NOT_CONFIGURED',
+      `Backend "${backend}" is not configured in the host config at ${hostConfigPath}; add it under "backends".`,
+      { backend, hostConfigPath },
+    );
+  }
+  if (typeof backendEntry.api_key_env === 'string' && hostBackendEntry.secrets_file === null) {
+    return fail(
+      'BACKEND_NOT_CONFIGURED',
+      `Backend "${backend}" sets "api_key_env" but its host config entry at ${hostConfigPath} has "secrets_file": null; add a secrets_file path for it.`,
+      { backend, hostConfigPath },
+    );
+  }
+
   // A null base_url means the family's own CLI reaches its SaaS provider
   // directly (codex/claude — repo-config.ts's BackendEntry doc comment).
   // Only the "pi" pipeline requires a real endpoint (buildPiBaseUrl in
@@ -233,7 +259,7 @@ export async function resolveModelFromConfig(
     modelId: modelEntry.model_id,
     baseUrl: backendEntry.base_url,
     apiKeyEnv: backendEntry.api_key_env,
-    secretsFile: backendEntry.secrets_file,
+    secretsFile: hostBackendEntry.secrets_file,
     availableOn: modelEntry.available_on,
     effortMapping: backendEntry.effort_mapping,
     contextWindow,

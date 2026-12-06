@@ -25,6 +25,7 @@ import { ok as dispatchOk } from '../packages/dispatch-core/src/errors.js';
 import * as spawnIsolatedModule from '../packages/dispatch-core/src/spawn-isolated.js';
 import * as tierModule from '../packages/dispatch-core/src/tier.js';
 import { stubToolchainProbes } from './helpers/toolchain-stub.js';
+import { writeHostConfig } from './helpers/host-config-fixture.js';
 
 /**
  * Pin the `pi` CLI to a SYSTEM_ROOTS path for the `command -v pi` probe in
@@ -130,13 +131,13 @@ async function setupRepo(shape: 'tracked' | 'nested-private', registry?: Registr
       registry?.models ?? { deepseek: { available_on: ['openrouter'], model_id: 'deepseek/deepseek-v4-flash-0731' } },
     ),
   );
+  const backends = registry?.backends ?? { openrouter: { family: 'pi', base_url: 'https://openrouter.ai/api/v1', api_key_env: null } };
   await writeFile(
     join(wiki, '.dispatch', 'backends.json'),
-    JSON.stringify(
-      registry?.backends ?? { openrouter: { family: 'pi', base_url: 'https://openrouter.ai/api/v1', api_key_env: null, secrets_file: null } },
-    ),
+    JSON.stringify(backends),
   );
   await writeFile(join(wiki, '.dispatch', 'profiles.json'), JSON.stringify({ schema_version: 1 }));
+  await writeHostConfig({ backends: Object.fromEntries(Object.keys(backends).map((name) => [name, null])) });
   // The response lands on main after the delivery branch was cut — invisible to a base_ref clone.
   await writeFile(join(wiki, 'handoffs', `${IMPL}.response.md`), `---\nhandoff_id: ${IMPL}\n---\n\n${RESPONSE_MARKER}\n`);
   await writeFile(join(wiki, 'handoffs', `${REVIEW}.md`), REVIEW_HO);
@@ -279,7 +280,7 @@ describe('derived review run-dir evidence channel — claude-family settings gra
   // not hit a permission denial and fail the review run.
   it('allows Read on exactly the staged evidence and response files, besides the clone', async () => {
     const repo = await setupRepo('tracked', {
-      backends: { 'claude-saas': { family: 'claude', base_url: null, api_key_env: null, secrets_file: null } },
+      backends: { 'claude-saas': { family: 'claude', base_url: null, api_key_env: null } },
       models: { 'claude-sonnet-5': { available_on: ['claude-saas'], model_id: 'claude-sonnet-5' } },
     });
 

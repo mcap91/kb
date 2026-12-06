@@ -8,9 +8,10 @@ to gate a *launch* now gates the single `dispatch` call itself, at the time it r
 ## Trust Model
 
 - **Operator-owned (trusted):** repo-local dispatch config (`wiki/.dispatch/models.json`,
-  `backends.json`, `profiles.json`), the credential files a profile's `inject` map points at, and the
-  `dir`/`model`/`backend`/`effort` call parameters (never HO-authored — see "Handoff (HO) Format"
-  below).
+  `backends.json`, `profiles.json`), the host-local host config (`host.json`, see "Host config"
+  below) that names the secrets files each `inject` variable and each backend's `api_key_env` is read
+  from, and the `dir`/`model`/`backend`/`effort` call parameters (never HO-authored — see "Handoff (HO)
+  Format" below).
 - **Untrusted input:** the HO-\* handoff document itself (`wiki/handoffs/HO-XXXX.md`) and everything a
   worker produces (its response text, any file mutations, the recovery block it emits).
 
@@ -318,30 +319,48 @@ the run's cleanup still scrubs the run dir.
 
 ## Credentials
 
-Credential profiles live in `wiki/.dispatch/profiles.json` (scaffolded by `init-dispatch`):
+Credential profiles live in `wiki/.dispatch/profiles.json` (scaffolded by `init-dispatch`), carrying
+variable names only — never a path:
 
 ```json
 {
   "schema_version": 1,
   "aws": {
-    "inject": {
-      "AWS_ACCESS_KEY_ID": "/home/user/.aws/kb-dispatch-creds.env",
-      "AWS_SECRET_ACCESS_KEY": "/home/user/.aws/kb-dispatch-creds.env"
-    },
+    "inject": ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"],
     "endpoints": ["*.amazonaws.com", "*.aws.amazon.com"]
   }
 }
 ```
 
-- `inject` maps an env var name to a file path holding its value (read Linux-side only; kb never
-  executes a credential command and never embeds a resolved value in generated text). Every `inject`
-  key must be a valid shell variable name (`[A-Za-z_][A-Za-z0-9_]*`); a key that is not — for example
-  `BAD-NAME` or `X;rm` — is refused at profile load with `BAD_RECORD`, naming the profile and the key,
-  because the key is interpolated unquoted into the generated credential export script.
+Each variable's file path lives in the host config instead (`host.json`, see "Host config" below):
+
+```json
+{
+  "schema_version": 1,
+  "backends": {},
+  "profiles": {
+    "aws": {
+      "AWS_ACCESS_KEY_ID": "~/.secrets/aws.env",
+      "AWS_SECRET_ACCESS_KEY": "~/.secrets/aws.env"
+    }
+  }
+}
+```
+
+- `inject` is the array of env var names this profile injects (read Linux-side only, from the file the
+  host config names for that profile + variable; kb never executes a credential command and never
+  embeds a resolved value in generated text). Every `inject` entry must be a valid shell variable name
+  (`[A-Za-z_][A-Za-z0-9_]*`); one that is not — for example `BAD-NAME` or `X;rm` — is refused at profile
+  load with `BAD_RECORD`, naming the profile and the entry, because the name is interpolated unquoted
+  into the generated credential export script. A `secrets_file`/path-shaped `inject` (the pre-cutover
+  name → path object) refuses the same way, naming `profiles.json`, the profile and `inject`.
 - `endpoints` (optional) is the array of hostnames — exact or `*.suffix` wildcard — this profile grants
   network access to. Appended to the forwarder's granted endpoint set only when the profile is named in
   the HO's `credentials:` field.
 - An HO names profiles by name only (`credentials: ["aws"]`); it never carries a secret value.
+- **`PROFILE_NOT_CONFIGURED`** — a granted profile, or one of its `inject` variables, is absent from the
+  host config; naming the handoff, the profile, the variable when one is missing, and the host config
+  path.
 - **`CREDENTIALS_WITH_WEB`** — `credentials:` and `web: true` are mutually exclusive in the same HO. A
   worker must never hold both a live secret and open network access in the same run.
 - A `vars` key that collides with an injected credential's var name (or the backend's own
@@ -360,11 +379,12 @@ Every resolved credential value is masked in the worker's streams and captures, 
 delivery diff. At launch `runDispatch` builds one ordered value list and hands it to `spawnIsolated`;
 the list is the exact set of resolved pairs, never a name:
 
-- **Value sources.** Each granted profile's `inject` entries (the value read from its file, keyed by the
-  env var name); the backend's own key read from `api_key_env` + `secrets_file` (an entry that sets
-  `api_key_env` must name its `secrets_file` — `loadRepoConfig` refuses otherwise with `BAD_RECORD`,
-  naming the backend, so a key is never silently unscrubbed); and each family's credential-file
-  snapshot — every string leaf of a parsed JSON file at least 16 characters long, named
+- **Value sources.** Each granted profile's `inject` variables (the value read from the file the host
+  config names for that profile + variable, keyed by the env var name); the backend's own key, read
+  from `api_key_env` + the host config's `secrets_file` for that backend (a backend absent from the
+  host config, or whose host entry has `secrets_file: null` while `api_key_env` is set, refuses
+  `BACKEND_NOT_CONFIGURED` before launch, so a key is never silently unscrubbed); and each family's
+  credential-file snapshot — every string leaf of a parsed JSON file at least 16 characters long, named
   `<label>:<key.path>` with array indices as `[n]`, e.g. `x:a[0].b`. Claude's
   `~/.claude/.credentials.json` and Codex's `~/.codex/auth.json` are read once on the host at launch
   and both scrubbed (the snapshot) and injected read-only (`--ro-bind-data`).
@@ -392,10 +412,12 @@ the list is the exact set of resolved pairs, never a name:
   (so the controller's `state.json` `error` and `error_detail` fields hold no plaintext); and
   host-validation evidence (`stdout_tail`/`stderr_tail`). Host validation gets its list the same way a
   dispatch launch does — `loadKnownSecretValues(dir)` builds it once per validation run from every
-  profile `inject` value in `wiki/.dispatch/profiles.json` and every backend `api_key_env` value read from
-  its `secrets_file`. A value a loader cannot read is skipped, with one stderr line naming the var and the
-  file and never the content; a `scrubFileInPlace` failure logs one stderr line and never changes the
-  run's result.
+  profile `inject` variable and every backend `api_key_env`, each read through the host config's entry
+  for it. An absent host config adds no values and, only when the tables name at least one backend key
+  or profile variable, writes one stderr line naming the host config path; a backend or variable the
+  host config does not cover is skipped the same way, with one stderr line naming it and the host
+  config path and never file content; a `scrubFileInPlace` failure logs one stderr line and never
+  changes the run's result.
 - A credential-file snapshot that is not valid JSON fails the build with `CREDENTIAL_NOT_CONFIGURED`,
   naming the label only and never the bytes.
 
@@ -412,8 +434,8 @@ and prints remediation text (install bubblewrap, or relax an AppArmor unprivileg
 on Ubuntu 24.04+). `check-environment` runs the identical probe on demand, plus informational container
 detection, `HOME`/config-dir writability facts, and a `hostConfig` report (the host-local `host.json`'s
 path, whether it exists, and the backends/profiles the target repo's own tables use that `host.json`
-does not yet cover; dispatch does not read `host.json` yet), so an operator can see
-what a real `dispatch` call will do on a given host before running one.
+does not yet cover), so an operator can see what a real `dispatch` call will do on a given host before
+running one.
 
 Preflight also probes the host `git` and refuses `PREFLIGHT_FAILED` before any worker runs when
 `git --version` is below **2.41**, or when git is missing or reports no parseable version. Host delivery
@@ -429,7 +451,7 @@ is written only if absent):
 | File | Contents |
 |------|----------|
 | `models.json` | slug → `available_on` (backend names) + provider `model_id` |
-| `backends.json` | name → `family` (`pi` \| `codex` \| `claude`), `base_url`, `api_key_env`, `secrets_file`, optional `effort_mapping`, optional `rate_key_prefix` |
+| `backends.json` | name → `family` (`pi` \| `codex` \| `claude`), `base_url`, `api_key_env`, optional `effort_mapping`, optional `rate_key_prefix` — no secrets path; see "Host config" below |
 | `profiles.json` | credential profiles — see "Credentials" |
 | `validation.json` | optional, not scaffolded: commands the host runs against a delivery before review — see "Host Validation Evidence"; absent = no command; `merge-delivery` refuses `NO_VALIDATION_REGISTRY` unless an operator overrides |
 | `limits.json` | optional, not scaffolded: operator cap on a handoff's `timeout_secs`, plus an optional repo default applied when a handoff declares none — `{ "schema_version": 1, "max_worker_timeout_secs": <positive integer>, "default_worker_timeout_secs": <positive integer, optional, <= the cap> }`; absent = 1800s cap, no repo default |
@@ -452,15 +474,62 @@ alone: `configured_limit_secs` (the effective timeout in effect at the kill), `e
 (seconds since `started_at`), and `heartbeat_age_secs` (age, in seconds, of the last `heartbeat_at`
 at the moment of the kill). A run that ends any other way writes none of the three.
 
-An entry that sets `api_key_env` must also set `secrets_file`: `loadRepoConfig` refuses the entry with
-`BAD_RECORD`, naming the backend, so a key can never be declared without a file to read it from (and
-scrub it from). A local model (Ollama, vLLM, …) is just a `pi`-family backend entry with a `base_url`
+`backends.json` never carries a secrets path: a `secrets_file` key there — any value, `null` too —
+refuses `BAD_RECORD`, naming the file, the backend and the field, and pointing at the host config
+instead. Likewise a `profiles.json` `inject` written as the old name → path object refuses `BAD_RECORD`
+naming the file, the profile and `inject`. Every loader (`models.json`, `backends.json`,
+`profiles.json`, `limits.json`) also refuses the first string value anywhere in the file that looks
+like a host path (exactly `~`, or starting with `/`, `~/`, `~name/`, `$HOME`, `${HOME}`, or a drive
+prefix like `C:\`), naming the file and the value's dotted/bracketed JSON path (e.g.
+`backends.json: openrouter.notes`) — a value under a key named `base_url` is exempt (URLs, not paths).
+`validation.json` is never scanned this way: its `runtime_paths`/`data_mounts` are absolute host paths
+by schema. A local model (Ollama, vLLM, …) is just a `pi`-family backend entry with a `base_url`
 pointing at the local server and `api_key_env: null` — there is no separate pluggable-agent-wrapper
 mechanism. Codex
 and Claude backends normally leave `base_url: null` (the CLI reaches its SaaS provider directly);
 setting a custom endpoint is the exception (Azure OpenAI, a proxy). `effort_mapping` is a capability
 declaration, not a boolean flag: a backend with no mapping does not support `--effort`, full stop
 (`EFFORT_UNSUPPORTED`).
+
+## Host config
+
+`host.json` lives outside every repo, at `$XDG_CONFIG_HOME/kb-dispatch/host.json` (else
+`~/.config/kb-dispatch/host.json`) — one file per host, shared by every repo that host dispatches:
+
+```json
+{
+  "schema_version": 1,
+  "backends": {
+    "openrouter": { "secrets_file": "~/.secrets/dispatch.env" }
+  },
+  "profiles": {
+    "aws": { "AWS_ACCESS_KEY_ID": "~/.secrets/aws.env" }
+  }
+}
+```
+
+A leading `~/` (or exactly `~`) expands against this host's `homedir()`; every other path must be
+absolute. Presence of a backend or profile+variable entry IS the reachability fact — there is no
+separate boolean flag: a backend absent from `host.json` is not reachable from this host, even when it
+needs no key (`secrets_file: null` still counts as present and configured; absence does not). Every
+backend a repo dispatches to must be listed here, with `secrets_file: null` when it needs no key. One
+name means one secrets file for every repo on the host.
+
+Three refusals gate this cutover:
+
+- **`HOST_CONFIG_NOT_FOUND`** — `host.json` is absent (or its path cannot be resolved — no `HOME`, no
+  `XDG_CONFIG_HOME`), naming the path dispatch looked for.
+- **`BACKEND_NOT_CONFIGURED`** — the resolved backend is absent from `host.json`'s `backends`, or
+  `backends.json` sets `api_key_env` while the host entry has `secrets_file: null`; naming the backend
+  and the host config path.
+- **`PROFILE_NOT_CONFIGURED`** — a granted profile, or one of its `inject` variables, is absent from
+  `host.json`'s `profiles`; naming the handoff, the profile, the variable when one is missing, and the
+  host config path.
+
+`init-dispatch` writes an empty, valid skeleton (`{ "schema_version": 1, "backends": {}, "profiles": {}
+}`) once, if absent, and never touches an existing file. `check-environment` reports this file's path,
+whether it exists, and — compared against the target repo's own tables — every backend and profile it
+does not yet cover.
 
 ## Delivery
 
@@ -1030,8 +1099,8 @@ is the source list; a test fails if this table and that list disagree:
 |-------|-------|
 | Handoff shape | `BAD_RECORD` |
 | Admission (repo-local) | `MISSING_WRITE_SCOPE`, `ENVELOPE_EXCEEDS_MODE`, `STALE_WRITE_SCOPE`, `WRITE_SCOPE_UNCAPTURABLE`, `MISSING_READ_FIRST`, `DIRTY_REPO`, `UNCOMMITTED_READ_FIRST`, `BAD_BASE_REF`, `BAD_DATA_MOUNT`, `BAD_RUNTIME_ENV`, `RUNTIME_EXPORT_OVERLAP`, `WORKER_TIMEOUT_EXCEEDS_CAP`, `WORK_ITEM_NOT_FOUND`, `REVIEWED_SHA_MISMATCH`, `BASE_DRIFT`, `ADMISSION_FAILED` |
-| Model/backend resolution | `MODEL_NOT_FOUND`, `EFFORT_UNSUPPORTED`, `NO_MODEL_DEFAULT`, `AMBIGUOUS_MODEL_DEFAULT`, `AMBIGUOUS_BACKEND` |
-| Credentials | `CREDENTIALS_WITH_WEB`, `UNKNOWN_PROFILE`, `CREDENTIAL_NOT_CONFIGURED` |
+| Model/backend resolution | `MODEL_NOT_FOUND`, `EFFORT_UNSUPPORTED`, `NO_MODEL_DEFAULT`, `AMBIGUOUS_MODEL_DEFAULT`, `AMBIGUOUS_BACKEND`, `HOST_CONFIG_NOT_FOUND`, `BACKEND_NOT_CONFIGURED` |
+| Credentials | `CREDENTIALS_WITH_WEB`, `UNKNOWN_PROFILE`, `CREDENTIAL_NOT_CONFIGURED`, `PROFILE_NOT_CONFIGURED` |
 | Host / prompt budget | `PREFLIGHT_FAILED`, `NO_ISOLATION_ROUTE`, `CLI_PATH_NOT_MOUNTABLE`, `CONTEXT_BUDGET_EXCEEDED` |
 | Worker-specific | `CLAUDE_PERMISSION_PROBE_FAILED` |
 | Concurrency | `ACTIVE_RUN_EXISTS` |

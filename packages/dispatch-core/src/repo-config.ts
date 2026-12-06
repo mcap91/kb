@@ -16,6 +16,7 @@ import { join } from 'node:path';
 
 import type { DispatchResult } from './errors.js';
 import { fail, ok } from './errors.js';
+import { getHostConfigPath } from './host-config.js';
 
 /** Which agent CLI adapter handles a backend: Pi coding agent, Codex CLI, or Claude Code CLI. */
 export type BackendFamily = 'pi' | 'codex' | 'claude';
@@ -38,8 +39,8 @@ export interface BackendEntry {
   family: BackendFamily;
   /** Custom endpoint URL; null when the family's own CLI reaches its SaaS provider directly (no operator-configured endpoint). */
   base_url: string | null;
+  /** Env var name an API key is injected under; the file to read it from lives in the host config (host-config.ts), never here. */
   api_key_env: string | null;
-  secrets_file: string | null;
   notes?: string;
   serving?: {
     context_window?: number;
@@ -79,8 +80,8 @@ export interface ModelTableEntry {
 }
 
 export interface ProfileEntry {
-  /** VAR_NAME -> file path holding that var's value (read Linux-side only; S3 wave 2). */
-  inject: Record<string, string>;
+  /** Variable names this profile injects; each variable's file path lives in the host config (host-config.ts), never here. */
+  inject: string[];
   /** Endpoint hostnames this credential grants access to (exact + *.suffix wildcards).
    *  Appended to the forwarder's allowed destinations when this profile is granted
    *  (DEC-0011/WK-0104). */
@@ -137,7 +138,66 @@ function warnUnknownKeys(entry: Record<string, unknown>, knownKeys: ReadonlySet<
   }
 }
 
-const BACKEND_ENTRY_KNOWN_KEYS = new Set(['family', 'base_url', 'api_key_env', 'secrets_file', 'notes', 'serving', 'effort_mapping', 'request_params', 'billing', 'rate_key_prefix']);
+/**
+ * A value that looks like a host path -- exactly `~`, or starting with `/`,
+ * `~/`, `~<name>/`, `$HOME`, `${HOME}`, or a drive prefix (`C:\` / `C:/`).
+ * Secrets and other host paths belong in the host config (host-config.ts),
+ * never in a repo-tracked table; prose like `~2x cheaper` must not match.
+ */
+const DRIVE_PREFIX = /^[A-Za-z]:[\\/]/;
+const TILDE_NAME_PREFIX = /^~[^/]+\//;
+
+function looksLikeHostPath(value: string): boolean {
+  if (value === '~') return true;
+  if (value.startsWith('/')) return true;
+  if (value.startsWith('~/')) return true;
+  if (TILDE_NAME_PREFIX.test(value)) return true;
+  if (value.startsWith('$HOME')) return true;
+  if (value.startsWith('${HOME}')) return true;
+  if (DRIVE_PREFIX.test(value)) return true;
+  return false;
+}
+
+/**
+ * Walk a parsed config table depth-first and refuse `BAD_RECORD` on the
+ * first string value, at any depth, that looks like a host path -- secrets
+ * and other host paths belong in the host config (host-config.ts), never in
+ * a repo-tracked `wiki/.dispatch/` table. A value under a key named
+ * `base_url` is skipped (URLs, not host paths). `validation.json` never
+ * calls this: its `runtime_paths`/`data_mounts` are absolute host paths by
+ * schema (Resolutions row 7).
+ */
+function refuseHostPaths(filename: string, node: unknown, path = ''): DispatchResult<void> {
+  if (typeof node === 'string') {
+    if (looksLikeHostPath(node)) {
+      return fail(
+        'BAD_RECORD',
+        `${filename}: ${path} (${JSON.stringify(node)}) looks like a host path; secrets and other host paths belong in the host config (getHostConfigPath()), not in ${filename}.`,
+      );
+    }
+    return ok(undefined);
+  }
+  if (Array.isArray(node)) {
+    for (let i = 0; i < node.length; i += 1) {
+      const childPath = path.length === 0 ? `[${i}]` : `${path}[${i}]`;
+      const result = refuseHostPaths(filename, node[i], childPath);
+      if (!result.ok) return result;
+    }
+    return ok(undefined);
+  }
+  if (node !== null && typeof node === 'object') {
+    for (const [key, child] of Object.entries(node as Record<string, unknown>)) {
+      if (key === 'base_url') continue;
+      const childPath = path.length === 0 ? key : `${path}.${key}`;
+      const result = refuseHostPaths(filename, child, childPath);
+      if (!result.ok) return result;
+    }
+    return ok(undefined);
+  }
+  return ok(undefined);
+}
+
+const BACKEND_ENTRY_KNOWN_KEYS = new Set(['family', 'base_url', 'api_key_env', 'notes', 'serving', 'effort_mapping', 'request_params', 'billing', 'rate_key_prefix']);
 
 const EFFORT_MAPPING_STYLES: readonly EffortMapping['style'][] = ['flag_value', 'key_equals_value'];
 
@@ -148,6 +208,18 @@ const BILLING_KINDS: readonly NonNullable<BackendEntry['billing']>[] = ['seat', 
 function validateBackendEntry(name: string, raw: unknown): DispatchResult<BackendEntry> {
   if (!isPlainObject(raw)) {
     return fail('BAD_RECORD', `Backend "${name}" in backends.json must be an object.`);
+  }
+
+  // Cutover (WK-0252 slice b): secrets paths live only in the host config now
+  // (host-config.ts). A `secrets_file` key here -- any value, `null` too --
+  // refuses loudly rather than being silently ignored or warned about.
+  if ('secrets_file' in raw) {
+    const hostConfigPathResult = getHostConfigPath();
+    const hostConfigPath = hostConfigPathResult.ok ? hostConfigPathResult.data : hostConfigPathResult.message;
+    return fail(
+      'BAD_RECORD',
+      `Backend "${name}" in backends.json has a "secrets_file" field; that path belongs in the host config at ${hostConfigPath}, not in backends.json.`,
+    );
   }
 
   warnUnknownKeys(raw, BACKEND_ENTRY_KNOWN_KEYS, `backend "${name}" in backends.json`);
@@ -163,9 +235,6 @@ function validateBackendEntry(name: string, raw: unknown): DispatchResult<Backen
   }
   if (raw.api_key_env !== null && typeof raw.api_key_env !== 'string') {
     return fail('BAD_RECORD', `Backend "${name}" in backends.json must have "api_key_env" as a string or null.`);
-  }
-  if (raw.secrets_file !== null && typeof raw.secrets_file !== 'string') {
-    return fail('BAD_RECORD', `Backend "${name}" in backends.json must have "secrets_file" as a string or null.`);
   }
 
   if (raw.serving !== undefined) {
@@ -219,18 +288,10 @@ function validateBackendEntry(name: string, raw: unknown): DispatchResult<Backen
     return fail('BAD_RECORD', `Backend "${name}" in backends.json: "rate_key_prefix" must be a string when present.`);
   }
 
-  // A backend that names an api_key_env must say where the key lives: the
-  // value can only be resolved from a secrets_file, so an env name without
-  // one is a config error, refused before any dispatch.
-  if (typeof raw.api_key_env === 'string' && raw.secrets_file === null) {
-    return fail('BAD_RECORD', `Backend "${name}" in backends.json sets "api_key_env" but has no "secrets_file".`);
-  }
-
   const entry: BackendEntry = {
     family: raw.family as BackendFamily,
     base_url: raw.base_url as string | null,
     api_key_env: raw.api_key_env as string | null,
-    secrets_file: raw.secrets_file as string | null,
   };
   if (typeof raw.notes === 'string') entry.notes = raw.notes;
   if (isPlainObject(raw.serving)) {
@@ -308,22 +369,32 @@ function validateProfileEntry(name: string, raw: unknown): DispatchResult<Profil
     }
   }
 
-  if (!isPlainObject(raw.inject)) {
-    return fail('BAD_RECORD', `Profile "${name}" in profiles.json must have an "inject" object.`);
+  if (isPlainObject(raw.inject)) {
+    const hostConfigPathResult = getHostConfigPath();
+    const hostConfigPath = hostConfigPathResult.ok ? hostConfigPathResult.data : hostConfigPathResult.message;
+    return fail(
+      'BAD_RECORD',
+      `Profile "${name}" in profiles.json has "inject" as a name -> path object; "inject" must be an array of variable names now -- each variable's file path belongs in the host config at ${hostConfigPath}.`,
+    );
+  }
+  if (!Array.isArray(raw.inject) || !raw.inject.every((v) => typeof v === 'string')) {
+    return fail('BAD_RECORD', `Profile "${name}" in profiles.json must have "inject" as an array of variable names.`);
   }
 
-  const inject: Record<string, string> = {};
-  for (const [varName, value] of Object.entries(raw.inject)) {
-    // An inject key is an env var name that reaches generated bash (the
+  const inject: string[] = [];
+  const seenVarNames = new Set<string>();
+  for (const varName of raw.inject) {
+    // An inject entry is an env var name that reaches generated bash (the
     // credential export) interpolated unquoted; validate it against the
     // shared ENV_NAME pattern rather than a copy.
     if (!ENV_NAME.test(varName)) {
-      return fail('BAD_RECORD', `Profile "${name}" in profiles.json: inject key "${varName}" is not a valid variable name.`);
+      return fail('BAD_RECORD', `Profile "${name}" in profiles.json: inject entry "${varName}" is not a valid variable name.`);
     }
-    if (typeof value !== 'string') {
-      return fail('BAD_RECORD', `Profile "${name}" in profiles.json: inject["${varName}"] must be a string file path.`);
+    if (seenVarNames.has(varName)) {
+      return fail('BAD_RECORD', `Profile "${name}" in profiles.json: duplicate inject entry "${varName}".`);
     }
-    inject[varName] = value;
+    seenVarNames.add(varName);
+    inject.push(varName);
   }
 
   const profileEntry: ProfileEntry = { inject };
@@ -357,11 +428,16 @@ export async function loadModelsTable(dir: string): Promise<DispatchResult<Recor
     if (!validated.ok) return validated;
     table[slug] = validated.data;
   }
+
+  const pathCheck = refuseHostPaths('models.json', loaded.data);
+  if (!pathCheck.ok) return pathCheck;
+
   return ok(table);
 }
 
 /**
- * Load `wiki/.dispatch/backends.json` (name -> family/base_url/api_key_env/secrets_file/notes).
+ * Load `wiki/.dispatch/backends.json` (name -> family/base_url/api_key_env/notes). A
+ * backend's secrets_file path lives in the host config (host-config.ts), never here.
  * Absent file = valid empty table.
  */
 export async function loadBackendsTable(dir: string): Promise<DispatchResult<Record<string, BackendEntry>>> {
@@ -379,6 +455,10 @@ export async function loadBackendsTable(dir: string): Promise<DispatchResult<Rec
     if (!validated.ok) return validated;
     table[name] = validated.data;
   }
+
+  const pathCheck = refuseHostPaths('backends.json', loaded.data);
+  if (!pathCheck.ok) return pathCheck;
+
   return ok(table);
 }
 
@@ -406,6 +486,9 @@ export async function loadProfilesConfig(dir: string): Promise<DispatchResult<Pr
     if (!validated.ok) return validated;
     profiles[name] = validated.data;
   }
+
+  const pathCheck = refuseHostPaths('profiles.json', loaded.data);
+  if (!pathCheck.ok) return pathCheck;
 
   return ok({ schemaVersion: 1, profiles });
 }
@@ -451,6 +534,10 @@ export async function loadLimitsConfig(dir: string): Promise<DispatchResult<Limi
   if (!isPlainObject(loaded.data)) {
     return fail('BAD_RECORD', `${LIMITS_FILE} must be a JSON object.`);
   }
+
+  const pathCheck = refuseHostPaths(LIMITS_FILE, loaded.data);
+  if (!pathCheck.ok) return pathCheck;
+
   warnUnknownKeys(loaded.data, LIMITS_KNOWN_KEYS, LIMITS_FILE);
 
   if (loaded.data.schema_version !== 1) {

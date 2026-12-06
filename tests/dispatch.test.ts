@@ -21,6 +21,7 @@ import { ok as dispatchOk } from '../packages/dispatch-core/src/errors.js';
 import { runDispatch } from '../packages/dispatch-core/src/pipeline.js';
 import { SLICE_ID, slicesSection, writeSliceWorkItem } from './helpers/slice-fixture.js';
 import { stubToolchainProbes } from './helpers/toolchain-stub.js';
+import { writeHostConfig } from './helpers/host-config-fixture.js';
 
 const TESTS_DIR = resolve(process.cwd(), 'tests');
 
@@ -836,7 +837,7 @@ Placeholder fixture for the WK-0244 watchdog test; spawnIsolated is mocked so th
   await mkdir(join(repoRoot, 'wiki', '.dispatch'), { recursive: true });
   await writeFile(
     join(repoRoot, 'wiki', '.dispatch', 'backends.json'),
-    JSON.stringify({ 'claude-saas': { family: 'claude', base_url: null, api_key_env: null, secrets_file: null } }, null, 2),
+    JSON.stringify({ 'claude-saas': { family: 'claude', base_url: null, api_key_env: null } }, null, 2),
     'utf8',
   );
   await writeFile(
@@ -845,6 +846,7 @@ Placeholder fixture for the WK-0244 watchdog test; spawnIsolated is mocked so th
     'utf8',
   );
   await writeFile(join(repoRoot, 'wiki', '.dispatch', 'profiles.json'), JSON.stringify({ schema_version: 1 }), 'utf8');
+  await writeHostConfig({ backends: { 'claude-saas': null } });
   if (opts.limitsJson) {
     await writeFile(join(repoRoot, 'wiki', '.dispatch', 'limits.json'), JSON.stringify(opts.limitsJson), 'utf8');
   }

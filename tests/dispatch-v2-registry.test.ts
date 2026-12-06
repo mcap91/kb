@@ -28,6 +28,8 @@ import {
   type ModelEntry,
 } from '../packages/dispatch-core/src/model-registry.js';
 import { loadModelsTable } from '../packages/dispatch-core/src/repo-config.js';
+import { writeHostConfig } from './helpers/host-config-fixture.js';
+import { getHostConfigPath } from '../packages/dispatch-core/src/host-config.js';
 import { buildModelsJson } from '../packages/dispatch-core/src/adapters/pi.js';
 
 async function createTempDir(prefix: string): Promise<string> {
@@ -88,11 +90,13 @@ describe('model-registry.ts — resolveModelFromConfig', () => {
           family: 'pi',
           base_url: 'https://openrouter.ai/api/v1',
           api_key_env: 'OPENROUTER_API_KEY',
-          secrets_file: '/home/operator/.config/kb-dispatch/secrets.env',
         },
-        ollama: { family: 'pi', base_url: 'http://localhost:11434/v1', api_key_env: null, secrets_file: null },
+        ollama: { family: 'pi', base_url: 'http://localhost:11434/v1', api_key_env: null },
       }),
     );
+    await writeHostConfig({
+      backends: { openrouter: '/home/operator/.config/kb-dispatch/secrets.env', ollama: null },
+    });
   }
 
   it('resolves a slug + backend both present in their tables', async () => {
@@ -129,11 +133,11 @@ describe('model-registry.ts — resolveModelFromConfig', () => {
           family: 'pi',
           base_url: 'https://openrouter.ai/api/v1',
           api_key_env: 'OPENROUTER_API_KEY',
-          secrets_file: '/home/operator/.config/kb-dispatch/secrets.env',
           request_params: { provider: { only: ['DeepInfra'], data_collection: 'deny' } },
         },
       }),
     );
+    await writeHostConfig({ backends: { openrouter: '/home/operator/.config/kb-dispatch/secrets.env' } });
 
     const result = await resolveModelFromConfig(dir, 'deepseek', 'openrouter');
     expect(result.ok).toBe(true);
@@ -181,8 +185,9 @@ describe('model-registry.ts — resolveModelFromConfig', () => {
     await writeDispatchConfig(
       dir,
       'backends.json',
-      JSON.stringify({ ollama: { family: 'pi', base_url: 'http://localhost:11434/v1', api_key_env: null, secrets_file: null } }),
+      JSON.stringify({ ollama: { family: 'pi', base_url: 'http://localhost:11434/v1', api_key_env: null } }),
     );
+    await writeHostConfig({ backends: { ollama: null } });
 
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
@@ -204,6 +209,85 @@ describe('model-registry.ts — resolveModelFromConfig', () => {
     if (result.ok) return;
     expect(result.error).toBe('MODEL_NOT_FOUND');
     expect(result.detail).toMatchObject({ available: [] });
+  });
+
+  // ---------------------------------------------------------------------
+  // Host config cutover (WK-0252 slice b): the backend's secrets path and
+  // reachability now come only from the host config.
+  // ---------------------------------------------------------------------
+
+  it('refuses HOST_CONFIG_NOT_FOUND naming the path when no host config exists', async () => {
+    await writeDispatchConfig(
+      dir,
+      'models.json',
+      JSON.stringify({ deepseek: { available_on: ['openrouter'], model_id: 'deepseek/deepseek-v4-flash-0731' } }),
+    );
+    await writeDispatchConfig(
+      dir,
+      'backends.json',
+      JSON.stringify({ openrouter: { family: 'pi', base_url: 'https://openrouter.ai/api/v1', api_key_env: null } }),
+    );
+    // No writeHostConfig() call -- no host.json under this test's XDG_CONFIG_HOME.
+
+    const pathResult = getHostConfigPath();
+    if (!pathResult.ok) throw new Error(pathResult.message);
+
+    const result = await resolveModelFromConfig(dir, 'deepseek', 'openrouter');
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('HOST_CONFIG_NOT_FOUND');
+    expect(result.message).toContain(pathResult.data);
+  });
+
+  it('refuses BACKEND_NOT_CONFIGURED naming the backend and host config path when the backend is absent from the host config', async () => {
+    await writeDispatchConfig(
+      dir,
+      'models.json',
+      JSON.stringify({ deepseek: { available_on: ['openrouter'], model_id: 'deepseek/deepseek-v4-flash-0731' } }),
+    );
+    await writeDispatchConfig(
+      dir,
+      'backends.json',
+      JSON.stringify({ openrouter: { family: 'pi', base_url: 'https://openrouter.ai/api/v1', api_key_env: null } }),
+    );
+    const hostConfigPath = await writeHostConfig({ backends: { 'some-other-backend': null } });
+
+    const result = await resolveModelFromConfig(dir, 'deepseek', 'openrouter');
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('BACKEND_NOT_CONFIGURED');
+    expect(result.message).toContain('openrouter');
+    expect(result.message).toContain(hostConfigPath);
+  });
+
+  it('refuses BACKEND_NOT_CONFIGURED naming secrets_file and the host config path when api_key_env is set and the host entry has secrets_file: null', async () => {
+    await writeDispatchConfig(
+      dir,
+      'models.json',
+      JSON.stringify({ deepseek: { available_on: ['openrouter'], model_id: 'deepseek/deepseek-v4-flash-0731' } }),
+    );
+    await writeDispatchConfig(
+      dir,
+      'backends.json',
+      JSON.stringify({ openrouter: { family: 'pi', base_url: 'https://openrouter.ai/api/v1', api_key_env: 'OPENROUTER_API_KEY' } }),
+    );
+    const hostConfigPath = await writeHostConfig({ backends: { openrouter: null } });
+
+    const result = await resolveModelFromConfig(dir, 'deepseek', 'openrouter');
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('BACKEND_NOT_CONFIGURED');
+    expect(result.message).toContain('secrets_file');
+    expect(result.message).toContain(hostConfigPath);
+  });
+
+  it('resolves secretsFile from the host config, already expanded, not from backends.json (which no longer carries it)', async () => {
+    await seedTables();
+
+    const result = await resolveModelFromConfig(dir, 'deepseek', 'openrouter');
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data.secretsFile).toBe('/home/operator/.config/kb-dispatch/secrets.env');
   });
 
   // WK-0205: per-model max_tokens (pi worker per-turn output budget).
@@ -230,10 +314,10 @@ describe('model-registry.ts — resolveModelFromConfig', () => {
           family: 'pi',
           base_url: 'https://openrouter.ai/api/v1',
           api_key_env: null,
-          secrets_file: null,
         },
       }),
     );
+    await writeHostConfig({ backends: { openrouter: null } });
 
     const result = await resolveModelFromConfig(dir, 'deepseek', 'openrouter');
     expect(result.ok).toBe(true);
@@ -255,10 +339,10 @@ describe('model-registry.ts — resolveModelFromConfig', () => {
           family: 'pi',
           base_url: 'https://openrouter.ai/api/v1',
           api_key_env: null,
-          secrets_file: null,
         },
       }),
     );
+    await writeHostConfig({ backends: { openrouter: null } });
 
     const result = await resolveModelFromConfig(dir, 'deepseek', 'openrouter');
     expect(result.ok).toBe(true);
@@ -334,10 +418,10 @@ describe('model-registry.ts — resolveModelFromConfig', () => {
           family: 'pi',
           base_url: 'https://openrouter.ai/api/v1',
           api_key_env: null,
-          secrets_file: null,
         },
       }),
     );
+    await writeHostConfig({ backends: { openrouter: null } });
 
     const result = await resolveModelFromConfig(dir, 'deepseek', 'openrouter');
     expect(result.ok).toBe(false);
@@ -361,10 +445,10 @@ describe('model-registry.ts — resolveModelFromConfig', () => {
           family: 'pi',
           base_url: 'https://openrouter.ai/api/v1',
           api_key_env: null,
-          secrets_file: null,
         },
       }),
     );
+    await writeHostConfig({ backends: { openrouter: null } });
 
     const result = await resolveModelFromConfig(dir, 'deepseek', 'openrouter');
     expect(result.ok).toBe(false);
@@ -396,9 +480,10 @@ describe('model-registry.ts — resolveModelByMode', () => {
       'gpt-5.6': { available_on: ['codex-saas'], model_id: 'gpt-5.6-terra', use_for: ['code_review'] },
     }));
     await writeDispatchConfig(dir, 'backends.json', JSON.stringify({
-      openrouter: { family: 'pi', base_url: 'https://openrouter.ai/api/v1', api_key_env: null, secrets_file: null },
-      'codex-saas': { family: 'codex', base_url: null, api_key_env: null, secrets_file: null },
+      openrouter: { family: 'pi', base_url: 'https://openrouter.ai/api/v1', api_key_env: null },
+      'codex-saas': { family: 'codex', base_url: null, api_key_env: null },
     }));
+    await writeHostConfig({ backends: { openrouter: null, 'codex-saas': null } });
 
     const result = await resolveModelByMode(dir, 'implement');
     expect(result.ok).toBe(true);
@@ -412,7 +497,7 @@ describe('model-registry.ts — resolveModelByMode', () => {
       'gpt-5.6': { available_on: ['codex-saas'], model_id: 'gpt-5.6-terra', use_for: ['code_review'] },
     }));
     await writeDispatchConfig(dir, 'backends.json', JSON.stringify({
-      'codex-saas': { family: 'codex', base_url: null, api_key_env: null, secrets_file: null },
+      'codex-saas': { family: 'codex', base_url: null, api_key_env: null },
     }));
 
     const result = await resolveModelByMode(dir, 'implement');
@@ -428,8 +513,8 @@ describe('model-registry.ts — resolveModelByMode', () => {
       qwen: { available_on: ['ollama'], model_id: 'qwen3:8b', use_for: ['implement'] },
     }));
     await writeDispatchConfig(dir, 'backends.json', JSON.stringify({
-      openrouter: { family: 'pi', base_url: 'https://openrouter.ai/api/v1', api_key_env: null, secrets_file: null },
-      ollama: { family: 'pi', base_url: 'http://localhost:11434/v1', api_key_env: null, secrets_file: null },
+      openrouter: { family: 'pi', base_url: 'https://openrouter.ai/api/v1', api_key_env: null },
+      ollama: { family: 'pi', base_url: 'http://localhost:11434/v1', api_key_env: null },
     }));
 
     const result = await resolveModelByMode(dir, 'implement');
@@ -443,7 +528,7 @@ describe('model-registry.ts — resolveModelByMode', () => {
       deepseek: { available_on: ['openrouter'], model_id: 'deepseek/deepseek-v4-flash-0731', use_for: ['implement'] },
     }));
     await writeDispatchConfig(dir, 'backends.json', JSON.stringify({
-      ollama: { family: 'pi', base_url: 'http://localhost:11434/v1', api_key_env: null, secrets_file: null },
+      ollama: { family: 'pi', base_url: 'http://localhost:11434/v1', api_key_env: null },
     }));
 
     const result = await resolveModelByMode(dir, 'implement');
@@ -457,8 +542,8 @@ describe('model-registry.ts — resolveModelByMode', () => {
       deepseek: { available_on: ['openrouter', 'ollama'], model_id: 'deepseek/deepseek-v4-flash-0731', use_for: ['implement'] },
     }));
     await writeDispatchConfig(dir, 'backends.json', JSON.stringify({
-      openrouter: { family: 'pi', base_url: 'https://openrouter.ai/api/v1', api_key_env: null, secrets_file: null },
-      ollama: { family: 'pi', base_url: 'http://localhost:11434/v1', api_key_env: null, secrets_file: null },
+      openrouter: { family: 'pi', base_url: 'https://openrouter.ai/api/v1', api_key_env: null },
+      ollama: { family: 'pi', base_url: 'http://localhost:11434/v1', api_key_env: null },
     }));
 
     const result = await resolveModelByMode(dir, 'implement');
@@ -473,9 +558,10 @@ describe('model-registry.ts — resolveModelByMode', () => {
       deepseek: { available_on: ['openrouter'], model_id: 'deepseek/deepseek-v4-flash-0731', use_for: ['implement'] },
     }));
     await writeDispatchConfig(dir, 'backends.json', JSON.stringify({
-      'claude-saas': { family: 'claude', base_url: null, api_key_env: null, secrets_file: null },
-      openrouter: { family: 'pi', base_url: 'https://openrouter.ai/api/v1', api_key_env: null, secrets_file: null },
+      'claude-saas': { family: 'claude', base_url: null, api_key_env: null },
+      openrouter: { family: 'pi', base_url: 'https://openrouter.ai/api/v1', api_key_env: null },
     }));
+    await writeHostConfig({ backends: { 'claude-saas': null, openrouter: null } });
 
     const result = await resolveModelByMode(dir, 'implement');
     expect(result.ok).toBe(true);
@@ -504,8 +590,9 @@ describe('model-registry.ts — resolveModelInferBackend', () => {
       deepseek: { available_on: ['openrouter'], model_id: 'deepseek/deepseek-v4-flash-0731' },
     }));
     await writeDispatchConfig(dir, 'backends.json', JSON.stringify({
-      openrouter: { family: 'pi', base_url: 'https://openrouter.ai/api/v1', api_key_env: null, secrets_file: null },
+      openrouter: { family: 'pi', base_url: 'https://openrouter.ai/api/v1', api_key_env: null },
     }));
+    await writeHostConfig({ backends: { openrouter: null } });
 
     const result = await resolveModelInferBackend(dir, 'deepseek');
     expect(result.ok).toBe(true);
@@ -519,8 +606,8 @@ describe('model-registry.ts — resolveModelInferBackend', () => {
       deepseek: { available_on: ['openrouter', 'vllm-ec2'], model_id: 'deepseek/deepseek-v4-flash-0731' },
     }));
     await writeDispatchConfig(dir, 'backends.json', JSON.stringify({
-      openrouter: { family: 'pi', base_url: 'https://openrouter.ai/api/v1', api_key_env: null, secrets_file: null },
-      'vllm-ec2': { family: 'pi', base_url: 'http://ec2-host:8000/v1', api_key_env: null, secrets_file: null },
+      openrouter: { family: 'pi', base_url: 'https://openrouter.ai/api/v1', api_key_env: null },
+      'vllm-ec2': { family: 'pi', base_url: 'http://ec2-host:8000/v1', api_key_env: null },
     }));
 
     const result = await resolveModelInferBackend(dir, 'deepseek');
@@ -535,7 +622,7 @@ describe('model-registry.ts — resolveModelInferBackend', () => {
       deepseek: { available_on: ['openrouter'], model_id: 'deepseek/deepseek-v4-flash-0731' },
     }));
     await writeDispatchConfig(dir, 'backends.json', JSON.stringify({
-      openrouter: { family: 'pi', base_url: 'https://openrouter.ai/api/v1', api_key_env: null, secrets_file: null },
+      openrouter: { family: 'pi', base_url: 'https://openrouter.ai/api/v1', api_key_env: null },
     }));
 
     const result = await resolveModelInferBackend(dir, 'nonexistent');

@@ -129,6 +129,7 @@ import { ok as dispatchOk } from '../packages/dispatch-core/src/errors.js';
 import * as spawnIsolatedModule from '../packages/dispatch-core/src/spawn-isolated.js';
 import { slicesSection } from './helpers/slice-fixture.js';
 import { stubToolchainProbes } from './helpers/toolchain-stub.js';
+import { writeHostConfig } from './helpers/host-config-fixture.js';
 
 /**
  * Pin the `pi` CLI to a SYSTEM_ROOTS path for the `command -v pi` probe in
@@ -1218,13 +1219,13 @@ mocked below, so this body is never read by a real worker.
         family,
         base_url: family === 'claude' ? 'https://api.anthropic.com' : 'https://openrouter.ai/api/v1',
         api_key_env: opts.backendApiKey?.name ?? null,
-        secrets_file: opts.backendApiKey?.secretsFile ?? null,
       },
     };
     const profiles = { schema_version: 1 };
     await writeFile(join(repoRoot, 'wiki', '.dispatch', 'models.json'), JSON.stringify(models, null, 2), 'utf8');
     await writeFile(join(repoRoot, 'wiki', '.dispatch', 'backends.json'), JSON.stringify(backends, null, 2), 'utf8');
     await writeFile(join(repoRoot, 'wiki', '.dispatch', 'profiles.json'), JSON.stringify(profiles, null, 2), 'utf8');
+    await writeHostConfig({ backends: { [backendName]: opts.backendApiKey?.secretsFile ?? null } });
 
     execFileSync('git', ['add', '-A'], { cwd: repoRoot });
     execFileSync('git', ['commit', '-m', 'initial commit'], { cwd: repoRoot });
@@ -1388,6 +1389,56 @@ describe('WK-0160 D8: env wiring -- runDispatch() real workerEnv carries NO_PROX
       else process.env.HOME = previousHome;
       await rm(repoRoot, { recursive: true, force: true });
       await rm(secretsDir, { recursive: true, force: true });
+      await rm(homeDir, { recursive: true, force: true });
+    }
+  }, 10_000);
+
+  it('a host config secrets_file with a leading ~/ expands against $HOME, and the captured worker env holds the file\'s value (WK-0252 slice b)', async () => {
+    const PLANTED_KEY = 'planted-anthropic-tilde-key-0123456789';
+    const homeDir = await mkdtemp(join(tmpdir(), 'kb-wk0160-tilde-home-'));
+    await mkdir(join(homeDir, '.secrets'), { recursive: true });
+    await writeFile(join(homeDir, '.secrets', 'k.env'), `ANTHROPIC_API_KEY=${PLANTED_KEY}\n`, 'utf8');
+    await mkdir(join(homeDir, '.claude'), { recursive: true });
+    await writeFile(
+      join(homeDir, '.claude', '.credentials.json'),
+      JSON.stringify({ token: 'planted-claude-auth-token-0123456789' }),
+      'utf8',
+    );
+    const previousHome = process.env.HOME;
+    process.env.HOME = homeDir;
+    let repoRoot: string | undefined;
+    try {
+      repoRoot = await setupEnvWiringRepo({
+        family: 'claude',
+        backendApiKey: { name: 'ANTHROPIC_API_KEY', secretsFile: '~/.secrets/k.env' },
+      });
+      stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+      let capturedEnv: Record<string, string> | undefined;
+      vi.spyOn(spawnIsolatedModule, 'spawnIsolated').mockImplementation(async (plan, opts) => {
+        capturedEnv = plan.env;
+        if (opts?.stdoutLogPath) {
+          await writeFile(opts.stdoutLogPath, readFixtureFile('claude-p-output.txt'), 'utf8');
+        }
+        return {
+          ok: true,
+          data: { stdout: '', stderr: '', exitCode: 0, signal: null, truncated: false, timedOut: false, streamDrainTimedOut: false },
+        };
+      });
+
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-WK0160-ENV.md',
+        model: 'deepseek',
+        backend: 'anthropic',
+        preflight: false,
+      });
+      expect(result.ok, JSON.stringify(result)).toBe(true);
+      if (!result.ok) return;
+      expect(capturedEnv!.ANTHROPIC_API_KEY).toBe(PLANTED_KEY);
+    } finally {
+      if (previousHome === undefined) delete process.env.HOME;
+      else process.env.HOME = previousHome;
+      if (repoRoot) await rm(repoRoot, { recursive: true, force: true });
       await rm(homeDir, { recursive: true, force: true });
     }
   }, 10_000);

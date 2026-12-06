@@ -38,6 +38,7 @@ import { join } from 'node:path';
 import { parseCodexOutput, buildInvocation as buildCodexInvocation } from '../packages/dispatch-core/src/adapters/codex.js';
 import { parseClaudeOutput, buildInvocation as buildClaudeInvocation } from '../packages/dispatch-core/src/adapters/claude.js';
 import { resolveModelFromConfig, type ResolvedModel } from '../packages/dispatch-core/src/model-registry.js';
+import { writeHostConfig } from './helpers/host-config-fixture.js';
 
 async function createTempDir(prefix: string): Promise<string> {
   return mkdtemp(join(tmpdir(), prefix));
@@ -370,9 +371,10 @@ describe('model-registry.ts — resolveModelFromConfig threads codex family thro
       );
       await writeFile(
         join(configDir, 'backends.json'),
-        JSON.stringify({ codex: { family: 'codex', base_url: null, api_key_env: null, secrets_file: null } }),
+        JSON.stringify({ codex: { family: 'codex', base_url: null, api_key_env: null } }),
         'utf8',
       );
+      await writeHostConfig({ backends: { codex: null } });
 
       const result = await resolveModelFromConfig(dir, 'gpt-5.5', 'codex');
       expect(result.ok).toBe(true);

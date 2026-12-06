@@ -76,6 +76,9 @@ describe('errors.ts — V2_REFUSAL_CODES', () => {
       'WORKER_TIMEOUT_EXCEEDS_CAP',
       'SERVER_STALE',
       'NO_VALIDATION_REGISTRY',
+      'HOST_CONFIG_NOT_FOUND',
+      'BACKEND_NOT_CONFIGURED',
+      'PROFILE_NOT_CONFIGURED',
     ];
     expect([...V2_REFUSAL_CODES].sort()).toEqual([...expected].sort());
   });
@@ -83,6 +86,12 @@ describe('errors.ts — V2_REFUSAL_CODES', () => {
   it('contains the four new S3 credential/registry codes', () => {
     expect(V2_REFUSAL_CODES).toEqual(
       expect.arrayContaining(['EFFORT_UNSUPPORTED', 'CREDENTIALS_WITH_WEB', 'UNKNOWN_PROFILE', 'CREDENTIAL_NOT_CONFIGURED']),
+    );
+  });
+
+  it('contains the three host-config cutover codes (WK-0252 slice b)', () => {
+    expect(V2_REFUSAL_CODES).toEqual(
+      expect.arrayContaining(['HOST_CONFIG_NOT_FOUND', 'BACKEND_NOT_CONFIGURED', 'PROFILE_NOT_CONFIGURED']),
     );
   });
 
@@ -242,6 +251,43 @@ describe('repo-config.ts — wiki/.dispatch/ table loaders', () => {
       expect(result.error).toBe('BAD_RECORD');
       expect(result.message).toContain('tool_call_parser');
     });
+
+    it('rejects a planted host path anywhere in models.json, naming the file and field path, and loads clean before/after', async () => {
+      const clean = JSON.stringify({ deepseek: { available_on: ['openrouter'], model_id: 'deepseek/deepseek-v4-flash-0731', notes: '~2x cheaper than the saas tier' } });
+      await writeDispatchConfig(dir, 'models.json', clean);
+      const okResult = await loadModelsTable(dir);
+      expect(okResult.ok).toBe(true);
+
+      await writeDispatchConfig(
+        dir,
+        'models.json',
+        JSON.stringify({ deepseek: { available_on: ['openrouter'], model_id: 'deepseek/deepseek-v4-flash-0731', notes: '/abs/path' } }),
+      );
+      const absResult = await loadModelsTable(dir);
+      expect(absResult.ok).toBe(false);
+      if (!absResult.ok) {
+        expect(absResult.error).toBe('BAD_RECORD');
+        expect(absResult.message).toContain('models.json');
+        expect(absResult.message).toContain('deepseek.notes');
+      }
+
+      await writeDispatchConfig(
+        dir,
+        'models.json',
+        JSON.stringify({ deepseek: { available_on: ['openrouter'], model_id: 'deepseek/deepseek-v4-flash-0731', notes: '~/x' } }),
+      );
+      const tildeResult = await loadModelsTable(dir);
+      expect(tildeResult.ok).toBe(false);
+      if (!tildeResult.ok) {
+        expect(tildeResult.error).toBe('BAD_RECORD');
+        expect(tildeResult.message).toContain('models.json');
+        expect(tildeResult.message).toContain('deepseek.notes');
+      }
+
+      await writeDispatchConfig(dir, 'models.json', clean);
+      const okAgain = await loadModelsTable(dir);
+      expect(okAgain.ok).toBe(true);
+    });
   });
 
   describe('loadBackendsTable', () => {
@@ -271,13 +317,11 @@ describe('repo-config.ts — wiki/.dispatch/ table loaders', () => {
             family: 'pi',
             base_url: 'https://openrouter.ai/api/v1',
             api_key_env: 'OPENROUTER_API_KEY',
-            secrets_file: '/home/operator/.config/kb-dispatch/secrets.env',
           },
           ollama: {
             family: 'pi',
             base_url: 'http://localhost:11434/v1',
             api_key_env: null,
-            secrets_file: null,
             notes: 'no secret needed',
           },
         }),
@@ -290,13 +334,11 @@ describe('repo-config.ts — wiki/.dispatch/ table loaders', () => {
         family: 'pi',
         base_url: 'https://openrouter.ai/api/v1',
         api_key_env: 'OPENROUTER_API_KEY',
-        secrets_file: '/home/operator/.config/kb-dispatch/secrets.env',
       });
       expect(result.data.ollama).toEqual({
         family: 'pi',
         base_url: 'http://localhost:11434/v1',
         api_key_env: null,
-        secrets_file: null,
         notes: 'no secret needed',
       });
     });
@@ -312,7 +354,7 @@ describe('repo-config.ts — wiki/.dispatch/ table loaders', () => {
     });
 
     it('refuses an entry missing the required base_url field', async () => {
-      await writeDispatchConfig(dir, 'backends.json', JSON.stringify({ openrouter: { family: 'pi', api_key_env: null, secrets_file: null } }));
+      await writeDispatchConfig(dir, 'backends.json', JSON.stringify({ openrouter: { family: 'pi', api_key_env: null } }));
 
       const result = await loadBackendsTable(dir);
       expect(result.ok).toBe(false);
@@ -326,7 +368,7 @@ describe('repo-config.ts — wiki/.dispatch/ table loaders', () => {
       await writeDispatchConfig(
         dir,
         'backends.json',
-        JSON.stringify({ openrouter: { family: 'pi', base_url: 'https://openrouter.ai/api/v1', api_key_env: 42, secrets_file: null } }),
+        JSON.stringify({ openrouter: { family: 'pi', base_url: 'https://openrouter.ai/api/v1', api_key_env: 42 } }),
       );
 
       const result = await loadBackendsTable(dir);
@@ -336,40 +378,81 @@ describe('repo-config.ts — wiki/.dispatch/ table loaders', () => {
       expect(result.message).toContain('api_key_env');
     });
 
-    it('refuses an api_key_env with no secrets_file, naming the backend', async () => {
+    it('accepts an api_key_env with no secrets_file field at all (the path lives in the host config now)', async () => {
       await writeDispatchConfig(
         dir,
         'backends.json',
-        JSON.stringify({ openrouter: { family: 'pi', base_url: 'https://openrouter.ai/api/v1', api_key_env: 'OPENROUTER_API_KEY', secrets_file: null } }),
-      );
-
-      const result = await loadBackendsTable(dir);
-      expect(result.ok).toBe(false);
-      if (result.ok) return;
-      expect(result.error).toBe('BAD_RECORD');
-      expect(result.message).toContain('openrouter');
-      expect(result.message).toContain('secrets_file');
-    });
-
-    it('accepts an api_key_env with a secrets_file', async () => {
-      await writeDispatchConfig(
-        dir,
-        'backends.json',
-        JSON.stringify({
-          openrouter: {
-            family: 'pi',
-            base_url: 'https://openrouter.ai/api/v1',
-            api_key_env: 'OPENROUTER_API_KEY',
-            secrets_file: '/home/operator/.config/kb-dispatch/secrets.env',
-          },
-        }),
+        JSON.stringify({ openrouter: { family: 'pi', base_url: 'https://openrouter.ai/api/v1', api_key_env: 'OPENROUTER_API_KEY' } }),
       );
 
       const result = await loadBackendsTable(dir);
       expect(result.ok).toBe(true);
       if (!result.ok) return;
       expect(result.data.openrouter.api_key_env).toBe('OPENROUTER_API_KEY');
-      expect(result.data.openrouter.secrets_file).toBe('/home/operator/.config/kb-dispatch/secrets.env');
+      expect('secrets_file' in result.data.openrouter).toBe(false);
+    });
+
+    it.each(['/x', null])('refuses a backends.json entry with a "secrets_file" field (value: %j), naming backends.json, the backend and secrets_file', async (value) => {
+      await writeDispatchConfig(
+        dir,
+        'backends.json',
+        JSON.stringify({ openrouter: { family: 'pi', base_url: 'https://openrouter.ai/api/v1', api_key_env: 'OPENROUTER_API_KEY', secrets_file: value } }),
+      );
+
+      const result = await loadBackendsTable(dir);
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('BAD_RECORD');
+      expect(result.message).toContain('backends.json');
+      expect(result.message).toContain('openrouter');
+      expect(result.message).toContain('secrets_file');
+    });
+
+    it('rejects a planted host path anywhere in backends.json, naming the file and field path, and loads clean before/after', async () => {
+      const clean = JSON.stringify({ openrouter: { family: 'pi', base_url: 'https://openrouter.ai/api/v1', api_key_env: null, notes: '~2x cheaper than the saas tier' } });
+      await writeDispatchConfig(dir, 'backends.json', clean);
+      const okResult = await loadBackendsTable(dir);
+      expect(okResult.ok).toBe(true);
+
+      await writeDispatchConfig(
+        dir,
+        'backends.json',
+        JSON.stringify({ openrouter: { family: 'pi', base_url: 'https://openrouter.ai/api/v1', api_key_env: null, notes: '/abs/path' } }),
+      );
+      const absResult = await loadBackendsTable(dir);
+      expect(absResult.ok).toBe(false);
+      if (!absResult.ok) {
+        expect(absResult.error).toBe('BAD_RECORD');
+        expect(absResult.message).toContain('backends.json');
+        expect(absResult.message).toContain('openrouter.notes');
+      }
+
+      await writeDispatchConfig(
+        dir,
+        'backends.json',
+        JSON.stringify({ openrouter: { family: 'pi', base_url: 'https://openrouter.ai/api/v1', api_key_env: null, notes: '~/x' } }),
+      );
+      const tildeResult = await loadBackendsTable(dir);
+      expect(tildeResult.ok).toBe(false);
+      if (!tildeResult.ok) {
+        expect(tildeResult.error).toBe('BAD_RECORD');
+        expect(tildeResult.message).toContain('backends.json');
+        expect(tildeResult.message).toContain('openrouter.notes');
+      }
+
+      await writeDispatchConfig(dir, 'backends.json', clean);
+      const okAgain = await loadBackendsTable(dir);
+      expect(okAgain.ok).toBe(true);
+    });
+
+    it('does not reject a base_url value even though it looks like a URL, not a path', async () => {
+      await writeDispatchConfig(
+        dir,
+        'backends.json',
+        JSON.stringify({ openrouter: { family: 'pi', base_url: 'https://openrouter.ai/api/v1', api_key_env: null } }),
+      );
+      const result = await loadBackendsTable(dir);
+      expect(result.ok).toBe(true);
     });
 
     // -------------------------------------------------------------------
@@ -385,7 +468,6 @@ describe('repo-config.ts — wiki/.dispatch/ table loaders', () => {
             family: 'claude',
             base_url: null,
             api_key_env: null,
-            secrets_file: null,
             effort_mapping: { flag: '--effort', style: 'flag_value' },
           },
         }),
@@ -406,7 +488,6 @@ describe('repo-config.ts — wiki/.dispatch/ table loaders', () => {
             family: 'codex',
             base_url: null,
             api_key_env: null,
-            secrets_file: null,
             effort_mapping: { flag: '-c', style: 'key_equals_value', key: 'model_reasoning_effort' },
           },
         }),
@@ -426,7 +507,7 @@ describe('repo-config.ts — wiki/.dispatch/ table loaders', () => {
       await writeDispatchConfig(
         dir,
         'backends.json',
-        JSON.stringify({ openrouter: { family: 'pi', base_url: 'https://openrouter.ai/api/v1', api_key_env: null, secrets_file: null } }),
+        JSON.stringify({ openrouter: { family: 'pi', base_url: 'https://openrouter.ai/api/v1', api_key_env: null } }),
       );
 
       const result = await loadBackendsTable(dir);
@@ -444,7 +525,6 @@ describe('repo-config.ts — wiki/.dispatch/ table loaders', () => {
             family: 'claude',
             base_url: null,
             api_key_env: null,
-            secrets_file: null,
             effort_mapping: { flag: '--effort', style: 'bogus_style' },
           },
         }),
@@ -466,7 +546,6 @@ describe('repo-config.ts — wiki/.dispatch/ table loaders', () => {
             family: 'codex',
             base_url: null,
             api_key_env: null,
-            secrets_file: null,
             effort_mapping: { flag: '-c', style: 'key_equals_value' },
           },
         }),
@@ -488,7 +567,6 @@ describe('repo-config.ts — wiki/.dispatch/ table loaders', () => {
             family: 'pi',
             base_url: 'https://openrouter.ai/api/v1',
             api_key_env: 'OPENROUTER_API_KEY',
-            secrets_file: '/home/operator/.config/kb-dispatch/secrets.env',
             request_params: { provider: { only: ['DeepInfra'], data_collection: 'deny' } },
           },
         }),
@@ -511,7 +589,6 @@ describe('repo-config.ts — wiki/.dispatch/ table loaders', () => {
             family: 'pi',
             base_url: 'https://openrouter.ai/api/v1',
             api_key_env: null,
-            secrets_file: null,
             request_params: 'not-an-object',
           },
         }),
@@ -529,7 +606,7 @@ describe('repo-config.ts — wiki/.dispatch/ table loaders', () => {
         dir,
         'backends.json',
         JSON.stringify({
-          openrouter: { family: 'pi', base_url: 'https://openrouter.ai/api/v1', api_key_env: null, secrets_file: null },
+          openrouter: { family: 'pi', base_url: 'https://openrouter.ai/api/v1', api_key_env: null },
         }),
       );
 
@@ -548,7 +625,6 @@ describe('repo-config.ts — wiki/.dispatch/ table loaders', () => {
             family: 'claude',
             base_url: null,
             api_key_env: null,
-            secrets_file: null,
             effort_mapping: { style: 'flag_value' },
           },
         }),
@@ -571,10 +647,9 @@ describe('repo-config.ts — wiki/.dispatch/ table loaders', () => {
             family: 'pi',
             base_url: 'https://openrouter.ai/api/v1',
             api_key_env: null,
-            secrets_file: null,
             rate_key_prefix: 'openrouter/',
           },
-          'claude-saas': { family: 'claude', base_url: null, api_key_env: null, secrets_file: null },
+          'claude-saas': { family: 'claude', base_url: null, api_key_env: null },
         }),
       );
 
@@ -595,7 +670,6 @@ describe('repo-config.ts — wiki/.dispatch/ table loaders', () => {
             family: 'pi',
             base_url: 'https://openrouter.ai/api/v1',
             api_key_env: null,
-            secrets_file: null,
             rate_key_prefix: 42,
           },
         }),
@@ -634,7 +708,7 @@ describe('repo-config.ts — wiki/.dispatch/ table loaders', () => {
         'profiles.json',
         JSON.stringify({
           schema_version: 1,
-          hf: { inject: { HF_TOKEN: '/home/operator/.secrets/hf-token.env' } },
+          hf: { inject: ['HF_TOKEN'] },
         }),
       );
 
@@ -643,7 +717,7 @@ describe('repo-config.ts — wiki/.dispatch/ table loaders', () => {
       if (!result.ok) return;
       expect(result.data).toEqual({
         schemaVersion: 1,
-        profiles: { hf: { inject: { HF_TOKEN: '/home/operator/.secrets/hf-token.env' } } },
+        profiles: { hf: { inject: ['HF_TOKEN'] } },
       });
     });
 
@@ -654,7 +728,7 @@ describe('repo-config.ts — wiki/.dispatch/ table loaders', () => {
         JSON.stringify({
           schema_version: 1,
           aws: {
-            inject: { AWS_ACCESS_KEY_ID: '/home/operator/.secrets/aws.env' },
+            inject: ['AWS_ACCESS_KEY_ID'],
             endpoints: ['*.amazonaws.com', '*.aws.amazon.com'],
           },
         }),
@@ -667,7 +741,7 @@ describe('repo-config.ts — wiki/.dispatch/ table loaders', () => {
         schemaVersion: 1,
         profiles: {
           aws: {
-            inject: { AWS_ACCESS_KEY_ID: '/home/operator/.secrets/aws.env' },
+            inject: ['AWS_ACCESS_KEY_ID'],
             endpoints: ['*.amazonaws.com', '*.aws.amazon.com'],
           },
         },
@@ -680,7 +754,7 @@ describe('repo-config.ts — wiki/.dispatch/ table loaders', () => {
         'profiles.json',
         JSON.stringify({
           schema_version: 1,
-          hf: { inject: { HF_TOKEN: '/home/operator/.secrets/hf-token.env' } },
+          hf: { inject: ['HF_TOKEN'] },
         }),
       );
 
@@ -696,7 +770,7 @@ describe('repo-config.ts — wiki/.dispatch/ table loaders', () => {
         'profiles.json',
         JSON.stringify({
           schema_version: 1,
-          aws: { inject: {}, endpoints: 'not-an-array' },
+          aws: { inject: [], endpoints: 'not-an-array' },
         }),
       );
 
@@ -714,7 +788,7 @@ describe('repo-config.ts — wiki/.dispatch/ table loaders', () => {
         'profiles.json',
         JSON.stringify({
           schema_version: 1,
-          aws: { inject: {}, endpoints: ['*.amazonaws.com', 42] },
+          aws: { inject: [], endpoints: ['*.amazonaws.com', 42] },
         }),
       );
 
@@ -731,7 +805,7 @@ describe('repo-config.ts — wiki/.dispatch/ table loaders', () => {
         'profiles.json',
         JSON.stringify({
           schema_version: 1,
-          hf: { inject: { HF_TOKEN: '/path' }, mounts: ['/data'] },
+          hf: { inject: ['HF_TOKEN'], mounts: ['/data'] },
         }),
       );
 
@@ -773,18 +847,30 @@ describe('repo-config.ts — wiki/.dispatch/ table loaders', () => {
       expect(result.message).toContain('inject');
     });
 
-    it('refuses a profile whose inject value is not a string', async () => {
-      await writeDispatchConfig(dir, 'profiles.json', JSON.stringify({ schema_version: 1, hf: { inject: { HF_TOKEN: 123 } } }));
+    it('refuses a profile whose inject value is not an array of strings', async () => {
+      await writeDispatchConfig(dir, 'profiles.json', JSON.stringify({ schema_version: 1, hf: { inject: [123] } }));
 
       const result = await loadProfilesConfig(dir);
       expect(result.ok).toBe(false);
       if (result.ok) return;
       expect(result.error).toBe('BAD_RECORD');
-      expect(result.message).toContain('HF_TOKEN');
+      expect(result.message).toContain('inject');
     });
 
-    it('refuses an inject key that is not a variable name, naming the profile and the key', async () => {
-      await writeDispatchConfig(dir, 'profiles.json', JSON.stringify({ schema_version: 1, hf: { inject: { 'BAD-NAME': '/path' } } }));
+    it('refuses a profile whose "inject" is a name -> path object (the old shape), naming profiles.json, the profile and inject', async () => {
+      await writeDispatchConfig(dir, 'profiles.json', JSON.stringify({ schema_version: 1, hf: { inject: { HF_TOKEN: '/home/operator/.secrets/hf-token.env' } } }));
+
+      const result = await loadProfilesConfig(dir);
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('BAD_RECORD');
+      expect(result.message).toContain('profiles.json');
+      expect(result.message).toContain('hf');
+      expect(result.message).toContain('inject');
+    });
+
+    it('refuses an inject entry that is not a variable name, naming the profile and the entry', async () => {
+      await writeDispatchConfig(dir, 'profiles.json', JSON.stringify({ schema_version: 1, hf: { inject: ['BAD-NAME'] } }));
 
       const result = await loadProfilesConfig(dir);
       expect(result.ok).toBe(false);
@@ -794,8 +880,8 @@ describe('repo-config.ts — wiki/.dispatch/ table loaders', () => {
       expect(result.message).toContain('hf');
     });
 
-    it('refuses an inject key carrying shell metacharacters, naming the profile and the key', async () => {
-      await writeDispatchConfig(dir, 'profiles.json', JSON.stringify({ schema_version: 1, hf: { inject: { 'X;rm': '/path' } } }));
+    it('refuses an inject entry carrying shell metacharacters, naming the profile and the entry', async () => {
+      await writeDispatchConfig(dir, 'profiles.json', JSON.stringify({ schema_version: 1, hf: { inject: ['X;rm'] } }));
 
       const result = await loadProfilesConfig(dir);
       expect(result.ok).toBe(false);
@@ -803,6 +889,54 @@ describe('repo-config.ts — wiki/.dispatch/ table loaders', () => {
       expect(result.error).toBe('BAD_RECORD');
       expect(result.message).toContain('X;rm');
       expect(result.message).toContain('hf');
+    });
+
+    it('refuses a duplicate inject entry in the same profile', async () => {
+      await writeDispatchConfig(dir, 'profiles.json', JSON.stringify({ schema_version: 1, hf: { inject: ['HF_TOKEN', 'HF_TOKEN'] } }));
+
+      const result = await loadProfilesConfig(dir);
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('BAD_RECORD');
+      expect(result.message).toContain('HF_TOKEN');
+      expect(result.message).toContain('hf');
+    });
+
+    it('rejects a planted host path anywhere in profiles.json, naming the file and field path, and loads clean before/after', async () => {
+      const clean = JSON.stringify({ schema_version: 1, aws: { inject: ['AWS_ACCESS_KEY_ID'], endpoints: ['*.amazonaws.com'] } });
+      await writeDispatchConfig(dir, 'profiles.json', clean);
+      const okResult = await loadProfilesConfig(dir);
+      expect(okResult.ok).toBe(true);
+
+      await writeDispatchConfig(
+        dir,
+        'profiles.json',
+        JSON.stringify({ schema_version: 1, aws: { inject: ['AWS_ACCESS_KEY_ID'], endpoints: ['/abs/path'] } }),
+      );
+      const absResult = await loadProfilesConfig(dir);
+      expect(absResult.ok).toBe(false);
+      if (!absResult.ok) {
+        expect(absResult.error).toBe('BAD_RECORD');
+        expect(absResult.message).toContain('profiles.json');
+        expect(absResult.message).toContain('aws.endpoints[0]');
+      }
+
+      await writeDispatchConfig(
+        dir,
+        'profiles.json',
+        JSON.stringify({ schema_version: 1, aws: { inject: ['AWS_ACCESS_KEY_ID'], endpoints: ['~/x'] } }),
+      );
+      const tildeResult = await loadProfilesConfig(dir);
+      expect(tildeResult.ok).toBe(false);
+      if (!tildeResult.ok) {
+        expect(tildeResult.error).toBe('BAD_RECORD');
+        expect(tildeResult.message).toContain('profiles.json');
+        expect(tildeResult.message).toContain('aws.endpoints[0]');
+      }
+
+      await writeDispatchConfig(dir, 'profiles.json', clean);
+      const okAgain = await loadProfilesConfig(dir);
+      expect(okAgain.ok).toBe(true);
     });
   });
 
@@ -937,6 +1071,35 @@ describe('repo-config.ts — wiki/.dispatch/ table loaders', () => {
       expect(result.ok).toBe(true);
       if (!result.ok) return;
       expect(result.data.defaultWorkerTimeoutSecs).toBeUndefined();
+    });
+
+    it('rejects a planted host path anywhere in limits.json, naming the file and field path, and loads clean before/after', async () => {
+      const clean = JSON.stringify({ schema_version: 1, max_worker_timeout_secs: 3600, notes: '~2x the default' });
+      await writeDispatchConfig(dir, 'limits.json', clean);
+      const okResult = await loadLimitsConfig(dir);
+      expect(okResult.ok).toBe(true);
+
+      await writeDispatchConfig(dir, 'limits.json', JSON.stringify({ schema_version: 1, max_worker_timeout_secs: 3600, notes: '/abs/path' }));
+      const absResult = await loadLimitsConfig(dir);
+      expect(absResult.ok).toBe(false);
+      if (!absResult.ok) {
+        expect(absResult.error).toBe('BAD_RECORD');
+        expect(absResult.message).toContain('limits.json');
+        expect(absResult.message).toContain('notes');
+      }
+
+      await writeDispatchConfig(dir, 'limits.json', JSON.stringify({ schema_version: 1, max_worker_timeout_secs: 3600, notes: '~/x' }));
+      const tildeResult = await loadLimitsConfig(dir);
+      expect(tildeResult.ok).toBe(false);
+      if (!tildeResult.ok) {
+        expect(tildeResult.error).toBe('BAD_RECORD');
+        expect(tildeResult.message).toContain('limits.json');
+        expect(tildeResult.message).toContain('notes');
+      }
+
+      await writeDispatchConfig(dir, 'limits.json', clean);
+      const okAgain = await loadLimitsConfig(dir);
+      expect(okAgain.ok).toBe(true);
     });
   });
 });
