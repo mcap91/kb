@@ -51,7 +51,7 @@ async function readMtimeIso(path: string): Promise<string | null> {
 
 /**
  * Codex's `file_change` items carry full absolute paths inside the
- * ephemeral clone (e.g. `/home/mcap91/.kb-dispatch/clones/RUN-xxx/src/file.txt`).
+ * ephemeral clone (e.g. `/home/user/.kb-dispatch/clones/RUN-xxx/src/file.txt`).
  * Strip everything up to and including the clone dir prefix so callers see
  * repo-relative paths. Paths that don't match the pattern pass through
  * unchanged rather than being dropped.

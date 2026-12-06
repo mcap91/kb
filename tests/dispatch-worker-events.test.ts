@@ -48,8 +48,8 @@ describe('parseWorkerEvents — WK-0153', () => {
         '{"type":"turn.started"}',
         '{"type":"item.started","item":{"id":"item_5","type":"command_execution","command":"/bin/bash -lc \'echo hi\'","aggregated_output":"","exit_code":null,"status":"in_progress"}}',
         '{"type":"item.completed","item":{"id":"item_5","type":"command_execution","command":"/bin/bash -lc \'echo hi\'","aggregated_output":"hi\\n","exit_code":0,"status":"completed"}}',
-        '{"type":"item.started","item":{"id":"item_6","type":"file_change","changes":[{"path":"/home/mcap91/.kb-dispatch/clones/RUN-ed9b9c6e/src/file.txt","kind":"add"}],"status":"in_progress"}}',
-        '{"type":"item.completed","item":{"id":"item_6","type":"file_change","changes":[{"path":"/home/mcap91/.kb-dispatch/clones/RUN-ed9b9c6e/src/file.txt","kind":"add"}],"status":"completed"}}',
+        '{"type":"item.started","item":{"id":"item_6","type":"file_change","changes":[{"path":"/home/user/.kb-dispatch/clones/RUN-ed9b9c6e/src/file.txt","kind":"add"}],"status":"in_progress"}}',
+        '{"type":"item.completed","item":{"id":"item_6","type":"file_change","changes":[{"path":"/home/user/.kb-dispatch/clones/RUN-ed9b9c6e/src/file.txt","kind":"add"}],"status":"completed"}}',
         '{"type":"item.completed","item":{"id":"item_8","type":"agent_message","text":"Created file.txt."}}',
         '{"type":"turn.completed","usage":{"input_tokens":153177,"output_tokens":2159}}',
       ];

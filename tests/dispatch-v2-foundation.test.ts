@@ -1027,10 +1027,11 @@ describe('adapters/pi.ts — golden fixture (real captured pi-output.log)', () =
 });
 
 // ---------------------------------------------------------------------------
-// adapters/pi.ts — golden fixture (WK-0183 Tier 4, DEC-0009): unedited
-// capture from HO-0082 RUN-7993e2a7 (deepseek via openrouter-oss/CoreWeave,
-// explore_code mode). Proves parsePiOutput + recovery-block extraction against
-// the real explore_code stream shape.
+// adapters/pi.ts — golden fixture (WK-0183 Tier 4, DEC-0009): real capture
+// from HO-0082 RUN-7993e2a7 (deepseek via openrouter-oss/CoreWeave,
+// explore_code mode), with the home directory path redacted (see
+// tests/fixtures/README.md). Proves parsePiOutput + recovery-block extraction
+// against the real explore_code stream shape.
 // ---------------------------------------------------------------------------
 
 describe('adapters/pi.ts — explore_code golden fixture (WK-0183 Tier 4)', () => {
