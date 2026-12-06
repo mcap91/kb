@@ -75,7 +75,9 @@ section. The kb-dispatch section appears on the next sync after `init-dispatch` 
 on the next sync.
 
 kb owns only the marked block of `docs/engineering_guidelines.md`. The repo's own engineering rules go in
-that file after the end marker, where sync never writes.
+that file after the end marker, where sync never writes. Do not quote the marker lines themselves in your
+own text there, since a quoted marker turns the file into a conflict that sync leaves unchanged and
+reports as a warning.
 
 The repo's own rules, its environment registry, and its where-code-goes map live outside the markers, in
 the repo's own `AGENTS.md`/`CLAUDE.md` content. kb never reads or writes that text.

@@ -67,6 +67,7 @@ describe('docs/engineering_guidelines.md sync', () => {
 
     expect(content.startsWith(BEGIN_MARKER)).toBe(true);
     expect(content.endsWith('\n')).toBe(true);
+    expect(content.endsWith(END_MARKER + '\n')).toBe(true);
     expect(countOccurrences(content, BEGIN_MARKER)).toBe(1);
     expect(countOccurrences(content, END_MARKER)).toBe(1);
 
@@ -266,6 +267,7 @@ describe('docs/engineering_guidelines.md sync', () => {
     const content = fs.readFileSync(path.join(tmp.dir, DOC_DEST_REL), 'utf-8');
     expect(content.startsWith(BEGIN_MARKER)).toBe(true);
     expect(content.endsWith('\n')).toBe(true);
+    expect(content.endsWith(END_MARKER + '\n')).toBe(true);
     expect(countOccurrences(content, BEGIN_MARKER)).toBe(1);
     expect(countOccurrences(content, END_MARKER)).toBe(1);
   });
@@ -369,6 +371,12 @@ describe('docs/engineering_guidelines.md sync', () => {
     const srcText = fs.readFileSync(DOC_SRC, 'utf-8');
     expect(srcText).not.toContain(BEGIN_MARKER);
     expect(srcText).not.toContain(END_MARKER);
+  });
+
+  it('docs/upgrade-consuming-repo.md warns the reader not to quote the marker lines', () => {
+    const upgradeDocPath = path.join(KB_ROOT, 'docs/upgrade-consuming-repo.md');
+    const upgradeDocText = fs.readFileSync(upgradeDocPath, 'utf-8');
+    expect(upgradeDocText.toLowerCase()).toContain('not quote the marker lines');
   });
 });
 
