@@ -1,6 +1,6 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { fail, V2_REFUSAL_CODES } from '@kb/dispatch-core';
-import { DEFAULT_SRC_DIRS, fingerprintSources, type SourceFingerprint } from './code-freshness.js';
+import { DEFAULT_SRC_DIRS, fingerprintSources, scopeOverlapWarnings, type SourceFingerprint } from './code-freshness.js';
 import { tools } from './tools.js';
 
 /**
@@ -263,6 +263,18 @@ export function createServer(options: { srcDirs?: string[] } = {}): McpServer {
                   },
                 }
               : (resultObj as Record<string, unknown>);
+
+          // create-handoff's write scope can overlap the trees this server fingerprinted;
+          // warn now, from the same srcDirs the staleness guard above already used, rather
+          // than fingerprinting a second time.
+          if (tool.name === 'create-handoff' && (resultObj as { ok?: boolean }).ok === true) {
+            const data = (resultObj as { data?: { writeScope?: string[] } }).data;
+            const dir = (args as Record<string, unknown> | undefined)?.dir;
+            const warnings = scopeOverlapWarnings(typeof dir === 'string' ? dir : '', data?.writeScope ?? [], srcDirs);
+            if (warnings.length > 0) {
+              payload.warnings = warnings;
+            }
+          }
 
           return {
             content: [{ type: 'text' as const, text: JSON.stringify(payload, null, 2) }],

@@ -8,9 +8,11 @@
  * source trees so `createServer` can compare what it loaded against what is on disk now.
  */
 import { createHash } from 'node:crypto';
-import { readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+import { isWithinRoot } from '@kb/dispatch-core';
 
 /**
  * The three source trees a kb-dispatch server loads. Resolved from this module's own
@@ -82,4 +84,81 @@ export function fingerprintSources(srcDirs: readonly string[] = DEFAULT_SRC_DIRS
   }
 
   return { fingerprint: hash.digest('hex'), files: hashed.map((entry) => entry.path) };
+}
+
+
+/** Strip trailing `/` characters a write_scope entry (or a source directory) may carry. */
+function stripTrailingSlashes(value: string): string {
+  return value.replace(/\/+$/, '');
+}
+
+/** The display form of an overlapped source directory: relative to the repo root, or absolute when the relative form would start with `..`. */
+function displayRelativeTo(repoRoot: string, absPath: string): string {
+  const rel = relative(repoRoot, absPath);
+  return rel.startsWith('..') ? absPath : rel;
+}
+
+/** One warning: the overlap check itself could not run, naming the path and the cause. Never thrown. */
+function overlapCheckFailedWarning(path: string, err: unknown): string[] {
+  const message = err instanceof Error ? err.message : String(err);
+  return [
+    `Could not check whether write_scope overlaps the source directories this kb-dispatch MCP server loaded: ${path}: ${message}.`,
+  ];
+}
+
+/**
+ * Warn when a handoff's write scope overlaps one of the source directories a
+ * kb-dispatch MCP server fingerprinted at start (`fingerprintSources`). Merging such a
+ * handoff's delivery changes code that server loaded, so every kb-dispatch server
+ * running from the same checkout then refuses `SERVER_STALE` until it reconnects —
+ * `create-handoff` surfaces that now, instead of a seat learning it only when a later
+ * acting call is refused. Returns either no warning or exactly one warning; never throws.
+ */
+export function scopeOverlapWarnings(dir: string, writeScope: readonly string[], srcDirs: readonly string[]): string[] {
+  if (writeScope.length === 0) return [];
+
+  const repoRootInput = resolve(dir);
+  let repoRoot: string;
+  try {
+    repoRoot = realpathSync(repoRootInput);
+  } catch (err) {
+    return overlapCheckFailedWarning(repoRootInput, err);
+  }
+
+  const resolvedSrcDirs: string[] = [];
+  for (const srcDir of srcDirs) {
+    try {
+      resolvedSrcDirs.push(realpathSync(srcDir));
+    } catch (err) {
+      return overlapCheckFailedWarning(srcDir, err);
+    }
+  }
+
+  const overlappingEntries: string[] = [];
+  const overlappedSrcDirs = resolvedSrcDirs.map(() => false);
+  for (const entry of writeScope) {
+    const resolvedEntry = resolve(repoRoot, stripTrailingSlashes(entry));
+    let entryOverlaps = false;
+    for (let i = 0; i < resolvedSrcDirs.length; i++) {
+      const srcDir = resolvedSrcDirs[i]!;
+      if (isWithinRoot(resolvedEntry, srcDir) || isWithinRoot(srcDir, resolvedEntry)) {
+        entryOverlaps = true;
+        overlappedSrcDirs[i] = true;
+      }
+    }
+    if (entryOverlaps) overlappingEntries.push(entry);
+  }
+
+  if (overlappingEntries.length === 0) return [];
+
+  const overlappedDirNames = resolvedSrcDirs
+    .filter((_, i) => overlappedSrcDirs[i])
+    .map((srcDir) => displayRelativeTo(repoRoot, srcDir));
+
+  return [
+    `write_scope entries ${overlappingEntries.join(', ')} overlap the source directories this kb-dispatch MCP server loaded (${overlappedDirNames.join(', ')}). ` +
+      'Merging this handoff\'s delivery changes that code: every kb-dispatch server running from this checkout then refuses SERVER_STALE ' +
+      '(all tools but status and stop-run) until it is reconnected. After the merge, reconnect the kb-dispatch MCP server or restart the ' +
+      'session before the next acting call.',
+  ];
 }

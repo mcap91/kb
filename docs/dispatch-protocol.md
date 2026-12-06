@@ -1110,9 +1110,16 @@ is the source list; a test fails if this table and that list disagree:
 A kb-dispatch MCP server refuses with `SERVER_STALE` after its sources change on disk: it loads its code
 once, when the client session connects, and keeps the loaded copy until that session restarts. The fix is
 to reconnect the kb-dispatch MCP server or restart the session, then retry. Any change counts — an
-uncommitted edit in the shared checkout as well as a merge. A `merge-delivery` that changes dispatch code
-makes the merging session's own server stale, so that session reconnects before its next acting call.
-`status` and `stop-run` still work while stale, so a stale session can see and stop its runs.
+uncommitted edit in the shared checkout as well as a merge. The server fingerprints three source trees of
+the checkout it runs from: `packages/dispatch-mcp/src`, `packages/dispatch-core/src` and
+`packages/wiki-core/src`. A merge that changes a file under any of those trees makes every kb-dispatch
+server running from that checkout stale — every session connected to it, not only the merging one — so
+each of those sessions reconnects before its next acting call. `create-handoff` warns ahead of that: when a
+handoff's write scope overlaps one of those three trees, its result carries a `warnings` array naming the
+overlap, because merging that handoff's delivery is what will make every such server go stale. In a
+consuming repo, the write scope never overlaps them — those trees belong to this checkout, not the repo a
+handoff's write scope names. `status` and `stop-run` still work while stale, so a stale session can see and
+stop its runs.
 
 `ACTIVE_RUN_EXISTS` is same-handoff single-flight only: one active run per HO. Different handoffs
 dispatch concurrently, each in its own clone of `base_sha`. Only merges to main serialize.

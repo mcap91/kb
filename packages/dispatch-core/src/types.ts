@@ -226,6 +226,8 @@ export interface CreateHandoffResult {
   handoffId: string;
   handoffPath: string;
   handoffRelativePath: string;
+  /** The write scope written into the handoff, in order: the slice row's scope on the slice path, else the given write_scope or []. */
+  writeScope: string[];
 }
 
 // ---------------------------------------------------------------------------

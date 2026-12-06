@@ -450,5 +450,6 @@ export async function createHandoff(
     handoffId: id,
     handoffPath,
     handoffRelativePath,
+    writeScope: opts.write_scope ?? [],
   });
 }

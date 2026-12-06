@@ -70,6 +70,10 @@ export {
 // package imports it directly from './run-state.js'.
 export { writeAtomic, writeJsonAtomic, writeStateMetadata, isAlive, isRecordedProcessAlive, signalChildProcessGroup, HEARTBEAT_INTERVAL_MS } from './run-state.js';
 
+// Mountability containment check (mountability.ts) — shared by admission.ts's
+// data-mount rule and code-freshness.ts's write-scope overlap check.
+export { isWithinRoot } from './mountability.js';
+
 // Environment
 export {
   checkEnvironment,
