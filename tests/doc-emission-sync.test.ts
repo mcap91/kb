@@ -1,9 +1,13 @@
 /**
- * The planning layer's `docs/engineering_guidelines.md` copy, synced and
- * bootstrapped through the same managed-copy pass as the skill and role copies:
- * written byte-identical when the planning layer is active, skipped once unchanged,
- * overwritten on drift, absent in a wiki-only repo, and removed (or kept with a
- * warning) when the planning layer is dropped.
+ * The planning layer's `docs/engineering_guidelines.md` copy: kb owns only the
+ * marked block inside the file (the `<!-- BEGIN kb-managed -->` /
+ * `<!-- END kb-managed -->` markers), the repo owns everything outside it.
+ * Covers the managed-block shape on first sync, migration of an old verbatim
+ * copy, region-only replacement on drift, unmarked/malformed files left
+ * unchanged with a warning, bootstrap parity, and layer-removal behavior
+ * (delete an all-kb file, empty the block when repo text survives outside
+ * it). `docs/parallel_tests.md` stays a verbatim copy and is covered
+ * separately below.
  */
 
 import { describe, it, expect, afterEach } from 'vitest';
@@ -11,6 +15,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 import { bootstrap, sync, initPlanning } from '../packages/wiki-core/src/index.js';
+import { locateManagedBlock, EMPTY_MANAGED_BLOCK } from '../packages/wiki-core/src/agent-instructions.js';
 import { initDispatch } from '../packages/dispatch-core/src/init-dispatch.js';
 import { createTmpDir, type TmpRepo } from './helpers/tmp-repo.js';
 
@@ -19,6 +24,19 @@ const DOC_SRC = path.join(KB_ROOT, 'contract/engineering_guidelines.md');
 const DOC_DEST_REL = 'docs/engineering_guidelines.md';
 const PARALLEL_TESTS_SRC = path.join(KB_ROOT, 'contract/parallel_tests.md');
 const PARALLEL_TESTS_DEST_REL = 'docs/parallel_tests.md';
+
+const BEGIN_MARKER = '<!-- BEGIN kb-managed -->';
+const END_MARKER = '<!-- END kb-managed -->';
+
+function countOccurrences(text: string, marker: string): number {
+  let count = 0;
+  let idx = text.indexOf(marker);
+  while (idx !== -1) {
+    count++;
+    idx = text.indexOf(marker, idx + marker.length);
+  }
+  return count;
+}
 
 async function planningRepo(repo: string): Promise<TmpRepo> {
   const tmp = createTmpDir();
@@ -36,16 +54,89 @@ describe('docs/engineering_guidelines.md sync', () => {
     tmp?.cleanup();
   });
 
-  it('(a) a planning-layer sync writes the doc byte-identical to its contract source and lists it in synced', async () => {
-    tmp = await planningRepo('test/doc-a');
+  it('(T1) a planning-layer sync writes the doc in the marked shape, holding the source text, and lists it in synced', async () => {
+    tmp = await planningRepo('test/doc-t1');
 
     const result = await sync({ dir: tmp.dir });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
 
     const destPath = path.join(tmp.dir, DOC_DEST_REL);
-    expect(fs.existsSync(destPath)).toBe(true);
-    expect(fs.readFileSync(destPath).equals(fs.readFileSync(DOC_SRC))).toBe(true);
+    const content = fs.readFileSync(destPath, 'utf-8');
+    const srcText = fs.readFileSync(DOC_SRC, 'utf-8').replace(/\n$/, '');
+
+    expect(content.startsWith(BEGIN_MARKER)).toBe(true);
+    expect(content.endsWith('\n')).toBe(true);
+    expect(countOccurrences(content, BEGIN_MARKER)).toBe(1);
+    expect(countOccurrences(content, END_MARKER)).toBe(1);
+
+    const located = locateManagedBlock(content);
+    expect(typeof located).toBe('object');
+    if (typeof located !== 'object') return;
+    expect(content.slice(located.start, located.end)).toContain(srcText);
+    expect(result.data.synced).toContain(DOC_DEST_REL);
+  });
+
+  it('(T2) sync replaces only the block, leaving planted repo text — including non-ASCII — on both sides untouched', async () => {
+    tmp = await planningRepo('test/doc-t2');
+    expect((await sync({ dir: tmp.dir })).ok).toBe(true);
+
+    const destPath = path.join(tmp.dir, DOC_DEST_REL);
+    const original = fs.readFileSync(destPath);
+    const located = locateManagedBlock(original.toString('latin1'));
+    expect(typeof located).toBe('object');
+    if (typeof located !== 'object') return;
+
+    const regionText = original
+      .subarray(located.start, located.end)
+      .toString('utf-8')
+      .replace('Managed by kb', 'MODIFIED by kb');
+    const beforeText = 'Our intro.\n\n';
+    const afterText = '\n## Our own rules\n\n1. Custom rule — café ✓.\n';
+    fs.writeFileSync(destPath, Buffer.from(beforeText + regionText + afterText, 'utf-8'));
+
+    const result = await sync({ dir: tmp.dir });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    const updated = fs.readFileSync(destPath);
+    const locatedAfter = locateManagedBlock(updated.toString('latin1'));
+    expect(typeof locatedAfter).toBe('object');
+    if (typeof locatedAfter !== 'object') return;
+
+    expect(updated.subarray(0, locatedAfter.start).equals(Buffer.from(beforeText, 'utf-8'))).toBe(true);
+    expect(updated.subarray(locatedAfter.end).equals(Buffer.from(afterText, 'utf-8'))).toBe(true);
+
+    const srcText = fs.readFileSync(DOC_SRC, 'utf-8').replace(/\n$/, '');
+    expect(updated.subarray(locatedAfter.start, locatedAfter.end).toString('utf-8')).toContain(srcText);
+    expect(result.data.synced).toContain(DOC_DEST_REL);
+  });
+
+  it('(T3) an existing verbatim copy (the pre-change shape) migrates to the marked shape on sync', async () => {
+    tmp = await planningRepo('test/doc-t3');
+    expect((await sync({ dir: tmp.dir })).ok).toBe(true);
+
+    const destPath = path.join(tmp.dir, DOC_DEST_REL);
+    fs.writeFileSync(destPath, fs.readFileSync(DOC_SRC));
+
+    const result = await sync({ dir: tmp.dir });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    const content = fs.readFileSync(destPath, 'utf-8');
+    expect(content.startsWith(BEGIN_MARKER)).toBe(true);
+    expect(content.endsWith('\n')).toBe(true);
+    expect(countOccurrences(content, BEGIN_MARKER)).toBe(1);
+    expect(countOccurrences(content, END_MARKER)).toBe(1);
+
+    const located = locateManagedBlock(content);
+    expect(typeof located).toBe('object');
+    if (typeof located !== 'object') return;
+    expect(content.slice(0, located.start)).toBe('');
+    expect(content.slice(located.end)).toBe('\n');
+
+    const srcText = fs.readFileSync(DOC_SRC, 'utf-8').replace(/\n$/, '');
+    expect(content.slice(located.start, located.end)).toContain(srcText);
     expect(result.data.synced).toContain(DOC_DEST_REL);
   });
 
@@ -61,8 +152,8 @@ describe('docs/engineering_guidelines.md sync', () => {
     expect(second.data.synced).not.toContain(DOC_DEST_REL);
   });
 
-  it('(c) a hand-edited doc is overwritten back to the contract bytes on the next planning-layer sync', async () => {
-    tmp = await planningRepo('test/doc-c');
+  it('(T4) an unmarked hand-edited doc is left unchanged and named in a warning', async () => {
+    tmp = await planningRepo('test/doc-t4');
     expect((await sync({ dir: tmp.dir })).ok).toBe(true);
 
     const destPath = path.join(tmp.dir, DOC_DEST_REL);
@@ -72,8 +163,11 @@ describe('docs/engineering_guidelines.md sync', () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
 
-    expect(fs.readFileSync(destPath).equals(fs.readFileSync(DOC_SRC))).toBe(true);
-    expect(result.data.synced).toContain(DOC_DEST_REL);
+    expect(fs.readFileSync(destPath, 'utf-8')).toBe('HAND EDITED\n');
+    expect(result.data.synced).not.toContain(DOC_DEST_REL);
+    expect(
+      result.data.warnings.some(w => w.includes(DOC_DEST_REL) && w.includes('has no kb-managed markers')),
+    ).toBe(true);
   });
 
   it('(d) a wiki-only repo gets no doc after sync and after bootstrap', async () => {
@@ -132,6 +226,149 @@ describe('docs/engineering_guidelines.md sync', () => {
         w => w.includes(DOC_DEST_REL) && w.includes('no longer shipped by your active install layer'),
       ),
     ).toBe(true);
+  });
+
+  it('(T5) a file with an unmatched begin marker is malformed, left unchanged, and named in a warning', async () => {
+    tmp = await planningRepo('test/doc-t5');
+    expect((await sync({ dir: tmp.dir })).ok).toBe(true);
+
+    const destPath = path.join(tmp.dir, DOC_DEST_REL);
+    const malformed = `${BEGIN_MARKER}\nhalf a block\n`;
+    fs.writeFileSync(destPath, malformed, 'utf-8');
+
+    const result = await sync({ dir: tmp.dir });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    expect(fs.readFileSync(destPath, 'utf-8')).toBe(malformed);
+    expect(
+      result.data.warnings.some(
+        w => w.includes(DOC_DEST_REL) && w.includes('unmatched or repeated kb-managed markers'),
+      ),
+    ).toBe(true);
+  });
+
+  it('(T6) bootstrap after init-planning writes the doc in the marked shape and lists it in created', async () => {
+    tmp = createTmpDir();
+    const first = await bootstrap({ dir: tmp.dir, repo: 'test/doc-t6' });
+    expect(first.ok).toBe(true);
+    expect(fs.existsSync(path.join(tmp.dir, DOC_DEST_REL))).toBe(false);
+
+    const init = initPlanning({ dir: tmp.dir });
+    expect(init.ok).toBe(true);
+
+    const second = await bootstrap({ dir: tmp.dir, repo: 'test/doc-t6' });
+    expect(second.ok).toBe(true);
+    if (!second.ok) return;
+
+    expect(second.data.created).toContain(DOC_DEST_REL);
+
+    const content = fs.readFileSync(path.join(tmp.dir, DOC_DEST_REL), 'utf-8');
+    expect(content.startsWith(BEGIN_MARKER)).toBe(true);
+    expect(content.endsWith('\n')).toBe(true);
+    expect(countOccurrences(content, BEGIN_MARKER)).toBe(1);
+    expect(countOccurrences(content, END_MARKER)).toBe(1);
+  });
+
+  it('(T6b) bootstrap never rewrites an existing doc', async () => {
+    tmp = createTmpDir();
+    expect((await bootstrap({ dir: tmp.dir, repo: 'test/doc-t6b' })).ok).toBe(true);
+    expect(initPlanning({ dir: tmp.dir }).ok).toBe(true);
+
+    const destPath = path.join(tmp.dir, DOC_DEST_REL);
+    fs.mkdirSync(path.dirname(destPath), { recursive: true });
+    fs.writeFileSync(destPath, 'OUR DOC\n', 'utf-8');
+
+    const result = await bootstrap({ dir: tmp.dir, repo: 'test/doc-t6b' });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    expect(fs.readFileSync(destPath, 'utf-8')).toBe('OUR DOC\n');
+    expect(result.data.skipped).toContain(DOC_DEST_REL);
+  });
+
+  it('(T7) removing the planning layer empties kb\'s block but keeps repo text outside it, warning once', async () => {
+    tmp = await planningRepo('test/doc-t7');
+    expect((await sync({ dir: tmp.dir })).ok).toBe(true);
+
+    const destPath = path.join(tmp.dir, DOC_DEST_REL);
+    const original = fs.readFileSync(destPath);
+    const originalLocated = locateManagedBlock(original.toString('latin1'));
+    expect(typeof originalLocated).toBe('object');
+    if (typeof originalLocated !== 'object') return;
+    const afterText = '\n## Our own rules\n\nKeep these.\n';
+    fs.writeFileSync(
+      destPath,
+      Buffer.concat([original.subarray(0, originalLocated.end), Buffer.from(afterText, 'utf-8')]),
+    );
+
+    expect(initPlanning({ dir: tmp.dir, remove: true }).ok).toBe(true);
+
+    const result = await sync({ dir: tmp.dir });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    expect(fs.existsSync(destPath)).toBe(true);
+    const updated = fs.readFileSync(destPath);
+    const located = locateManagedBlock(updated.toString('latin1'));
+    expect(typeof located).toBe('object');
+    if (typeof located !== 'object') return;
+
+    expect(updated.subarray(located.start, located.end).toString('utf-8')).toBe(EMPTY_MANAGED_BLOCK);
+    expect(updated.subarray(located.end).toString('utf-8')).toBe(afterText);
+    expect(
+      result.data.warnings.some(w => w.includes(DOC_DEST_REL) && w.includes("kb's block was emptied")),
+    ).toBe(true);
+
+    const second = await sync({ dir: tmp.dir });
+    expect(second.ok).toBe(true);
+    if (!second.ok) return;
+    expect(fs.readFileSync(destPath).equals(updated)).toBe(true);
+    expect(
+      second.data.warnings.some(w => w.includes(DOC_DEST_REL) && w.includes("kb's block was emptied")),
+    ).toBe(false);
+  });
+
+  it('(T7b) removing the planning layer deletes an all-kb file even with an edited block', async () => {
+    tmp = await planningRepo('test/doc-t7b');
+    expect((await sync({ dir: tmp.dir })).ok).toBe(true);
+
+    const destPath = path.join(tmp.dir, DOC_DEST_REL);
+    const original = fs.readFileSync(destPath, 'utf-8');
+    fs.writeFileSync(destPath, original.replace('# Engineering guidelines', '# MODIFIED Engineering guidelines'), 'utf-8');
+
+    expect(initPlanning({ dir: tmp.dir, remove: true }).ok).toBe(true);
+
+    const result = await sync({ dir: tmp.dir });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    expect(result.data.removed).toContain(DOC_DEST_REL);
+    expect(fs.existsSync(destPath)).toBe(false);
+  });
+
+  it('(T8) --check mode reports the unmarked-doc warning without writing', async () => {
+    tmp = await planningRepo('test/doc-t8');
+    expect((await sync({ dir: tmp.dir })).ok).toBe(true);
+
+    const destPath = path.join(tmp.dir, DOC_DEST_REL);
+    fs.writeFileSync(destPath, 'HAND EDITED\n', 'utf-8');
+
+    const result = await sync({ dir: tmp.dir, check: true });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    expect(fs.readFileSync(destPath, 'utf-8')).toBe('HAND EDITED\n');
+    expect(result.data.synced).not.toContain(DOC_DEST_REL);
+    expect(
+      result.data.warnings.some(w => w.includes(DOC_DEST_REL) && w.includes('has no kb-managed markers')),
+    ).toBe(true);
+  });
+
+  it('(T9) the contract source carries no kb-managed markers of its own', () => {
+    const srcText = fs.readFileSync(DOC_SRC, 'utf-8');
+    expect(srcText).not.toContain(BEGIN_MARKER);
+    expect(srcText).not.toContain(END_MARKER);
   });
 });
 

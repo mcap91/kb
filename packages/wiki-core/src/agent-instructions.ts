@@ -92,8 +92,41 @@ interface WriteManagedBlockOpts {
   dryRun?: boolean;
 }
 
-function buildWrappedBlock(body: string): string {
+/** Wrap a body in the kb-managed markers and comment line (AGENTS.md/CLAUDE.md shape). */
+export function wrapManagedBlock(body: string): string {
   return `${BEGIN_MARKER}\n${MANAGED_COMMENT}\n\n${body}\n${END_MARKER}`;
+}
+
+/** A block with no body — begin marker immediately followed by end marker. */
+export const EMPTY_MANAGED_BLOCK = `${BEGIN_MARKER}\n${END_MARKER}`;
+
+function countOccurrences(text: string, marker: string): number {
+  let count = 0;
+  let idx = text.indexOf(marker);
+  while (idx !== -1) {
+    count++;
+    idx = text.indexOf(marker, idx + marker.length);
+  }
+  return count;
+}
+
+/**
+ * Locate the kb-managed block markers in `text` (byte offsets when `text` was
+ * decoded latin1 from a Buffer). `'absent'` when neither marker occurs;
+ * `{ start, end }` (begin marker index, index just past the end marker) when
+ * exactly one of each occurs with begin before end; `'malformed'` otherwise
+ * (a marker missing, either repeated, or end before begin).
+ */
+export function locateManagedBlock(text: string): { start: number; end: number } | 'absent' | 'malformed' {
+  const beginCount = countOccurrences(text, BEGIN_MARKER);
+  const endCount = countOccurrences(text, END_MARKER);
+  if (beginCount === 0 && endCount === 0) return 'absent';
+  if (beginCount === 1 && endCount === 1) {
+    const start = text.indexOf(BEGIN_MARKER);
+    const end = text.indexOf(END_MARKER);
+    if (start < end) return { start, end: end + END_MARKER.length };
+  }
+  return 'malformed';
 }
 
 function processFile(
@@ -176,7 +209,7 @@ export function writeManagedBlock(
   for (const file of TARGET_FILES) {
     const filePath = path.join(targetDir, file);
     const body = file === 'CLAUDE.md' ? CLAUDE_POINTER : blockBody;
-    const wrappedBlock = buildWrappedBlock(body);
+    const wrappedBlock = wrapManagedBlock(body);
     results.push(processFile(filePath, wrappedBlock, dryRun));
   }
 

@@ -31,6 +31,7 @@ import {
   dispatchInstalled,
   planningInstalled,
   layerActive,
+  wrapManagedBlock,
 } from './agent-instructions.js';
 import { writeMcpConfig } from './mcp-config.js';
 import { ensureGitignoreEntries } from './gitignore.js';
@@ -383,13 +384,22 @@ export async function bootstrap(
   }
 
   // 5. Write the managed skill, role, and doc copies whose layer is active
-  // (write-if-absent, templates pattern).
+  // (write-if-absent, templates pattern). A copy with `managedBlock` set
+  // (docs/engineering_guidelines.md) is written in the marked shape — kb's
+  // block wrapped around the contract source — not as a verbatim copy.
   const copiesResult = getManagedCopies();
   if (copiesResult.ok) {
     for (const copy of copiesResult.data) {
       const layer = managedCopyLayer(manifest, copy);
       if (!layer || !layerActive(layer, layers)) continue;
-      writeIfAbsent(path.join(targetDir, copy.dest), fs.readFileSync(copy.srcPath), dryRun, created, skipped);
+      const srcBytes = fs.readFileSync(copy.srcPath);
+      const content = copy.managedBlock
+        ? Buffer.concat([
+            Buffer.from(wrapManagedBlock(srcBytes.toString('utf-8').replace(/\n$/, '')), 'utf-8'),
+            Buffer.from('\n', 'utf-8'),
+          ])
+        : srcBytes;
+      writeIfAbsent(path.join(targetDir, copy.dest), content, dryRun, created, skipped);
     }
   }
 

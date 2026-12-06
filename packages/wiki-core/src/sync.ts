@@ -4,6 +4,8 @@
  * - Syncs record templates from contract/templates/ into the target repo
  * - Syncs skill files from contract/skills/<name>/ into .claude/skills/<name>/ and
  *   .agents/skills/<name>/, overwritten on drift (byte-identical)
+ * - Syncs the managed-block doc (docs/engineering_guidelines.md): kb owns only
+ *   the marked block inside the file, the repo owns the rest
  * - Reports drift on shared bootstrap surfaces (schema.md, conventions.md, index.md)
  * - Does NOT overwrite bootstrap surfaces — they are consumer-owned after bootstrap
  * - Updates wiki/.wiki-contract.json with lastSyncedAt timestamp
@@ -32,6 +34,7 @@ import {
   getAgentInstructionsSections,
   renderBootstrapSurface,
   type AgentInstructionsSection,
+  type ManagedCopy,
 } from './contract.js';
 import {
   writeManagedBlock,
@@ -39,6 +42,9 @@ import {
   dispatchInstalled,
   planningInstalled,
   layerActive,
+  wrapManagedBlock,
+  locateManagedBlock,
+  EMPTY_MANAGED_BLOCK,
 } from './agent-instructions.js';
 import { writeMcpConfig } from './mcp-config.js';
 import { ensureGitignoreEntries } from './gitignore.js';
@@ -274,6 +280,156 @@ function removeEmptyDirRecursive(dirPath: string): void {
   }
 }
 
+/**
+ * Sync a managed copy whose kb ownership is limited to the marked block
+ * inside the file (currently only `docs/engineering_guidelines.md`) rather
+ * than the whole file: the region between the markers is kb's, everything
+ * outside belongs to the repo. Works on bytes throughout — `locateManagedBlock`
+ * is given the destination bytes decoded as latin1 (one byte per character),
+ * so its returned indexes are byte offsets, and any rewrite is built with
+ * `Buffer.concat` rather than a decode/re-encode round trip.
+ */
+function syncManagedBlockCopy(
+  targetDir: string,
+  copy: ManagedCopy,
+  srcBytes: Buffer,
+  active: boolean,
+  checkOnly: boolean,
+  kbRoot: string,
+  synced: string[],
+  skipped: string[],
+  removed: string[],
+  conflictWarnings: string[],
+): void {
+  const destPath = path.join(targetDir, copy.dest);
+  const src = path.relative(kbRoot, copy.srcPath).replace(/\\/g, '/');
+
+  const srcText = srcBytes.toString('utf-8').replace(/\n$/, '');
+  const block = Buffer.from(wrapManagedBlock(srcText), 'utf-8');
+  const freshFile = Buffer.concat([block, Buffer.from('\n', 'utf-8')]);
+
+  if (active) {
+    if (!fs.existsSync(destPath)) {
+      // A1: missing — write the fresh file.
+      if (!checkOnly) {
+        fs.mkdirSync(path.dirname(destPath), { recursive: true });
+        fs.writeFileSync(destPath, freshFile);
+      }
+      synced.push(copy.dest);
+      debug(`synced managed-block copy (created): ${copy.dest}`);
+      return;
+    }
+
+    const destBytes = fs.readFileSync(destPath);
+    const located = locateManagedBlock(destBytes.toString('latin1'));
+
+    if (located === 'absent') {
+      if (destBytes.equals(srcBytes)) {
+        // A4: unmarked verbatim copy — migrate to the marked shape.
+        if (!checkOnly) {
+          fs.writeFileSync(destPath, freshFile);
+        }
+        synced.push(copy.dest);
+        debug(`synced managed-block copy (migrated): ${copy.dest}`);
+      } else {
+        // A5: unmarked and edited — leave it, warn.
+        conflictWarnings.push(
+          `${copy.dest} has no kb-managed markers and differs from ${src}; sync left it unchanged. ` +
+            'To keep your own rules, save them elsewhere, delete the file, re-run sync-contract, then ' +
+            'add your rules after the <!-- END kb-managed --> line',
+        );
+        debug(`kept unmarked managed-block copy (conflict): ${copy.dest}`);
+      }
+      return;
+    }
+
+    if (located === 'malformed') {
+      // A6: unmatched or repeated markers — leave it, warn.
+      conflictWarnings.push(
+        `${copy.dest} has unmatched or repeated kb-managed markers; sync left it unchanged. Keep ` +
+          'exactly one <!-- BEGIN kb-managed --> before one <!-- END kb-managed -->',
+      );
+      debug(`kept malformed managed-block copy (conflict): ${copy.dest}`);
+      return;
+    }
+
+    const region = destBytes.subarray(located.start, located.end);
+    if (region.equals(block)) {
+      // A2: already current.
+      skipped.push(copy.dest);
+      debug(`skipped managed-block copy (unchanged): ${copy.dest}`);
+      return;
+    }
+
+    // A3: replace only the region; outside bytes are copied as they are.
+    const before = destBytes.subarray(0, located.start);
+    const after = destBytes.subarray(located.end);
+    if (!checkOnly) {
+      fs.writeFileSync(destPath, Buffer.concat([before, block, after]));
+    }
+    synced.push(copy.dest);
+    debug(`synced managed-block copy (block updated): ${copy.dest}`);
+    return;
+  }
+
+  // Inactive layer.
+  if (!fs.existsSync(destPath)) return; // I1
+
+  const destBytes = fs.readFileSync(destPath);
+  const located = locateManagedBlock(destBytes.toString('latin1'));
+
+  if (located === 'absent' || located === 'malformed') {
+    // I5: today's delete pass — delete only an unedited verbatim copy.
+    if (destBytes.equals(srcBytes)) {
+      if (!checkOnly) {
+        fs.unlinkSync(destPath);
+      }
+      removed.push(copy.dest);
+      debug(`removed managed-block copy (layer inactive): ${copy.dest}`);
+    } else {
+      conflictWarnings.push(
+        `${copy.dest} is no longer shipped by your active install layer but its content differs ` +
+          `from ${src}; remove it manually if you no longer need it`,
+      );
+      debug(`kept modified managed-block copy (conflict): ${copy.dest}`);
+    }
+    return;
+  }
+
+  const before = destBytes.subarray(0, located.start);
+  const after = destBytes.subarray(located.end);
+  const outside = Buffer.concat([before, after]);
+
+  if (/^[ \t\r\n]*$/.test(outside.toString('latin1'))) {
+    // I2: nothing but kb's block outside the markers — the whole file is kb's.
+    if (!checkOnly) {
+      fs.unlinkSync(destPath);
+    }
+    removed.push(copy.dest);
+    debug(`removed managed-block copy (layer inactive, all kb-owned): ${copy.dest}`);
+    return;
+  }
+
+  const region = destBytes.subarray(located.start, located.end);
+  const emptyBlockBytes = Buffer.from(EMPTY_MANAGED_BLOCK, 'utf-8');
+  if (region.equals(emptyBlockBytes)) {
+    // I3: already emptied — nothing to do.
+    debug(`kept managed-block copy with block already emptied (layer inactive): ${copy.dest}`);
+    return;
+  }
+
+  // I4: repo text survives outside the markers — empty kb's block, keep the rest.
+  if (!checkOnly) {
+    fs.writeFileSync(destPath, Buffer.concat([before, emptyBlockBytes, after]));
+  }
+  synced.push(copy.dest);
+  conflictWarnings.push(
+    `${copy.dest}: kb's block was emptied because your active install layers no longer ship it; ` +
+      'your own text outside the markers is kept',
+  );
+  debug(`emptied managed-block copy's block (layer inactive): ${copy.dest}`);
+}
+
 function syncIdState(
   targetDir: string,
   wikiDir: string,
@@ -467,7 +623,10 @@ export async function sync(opts: SyncOpts): Promise<Result<SyncResult>> {
 
   // 3. Sync the managed skill, role, and doc copies whose layer is active (byte-identical,
   // overwritten on drift — the templates pattern); run the same delete pass for a
-  // copy whose layer is inactive, then prune its folder once empty.
+  // copy whose layer is inactive, then prune its folder once empty. A copy with
+  // `managedBlock` set (docs/engineering_guidelines.md) is handled separately by
+  // `syncManagedBlockCopy`: kb owns only the marked block inside the file, and the
+  // rest is copied through untouched.
   const copiesResult = getManagedCopies();
   if (!copiesResult.ok) {
     return fail('CONTRACT_NOT_FOUND', `Failed to read skills and roles: ${copiesResult.message}`);
@@ -482,6 +641,23 @@ export async function sync(opts: SyncOpts): Promise<Result<SyncResult>> {
     const layer = managedCopyLayer(manifest, copy);
     const active = !!layer && layerActive(layer, layers);
     const destPath = path.join(targetDir, copy.dest);
+
+    if (copy.managedBlock) {
+      if (active) activeCopyNames[copy.kind].add(copy.name);
+      syncManagedBlockCopy(
+        targetDir,
+        copy,
+        srcBytes,
+        active,
+        checkOnly,
+        kbRoot,
+        synced,
+        skipped,
+        removed,
+        conflictWarnings,
+      );
+      continue;
+    }
 
     if (active) {
       activeCopyNames[copy.kind].add(copy.name);

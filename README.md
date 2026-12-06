@@ -619,8 +619,9 @@ to `kb-dispatch` once the dispatch layer is installed. For Codex, pass `--mcp-cl
 
 The block's sections are the files in `contract/agent-instructions/`; which ones a repo gets depends on its
 install layers. Read them there, or in any bootstrapped repo's `AGENTS.md`. The `guidelines` section (planning
-layer) is a short pointer to `docs/engineering_guidelines.md`, which `sync-contract`/`bootstrap` write and
-overwrite from `contract/engineering_guidelines.md` — the rules themselves live in that doc, not in the block.
+layer) is a short pointer to `docs/engineering_guidelines.md`. There, `sync-contract`/`bootstrap` write only kb's
+marked block from `contract/engineering_guidelines.md`; the repo's own rules go after the end marker, and kb
+never touches them — the rules themselves live in that doc, not in the AGENTS.md/CLAUDE.md block.
 
 ## Notes for Agents
 

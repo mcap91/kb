@@ -237,9 +237,11 @@ export function rolesDir(): string {
 }
 
 /**
- * One kb-owned file copied byte-identical into a consuming repo. `kind` + `name`
- * key the install layer (manifest `skillLayers` / `roleLayers`). `folder` is the
- * repo-relative folder the copy owns, pruned when empty after the delete pass.
+ * One kb-owned file copied byte-identical into a consuming repo, except a copy
+ * with `managedBlock` set (see below), where kb owns only the marked block
+ * inside the file. `kind` + `name` key the install layer (manifest
+ * `skillLayers` / `roleLayers`). `folder` is the repo-relative folder the copy
+ * owns, pruned when empty after the delete pass.
  */
 export interface ManagedCopy {
   kind: 'skill' | 'role' | 'doc';
@@ -247,6 +249,12 @@ export interface ManagedCopy {
   srcPath: string;
   dest: string;
   folder?: string;
+  /**
+   * kb owns only the marked block in this file (the `<!-- BEGIN kb-managed -->`
+   * / `<!-- END kb-managed -->` markers); text outside the markers belongs to
+   * the repo.
+   */
+  managedBlock?: true;
 }
 
 /** The install layer that ships a managed copy; undefined means no layer ships it. */
@@ -312,6 +320,7 @@ export function getManagedCopies(): Result<ManagedCopy[]> {
       srcPath: contractPath(`${name}.md`),
       dest: `docs/${name}.md`,
       // No folder: docs/ belongs to the repo, so the delete pass removes only this file.
+      ...(name === 'engineering_guidelines' ? { managedBlock: true as const } : {}),
     });
   }
 
