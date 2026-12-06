@@ -304,6 +304,8 @@ async function cmdCleanup(args: string[]): Promise<number> {
   console.log('Cleanup complete.');
   console.log(`  Orphan reviews removed:   ${report.orphanReviews.length}`);
   console.log(`  Orphan runs removed:      ${report.orphanRuns.length}`);
+  console.log(`  Cancelled runs removed:   ${report.cancelledRuns.length}`);
+  console.log(`  Superseded runs removed:  ${report.supersededRuns.length}`);
   console.log(`  Stale tokens recovered:   ${report.staleTokens.length}`);
   console.log(`  Expired tokens removed:   ${report.expiredTokens.length}`);
   console.log(`  Total removed:            ${report.totalRemoved}`);

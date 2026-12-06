@@ -225,6 +225,8 @@ export interface CleanupOpts {
 export interface CleanupReport {
   orphanReviews: string[];
   orphanRuns: string[];
+  cancelledRuns: string[];
+  supersededRuns: string[];
   staleTokens: string[];
   expiredTokens: string[];
   totalRemoved: number;

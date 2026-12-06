@@ -5,7 +5,7 @@
  * for uid 0), matching this repo's `process.getuid?.() === 0` convention.
  */
 import { describe, it, expect, afterEach } from 'vitest';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import {
   chmod,
   mkdir,
@@ -249,4 +249,456 @@ describe('cleanup — read-only entry removal', () => {
       }
     },
   );
+});
+
+describe('cleanup — cancelled and superseded run dirs', () => {
+  const liveChildren: ChildProcess[] = [];
+
+  afterEach(() => {
+    for (const child of liveChildren.splice(0)) {
+      try {
+        if (child.pid) process.kill(child.pid, 'SIGKILL');
+      } catch {
+        // already gone
+      }
+    }
+  });
+
+  function hoursAgo(hours: number): string {
+    return new Date(Date.now() - hours * 60 * 60 * 1000).toISOString();
+  }
+
+  function daysAgo(days: number): string {
+    return hoursAgo(days * 24);
+  }
+
+  async function writeV2State(runDir: string, overrides: Record<string, unknown>): Promise<void> {
+    await mkdir(runDir, { recursive: true });
+    await writeFile(
+      join(runDir, 'state.json'),
+      `${JSON.stringify(
+        {
+          schema_version: 2,
+          run_id: 'RUN-placeholder',
+          handoff_id: 'HO-placeholder',
+          model: 'deepseek',
+          status: 'running',
+          pid: 0,
+          pgid: 0,
+          started_at: hoursAgo(1),
+          heartbeat_at: new Date().toISOString(),
+          completed_at: null,
+          outcome: null,
+          delivery_status: null,
+          branch: null,
+          error: null,
+          ...overrides,
+        },
+        null,
+        2,
+      )}\n`,
+      'utf-8',
+    );
+  }
+
+  /** A trivial process, spawned and reaped so its pid is confirmed dead — a real ESRCH fixture. */
+  async function spawnDeadPid(): Promise<number> {
+    const child = spawn(process.execPath, ['-e', 'process.exit(0)']);
+    const pid = child.pid;
+    if (!pid) throw new Error('failed to spawn fixture process');
+    await new Promise<void>((resolvePromise, reject) => {
+      const timer = setTimeout(() => reject(new Error('process did not exit within timeout')), 5000);
+      child.on('exit', () => {
+        clearTimeout(timer);
+        resolvePromise();
+      });
+    });
+    return pid;
+  }
+
+  /** A live process that stays up until killed — its own process group leader (detached). */
+  function spawnLongRunning(): ChildProcess {
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true });
+    liveChildren.push(child);
+    return child;
+  }
+
+  it('Test F: an eligible cancelled run is removed; one inside the grace period is kept', async () => {
+    const repoRoot = await makeTempDir();
+    const deadPid = await spawnDeadPid();
+
+    const oldRunId = `RUN-${randomUUID()}`;
+    const oldRunDir = join(repoRoot, '.agent-runs', 'runs', 'HO-F-old', oldRunId);
+    await writeV2State(oldRunDir, {
+      run_id: oldRunId,
+      handoff_id: 'HO-F-old',
+      status: 'cancelled',
+      pid: deadPid,
+      pgid: deadPid,
+      started_at: hoursAgo(26),
+      completed_at: hoursAgo(25),
+    });
+
+    const youngRunId = `RUN-${randomUUID()}`;
+    const youngRunDir = join(repoRoot, '.agent-runs', 'runs', 'HO-F-young', youngRunId);
+    await writeV2State(youngRunDir, {
+      run_id: youngRunId,
+      handoff_id: 'HO-F-young',
+      status: 'cancelled',
+      pid: deadPid,
+      pgid: deadPid,
+      started_at: hoursAgo(2),
+      completed_at: hoursAgo(1),
+    });
+
+    const result = await cleanup({ dir: repoRoot });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data.cancelledRuns).toEqual([`HO-F-old/${oldRunId}`]);
+    expect(await pathExists(oldRunDir)).toBe(false);
+    expect(await pathExists(youngRunDir)).toBe(true);
+  });
+
+  it('Test G: an eligible failed run with a newer real rerun is removed as superseded; the newer run is kept', async () => {
+    const repoRoot = await makeTempDir();
+    const deadPid = await spawnDeadPid();
+
+    const olderRunId1 = `RUN-${randomUUID()}`;
+    const olderRunDir1 = join(repoRoot, '.agent-runs', 'runs', 'HO-G1', olderRunId1);
+    await writeV2State(olderRunDir1, {
+      run_id: olderRunId1,
+      handoff_id: 'HO-G1',
+      status: 'failed',
+      pid: deadPid,
+      pgid: deadPid,
+      started_at: daysAgo(3),
+      completed_at: daysAgo(2),
+      error: 'Worker exited 1',
+    });
+
+    const newerRunId1 = `RUN-${randomUUID()}`;
+    const newerRunDir1 = join(repoRoot, '.agent-runs', 'runs', 'HO-G1', newerRunId1);
+    await writeV2State(newerRunDir1, {
+      run_id: newerRunId1,
+      handoff_id: 'HO-G1',
+      status: 'delivered',
+      pid: deadPid,
+      pgid: deadPid,
+      started_at: daysAgo(1),
+      completed_at: hoursAgo(1),
+      outcome: 'delivered',
+      delivery_status: 'delivered',
+      branch: 'dispatch/HO-G1',
+    });
+
+    const olderRunId2 = `RUN-${randomUUID()}`;
+    const olderRunDir2 = join(repoRoot, '.agent-runs', 'runs', 'HO-G2', olderRunId2);
+    await writeV2State(olderRunDir2, {
+      run_id: olderRunId2,
+      handoff_id: 'HO-G2',
+      status: 'failed',
+      pid: deadPid,
+      pgid: deadPid,
+      started_at: daysAgo(3),
+      completed_at: daysAgo(2),
+      error: 'Worker exited 1',
+    });
+
+    const newerRunId2 = `RUN-${randomUUID()}`;
+    const newerRunDir2 = join(repoRoot, '.agent-runs', 'runs', 'HO-G2', newerRunId2);
+    await writeV2State(newerRunDir2, {
+      run_id: newerRunId2,
+      handoff_id: 'HO-G2',
+      status: 'failed',
+      pid: deadPid,
+      pgid: deadPid,
+      started_at: daysAgo(1),
+      completed_at: daysAgo(1),
+      error: 'Worker exited 1',
+    });
+
+    const result = await cleanup({ dir: repoRoot });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data.supersededRuns.sort()).toEqual([`HO-G1/${olderRunId1}`, `HO-G2/${olderRunId2}`].sort());
+    expect(await pathExists(olderRunDir1)).toBe(false);
+    expect(await pathExists(newerRunDir1)).toBe(true);
+    expect(await pathExists(olderRunDir2)).toBe(false);
+    expect(await pathExists(newerRunDir2)).toBe(true);
+  });
+
+  it('Test H: every keep guard survives a cleanup({ dir }) call', async () => {
+    const repoRoot = await makeTempDir();
+    const deadPid = await spawnDeadPid();
+    const liveChild = spawnLongRunning();
+    const livePid = liveChild.pid;
+    if (!livePid) throw new Error('failed to spawn live fixture process');
+
+    // 1. running, completed_at null.
+    const runningId = `RUN-${randomUUID()}`;
+    const runningDir = join(repoRoot, '.agent-runs', 'runs', 'HO-H1', runningId);
+    await writeV2State(runningDir, {
+      run_id: runningId,
+      handoff_id: 'HO-H1',
+      status: 'running',
+      pid: livePid,
+      pgid: livePid,
+      started_at: hoursAgo(1),
+      completed_at: null,
+    });
+
+    // 2. delivered completed 30 days ago, with an older sibling.
+    const h2OlderId = `RUN-${randomUUID()}`;
+    const h2OlderDir = join(repoRoot, '.agent-runs', 'runs', 'HO-H2', h2OlderId);
+    await writeV2State(h2OlderDir, {
+      run_id: h2OlderId,
+      handoff_id: 'HO-H2',
+      status: 'failed',
+      pid: deadPid,
+      pgid: deadPid,
+      started_at: daysAgo(31),
+      completed_at: daysAgo(31),
+      error: 'Worker exited 1',
+    });
+    const h2DeliveredId = `RUN-${randomUUID()}`;
+    const h2DeliveredDir = join(repoRoot, '.agent-runs', 'runs', 'HO-H2', h2DeliveredId);
+    await writeV2State(h2DeliveredDir, {
+      run_id: h2DeliveredId,
+      handoff_id: 'HO-H2',
+      status: 'delivered',
+      pid: deadPid,
+      pgid: deadPid,
+      started_at: daysAgo(30),
+      completed_at: daysAgo(30),
+      outcome: 'delivered',
+      delivery_status: 'delivered',
+      branch: 'dispatch/HO-H2',
+    });
+
+    // 3. refused, with a newer sibling, completed 2 days ago.
+    const h3RefusedId = `RUN-${randomUUID()}`;
+    const h3RefusedDir = join(repoRoot, '.agent-runs', 'runs', 'HO-H3', h3RefusedId);
+    await writeV2State(h3RefusedDir, {
+      run_id: h3RefusedId,
+      handoff_id: 'HO-H3',
+      status: 'refused',
+      pid: deadPid,
+      pgid: deadPid,
+      started_at: daysAgo(3),
+      completed_at: daysAgo(2),
+      outcome: 'refused',
+      delivery_status: 'refused_out_of_scope',
+    });
+    const h3NewerId = `RUN-${randomUUID()}`;
+    const h3NewerDir = join(repoRoot, '.agent-runs', 'runs', 'HO-H3', h3NewerId);
+    await writeV2State(h3NewerDir, {
+      run_id: h3NewerId,
+      handoff_id: 'HO-H3',
+      status: 'delivered',
+      pid: deadPid,
+      pgid: deadPid,
+      started_at: daysAgo(1),
+      completed_at: hoursAgo(1),
+      outcome: 'delivered',
+      delivery_status: 'delivered',
+      branch: 'dispatch/HO-H3',
+    });
+
+    // 4. failed, the only run of its HO, completed 2 days ago.
+    const h4Id = `RUN-${randomUUID()}`;
+    const h4Dir = join(repoRoot, '.agent-runs', 'runs', 'HO-H4', h4Id);
+    await writeV2State(h4Dir, {
+      run_id: h4Id,
+      handoff_id: 'HO-H4',
+      status: 'failed',
+      pid: deadPid,
+      pgid: deadPid,
+      started_at: daysAgo(2),
+      completed_at: daysAgo(2),
+      error: 'Worker exited 1',
+    });
+
+    // 5. failed, completed 2 days ago, whose only newer run is refused.
+    const h5OlderId = `RUN-${randomUUID()}`;
+    const h5OlderDir = join(repoRoot, '.agent-runs', 'runs', 'HO-H5', h5OlderId);
+    await writeV2State(h5OlderDir, {
+      run_id: h5OlderId,
+      handoff_id: 'HO-H5',
+      status: 'failed',
+      pid: deadPid,
+      pgid: deadPid,
+      started_at: daysAgo(3),
+      completed_at: daysAgo(2),
+      error: 'Worker exited 1',
+    });
+    const h5NewerId = `RUN-${randomUUID()}`;
+    const h5NewerDir = join(repoRoot, '.agent-runs', 'runs', 'HO-H5', h5NewerId);
+    await writeV2State(h5NewerDir, {
+      run_id: h5NewerId,
+      handoff_id: 'HO-H5',
+      status: 'refused',
+      pid: deadPid,
+      pgid: deadPid,
+      started_at: daysAgo(1),
+      completed_at: hoursAgo(1),
+      outcome: 'refused',
+      delivery_status: 'refused_out_of_scope',
+    });
+
+    // 6. failed, completed 2 days ago, whose only newer run is cancelled (that cancelled run,
+    //    completed 25h ago, is removed by the cancelled rule, and the failed run stays).
+    const h6OlderId = `RUN-${randomUUID()}`;
+    const h6OlderDir = join(repoRoot, '.agent-runs', 'runs', 'HO-H6', h6OlderId);
+    await writeV2State(h6OlderDir, {
+      run_id: h6OlderId,
+      handoff_id: 'HO-H6',
+      status: 'failed',
+      pid: deadPid,
+      pgid: deadPid,
+      started_at: daysAgo(3),
+      completed_at: daysAgo(2),
+      error: 'Worker exited 1',
+    });
+    const h6NewerId = `RUN-${randomUUID()}`;
+    const h6NewerDir = join(repoRoot, '.agent-runs', 'runs', 'HO-H6', h6NewerId);
+    await writeV2State(h6NewerDir, {
+      run_id: h6NewerId,
+      handoff_id: 'HO-H6',
+      status: 'cancelled',
+      pid: deadPid,
+      pgid: deadPid,
+      started_at: daysAgo(1),
+      completed_at: hoursAgo(25),
+    });
+
+    // 7. failed, completed 2 days ago, whose only newer run is failed with a refusal-coded error.
+    const h7OlderId = `RUN-${randomUUID()}`;
+    const h7OlderDir = join(repoRoot, '.agent-runs', 'runs', 'HO-H7', h7OlderId);
+    await writeV2State(h7OlderDir, {
+      run_id: h7OlderId,
+      handoff_id: 'HO-H7',
+      status: 'failed',
+      pid: deadPid,
+      pgid: deadPid,
+      started_at: daysAgo(3),
+      completed_at: daysAgo(2),
+      error: 'Worker exited 1',
+    });
+    const h7NewerId = `RUN-${randomUUID()}`;
+    const h7NewerDir = join(repoRoot, '.agent-runs', 'runs', 'HO-H7', h7NewerId);
+    await writeV2State(h7NewerDir, {
+      run_id: h7NewerId,
+      handoff_id: 'HO-H7',
+      status: 'failed',
+      pid: deadPid,
+      pgid: deadPid,
+      started_at: daysAgo(1),
+      completed_at: hoursAgo(1),
+      error: 'DIRTY_REPO: repo has uncommitted changes',
+    });
+
+    // 8. failed with a newer real rerun, but completed 1h ago (inside the grace period).
+    const h8OlderId = `RUN-${randomUUID()}`;
+    const h8OlderDir = join(repoRoot, '.agent-runs', 'runs', 'HO-H8', h8OlderId);
+    await writeV2State(h8OlderDir, {
+      run_id: h8OlderId,
+      handoff_id: 'HO-H8',
+      status: 'failed',
+      pid: deadPid,
+      pgid: deadPid,
+      started_at: hoursAgo(2),
+      completed_at: hoursAgo(1),
+      error: 'Worker exited 1',
+    });
+    const h8NewerId = `RUN-${randomUUID()}`;
+    const h8NewerDir = join(repoRoot, '.agent-runs', 'runs', 'HO-H8', h8NewerId);
+    await writeV2State(h8NewerDir, {
+      run_id: h8NewerId,
+      handoff_id: 'HO-H8',
+      status: 'delivered',
+      pid: deadPid,
+      pgid: deadPid,
+      started_at: hoursAgo(0.5),
+      completed_at: new Date().toISOString(),
+      outcome: 'delivered',
+      delivery_status: 'delivered',
+      branch: 'dispatch/HO-H8',
+    });
+
+    // 9. cancelled, completed 2 days ago, recorded pid/pgid belong to a live child.
+    const h9Id = `RUN-${randomUUID()}`;
+    const h9Dir = join(repoRoot, '.agent-runs', 'runs', 'HO-H9', h9Id);
+    await writeV2State(h9Dir, {
+      run_id: h9Id,
+      handoff_id: 'HO-H9',
+      status: 'cancelled',
+      pid: livePid,
+      pgid: livePid,
+      started_at: daysAgo(3),
+      completed_at: daysAgo(2),
+    });
+
+    const result = await cleanup({ dir: repoRoot });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    // Case 6's cancelled sibling is removed by the cancelled rule; case 2's
+    // older failed sibling is a legitimate superseded removal (its newer
+    // sibling is a real, delivered rerun) — the delivered run itself is the
+    // keep guard under test, not its older sibling's fate.
+    expect(result.data.cancelledRuns).toEqual([`HO-H6/${h6NewerId}`]);
+    expect(result.data.supersededRuns).toEqual([`HO-H2/${h2OlderId}`]);
+
+    expect(await pathExists(runningDir)).toBe(true);
+    expect(await pathExists(h2OlderDir)).toBe(false);
+    expect(await pathExists(h2DeliveredDir)).toBe(true);
+    expect(await pathExists(h3RefusedDir)).toBe(true);
+    expect(await pathExists(h3NewerDir)).toBe(true);
+    expect(await pathExists(h4Dir)).toBe(true);
+    expect(await pathExists(h5OlderDir)).toBe(true);
+    expect(await pathExists(h5NewerDir)).toBe(true);
+    expect(await pathExists(h6OlderDir)).toBe(true);
+    expect(await pathExists(h6NewerDir)).toBe(false);
+    expect(await pathExists(h7OlderDir)).toBe(true);
+    expect(await pathExists(h7NewerDir)).toBe(true);
+    expect(await pathExists(h8OlderDir)).toBe(true);
+    expect(await pathExists(h8NewerDir)).toBe(true);
+    expect(await pathExists(h9Dir)).toBe(true);
+  });
+
+  it('Test I: the CLI on the Test F layout prints the cancelled-runs count', async () => {
+    const repoRoot = await makeTempDir();
+    const deadPid = await spawnDeadPid();
+
+    const oldRunId = `RUN-${randomUUID()}`;
+    const oldRunDir = join(repoRoot, '.agent-runs', 'runs', 'HO-I-old', oldRunId);
+    await writeV2State(oldRunDir, {
+      run_id: oldRunId,
+      handoff_id: 'HO-I-old',
+      status: 'cancelled',
+      pid: deadPid,
+      pgid: deadPid,
+      started_at: hoursAgo(26),
+      completed_at: hoursAgo(25),
+    });
+
+    const youngRunId = `RUN-${randomUUID()}`;
+    const youngRunDir = join(repoRoot, '.agent-runs', 'runs', 'HO-I-young', youngRunId);
+    await writeV2State(youngRunDir, {
+      run_id: youngRunId,
+      handoff_id: 'HO-I-young',
+      status: 'cancelled',
+      pid: deadPid,
+      pgid: deadPid,
+      started_at: hoursAgo(2),
+      completed_at: hoursAgo(1),
+    });
+
+    const output = execFileSync(TSX, [CLI, 'cleanup', '--dir', repoRoot], { cwd: ROOT, stdio: 'pipe' }).toString();
+
+    expect(output).toContain('Cancelled runs removed:   1');
+  });
 });

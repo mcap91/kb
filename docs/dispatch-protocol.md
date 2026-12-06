@@ -959,6 +959,20 @@ Removes orphaned `.agent-runs/reviews/` and `.agent-runs/runs/` directories past
 (default 7 days). An entry with read-only folders inside it is made writable and removed; an entry
 that still cannot be removed is listed under `skipped` while the pass continues with the next entry.
 
+Past that, `cleanup` runs a separate status pass over the run dirs that remain, derived from each run's
+v2 `state.json` (`schema_version: 2`) rather than dir age. A run dir is eligible for this pass once more
+than 24h has passed since its `state.json` `completed_at` and its recorded process (`pid`/`pgid`) is no
+longer alive. An eligible `cancelled` run (written by `stop-run` or by the controller's SIGTERM handler)
+is removed and listed in the report's `cancelledRuns`. An eligible `failed` run is removed and listed in
+`supersededRuns` when another run dir under the same handoff is a real rerun: its `state.json` records a
+later `started_at` and a status of `running`, `delivered`, or `failed` with no recorded refusal code (an
+`error` starting `<code>: ` for a code in `V2_REFUSAL_CODES`) — a `failed` run with a null `error` (the
+`no_delta` outcome) counts as a real rerun; a `refused` or `cancelled` newer run does not. The newest real
+rerun of a handoff is therefore never removed by this rule, so a handoff with any real run keeps at least
+one. Never removed by this pass: a `running`, `delivered`, `refused`, or `timed_out` run; a `failed` run
+with no later real rerun of its handoff; any run still inside the grace period; any run whose recorded
+process is alive. This pass is additional to, and independent of, the age/review-pointer rule above.
+
 Clones live under `~/.kb-dispatch/clones/`, each a full checkout of the mother repo for one run.
 A clone is removed at the end of the run that made it, and every dispatch run first sweeps clones
 older than 24h before it runs. A read-only folder inside a clone is made writable before removal, a
