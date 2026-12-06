@@ -41,7 +41,6 @@ function makeBackendEntry(overrides: Partial<BackendEntry> = {}): BackendEntry {
     family: 'pi',
     base_url: 'https://example.invalid',
     api_key_env: null,
-    secrets_file: null,
     ...overrides,
   };
 }
