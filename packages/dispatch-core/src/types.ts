@@ -228,6 +228,7 @@ export interface CleanupReport {
   staleTokens: string[];
   expiredTokens: string[];
   totalRemoved: number;
+  skipped: { path: string; error: string }[];
 }
 
 // ---------------------------------------------------------------------------

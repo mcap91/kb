@@ -1,9 +1,10 @@
-import { readFile, readdir, rm, stat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { readFile, readdir, stat } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 
 import type { CleanupOpts, CleanupReport } from './types.js';
 import type { DispatchResult } from './errors.js';
 import { ok, fail } from './errors.js';
+import { removeTree } from './remove-tree.js';
 
 const DEFAULT_MAX_AGE_DAYS = 7;
 
@@ -64,6 +65,7 @@ export async function cleanup(opts: CleanupOpts = {}): Promise<DispatchResult<Cl
     staleTokens: [],
     expiredTokens: [],
     totalRemoved: 0,
+    skipped: [],
   };
 
   try {
@@ -74,9 +76,13 @@ export async function cleanup(opts: CleanupOpts = {}): Promise<DispatchResult<Cl
         const reviewPath = join(opts.dir, '.agent-runs', 'reviews', reviewId);
         const old = await isOlderThan(reviewPath, maxAgeMs);
         if (old) {
-          await rm(reviewPath, { recursive: true, force: true });
-          report.orphanReviews.push(reviewId);
-          report.totalRemoved++;
+          const removed = await removeTree(reviewPath);
+          if (removed.ok) {
+            report.orphanReviews.push(reviewId);
+            report.totalRemoved++;
+          } else {
+            report.skipped.push({ path: resolve(reviewPath), error: removed.message });
+          }
         }
       }
     }
@@ -104,9 +110,13 @@ export async function cleanup(opts: CleanupOpts = {}): Promise<DispatchResult<Cl
         }
 
         if (isOrphan) {
-          await rm(runDir, { recursive: true, force: true });
-          report.orphanRuns.push(`${handoffId}/${runId}`);
-          report.totalRemoved++;
+          const removed = await removeTree(runDir);
+          if (removed.ok) {
+            report.orphanRuns.push(`${handoffId}/${runId}`);
+            report.totalRemoved++;
+          } else {
+            report.skipped.push({ path: resolve(runDir), error: removed.message });
+          }
         }
       }
     }

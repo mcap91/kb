@@ -956,8 +956,8 @@ failure.
 ### `cleanup`
 
 Removes orphaned `.agent-runs/reviews/` and `.agent-runs/runs/` directories past a retention window
-(default 7 days), and sweeps older sibling runs of the same HO once a newer one is removed so
-a stale run can never resurface as "latest."
+(default 7 days). An entry with read-only folders inside it is made writable and removed; an entry
+that still cannot be removed is listed under `skipped` while the pass continues with the next entry.
 
 ### Orchestration Recipe
 

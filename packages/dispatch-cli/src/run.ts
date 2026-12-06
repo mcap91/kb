@@ -307,6 +307,10 @@ async function cmdCleanup(args: string[]): Promise<number> {
   console.log(`  Stale tokens recovered:   ${report.staleTokens.length}`);
   console.log(`  Expired tokens removed:   ${report.expiredTokens.length}`);
   console.log(`  Total removed:            ${report.totalRemoved}`);
+  console.log(`  Skipped (could not remove): ${report.skipped.length}`);
+  for (const entry of report.skipped) {
+    console.log(`    ${entry.path}: ${entry.error}`);
+  }
   return 0;
 }
 
