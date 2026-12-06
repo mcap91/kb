@@ -1,9 +1,8 @@
 /**
- * WK-0372 s1 — `cleanup()`'s shared remover (`removeTree`) makes read-only
- * folders writable and retries instead of letting one EACCES abort the
- * whole pass. Permission tests are skipped under root (mode bits are
- * ignored for uid 0), matching this repo's `process.getuid?.() === 0`
- * convention.
+ * `cleanup()`'s shared remover (`removeTree`) makes read-only folders
+ * writable and retries instead of letting one EACCES abort the whole
+ * pass. Permission tests are skipped under root (mode bits are ignored
+ * for uid 0), matching this repo's `process.getuid?.() === 0` convention.
  */
 import { describe, it, expect, afterEach } from 'vitest';
 import { execFileSync } from 'node:child_process';
@@ -71,7 +70,7 @@ async function restoreWritable(path: string): Promise<void> {
   }
 }
 
-describe('cleanup — read-only entry removal (WK-0372 s1)', () => {
+describe('cleanup — read-only entry removal', () => {
   it.skipIf(isRoot)('Test A: removes an expired run dir containing a 0555 folder', async () => {
     const repoRoot = await makeTempDir();
     const runId = `RUN-${randomUUID()}`;
