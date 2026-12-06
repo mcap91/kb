@@ -12,13 +12,14 @@
  * create, remove, and sweep those clones; the delivery/plumbing-commit path (§8
  * canonical delivery sequence) is a separate module (delivery.ts, Wave 2b).
  */
-import { lstat, realpath } from 'node:fs/promises';
+import { lstat, mkdir, readdir, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 
 import type { DispatchResult } from './errors.js';
 import { ok } from './errors.js';
 import { execBash } from './exec-direct.js';
+import { removeTree } from './remove-tree.js';
 
 export interface CloneOpts {
   /** Absolute path to the mother repo. */
@@ -78,6 +79,11 @@ const SAFE_REF_PATTERN = /^[A-Za-z0-9._/-]+$/;
  * but `$HOME` does). */
 function toShellPath(path: string): string {
   return path.startsWith('~/') ? `$HOME/${path.slice(2)}` : path;
+}
+
+/** Expand a leading `~/` with `os.homedir()`; any other path is returned as given. */
+function expandHome(path: string): string {
+  return path.startsWith('~/') ? join(homedir(), path.slice(2)) : path;
 }
 
 function buildCloneScript(motherRepoPath: string, cloneRootShell: string, runId: string, baseSha: string): string {
@@ -228,7 +234,7 @@ function checkClonePathStructure(resolvedPath: string): { safe: true } | { safe:
 }
 
 /**
- * Remove an ephemeral clone directory (`rm -rf`, spec §8 step 4: after delivery has
+ * Remove an ephemeral clone directory (spec §8 step 4: after delivery has
  * captured any tree delta — capture-before-delete is the CALLER's responsibility,
  * this function only performs the deletion).
  *
@@ -241,6 +247,11 @@ function checkClonePathStructure(resolvedPath: string): { safe: true } | { safe:
  * function never had a way to report "was already gone" as distinct from
  * "removed it" and doesn't start now. Any other check failure refuses the
  * deletion with an error Result; it never throws.
+ *
+ * Deletion itself is `removeTree` (shared remover, WK-0372 s1): it makes
+ * read-only real directories writable and retries once, so a clone holding a
+ * folder a worker left read-only still comes out in one pass instead of
+ * failing the whole removal.
  */
 export async function removeClone(clonePath: string): Promise<DispatchResult<void>> {
   const trimmed = clonePath.trim();
@@ -265,46 +276,18 @@ export async function removeClone(clonePath: string): Promise<DispatchResult<voi
     return fail(`Refusing to remove clone: ${structureCheck.reason}.`, { clonePath, resolved });
   }
 
-  const scriptContent = ['#!/usr/bin/env bash', 'set -euo pipefail', `rm -rf "${resolved}"`, ''].join('\n');
-  const execResult = await execBash({ scriptContent });
-  if (!execResult.ok) return execResult;
-
-  if (execResult.data.exitCode !== 0) {
-    return fail(
-      `rm -rf exited with code ${execResult.data.exitCode} while removing ${resolved}.`,
-      execResult.data,
-    );
+  const removeResult = await removeTree(resolved);
+  if (!removeResult.ok) {
+    return fail(`Failed to remove clone at ${resolved}: ${removeResult.message}`, removeResult);
   }
 
   return ok(undefined);
 }
 
-function buildSweepScript(cloneRootShell: string, thresholdSeconds: number): string {
-  return [
-    '#!/usr/bin/env bash',
-    'set -euo pipefail',
-    `CLONE_ROOT="${cloneRootShell}"`,
-    'mkdir -p "$CLONE_ROOT"',
-    'NOW=$(date +%s)',
-    `THRESHOLD=${thresholdSeconds}`,
-    'for d in "$CLONE_ROOT"/*/; do',
-    '  [ -d "$d" ] || continue',
-    '  d="${d%/}"',
-    '  mtime=$(stat -c %Y "$d" 2>/dev/null || echo "$NOW")',
-    '  age=$((NOW - mtime))',
-    '  if [ "$age" -gt "$THRESHOLD" ]; then',
-    '    rm -rf "$d"',
-    '    echo "$d"',
-    '  fi',
-    'done',
-    '',
-  ].join('\n');
-}
-
 /**
  * Best-effort startup sweep of unclaimed run dirs under the clone root (spec §8
  * decision R5): removes any clone directory older than 24h. Safe by construction —
- * clones share no git metadata with the mother repo, so a stray `rm -rf` here can
+ * clones share no git metadata with the mother repo, so a stray removal here can
  * never corrupt it. Not a hard guarantee: a slow-running legitimate clone older than
  * the threshold would also be swept; callers that need a stronger guarantee should
  * not rely on this alone.
@@ -312,22 +295,67 @@ function buildSweepScript(cloneRootShell: string, thresholdSeconds: number): str
  * Wired at the top of `runDispatch()` (D6 Phase 2, ruling 7 component 13):
  * called once per run, best-effort — errors are logged, never thrown, and
  * never block or refuse the run.
+ *
+ * Selection: every entry directly under the root whose name does not start
+ * with `.`, and that `lstat` (never following a symlink) reports as a real
+ * directory — a symlink under the root is left alone, since `createClone`
+ * only ever makes real directories there. An entry past the threshold is
+ * removed with `removeTree` (WK-0372 s1's shared remover, which makes
+ * read-only folders writable before retrying). Removal failures do not stop
+ * the pass: every selected entry is attempted, and a failure is recorded in
+ * `skipped` rather than aborting the remaining entries (replacing the old
+ * `set -euo pipefail` bash sweep, which stopped at the first one it could
+ * not remove).
  */
 export async function sweepOrphanClones(cloneRoot?: string): Promise<DispatchResult<{ removed: string[] }>> {
-  const root = cloneRoot ?? DEFAULT_CLONE_ROOT;
-  const scriptContent = buildSweepScript(toShellPath(root), ORPHAN_THRESHOLD_SECONDS);
+  const root = cloneRoot === undefined ? CANONICAL_CLONE_ROOT : expandHome(cloneRoot);
 
-  const execResult = await execBash({ scriptContent });
-  if (!execResult.ok) return execResult;
-
-  if (execResult.data.exitCode !== 0) {
-    return fail(`Sweep script exited with code ${execResult.data.exitCode}.`, execResult.data);
+  try {
+    await mkdir(root, { recursive: true });
+  } catch (err) {
+    return fail(`Failed to create clone root ${root}.`, { root, err: String(err) });
   }
 
-  const removed = execResult.data.stdout
-    .split('\n')
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0);
+  let entries: string[];
+  try {
+    entries = await readdir(root);
+  } catch (err) {
+    return fail(`Failed to read clone root ${root}.`, { root, err: String(err) });
+  }
+
+  const now = Date.now();
+  const removed: string[] = [];
+  const skipped: { path: string; error: string }[] = [];
+
+  for (const entry of entries) {
+    if (entry.startsWith('.')) continue;
+
+    const entryPath = join(root, entry);
+    let st;
+    try {
+      st = await lstat(entryPath);
+    } catch {
+      continue;
+    }
+    if (!st.isDirectory()) continue; // symlinks (and anything else) are not swept.
+
+    const ageSeconds = (now - st.mtimeMs) / 1000;
+    if (ageSeconds <= ORPHAN_THRESHOLD_SECONDS) continue;
+
+    const removeResult = await removeTree(entryPath);
+    if (removeResult.ok) {
+      removed.push(entryPath);
+    } else {
+      skipped.push({ path: entryPath, error: removeResult.message });
+    }
+  }
+
+  if (skipped.length > 0) {
+    return fail(
+      `Sweep could not remove: ${skipped.map((s) => `${s.path} (${s.error})`).join('; ')}`,
+      { removed, skipped },
+    );
+  }
 
   return ok({ removed });
 }

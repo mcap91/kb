@@ -959,6 +959,12 @@ Removes orphaned `.agent-runs/reviews/` and `.agent-runs/runs/` directories past
 (default 7 days). An entry with read-only folders inside it is made writable and removed; an entry
 that still cannot be removed is listed under `skipped` while the pass continues with the next entry.
 
+Clones live under `~/.kb-dispatch/clones/`, each a full checkout of the mother repo for one run.
+A clone is removed at the end of the run that made it, and every dispatch run first sweeps clones
+older than 24h before it runs. A read-only folder inside a clone is made writable before removal, a
+symlink directly under the clone root is not swept, and an entry that still cannot be removed is
+reported while the sweep goes on to the rest. The `cleanup` tool itself does not remove clones.
+
 ### Orchestration Recipe
 
 The full dispatch loop with lifecycle tools. One slice of a work item is one handoff. Code runs the
