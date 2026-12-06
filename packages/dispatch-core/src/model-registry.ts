@@ -195,7 +195,7 @@ export async function resolveModelFromConfig(
     );
   }
 
-  // Cutover (WK-0252 slice b): the backend's secrets path and reachability
+  // Cutover: the backend's secrets path and reachability
   // now come only from the host config -- never from backends.json.
   const hostConfigResult = await loadHostConfig();
   if (!hostConfigResult.ok) return hostConfigResult;

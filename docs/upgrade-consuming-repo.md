@@ -140,9 +140,9 @@ overwrites existing content.
 
 **Removed: `init-config`.** The old user-global dispatch config layer (`init-config`,
 `~/.config/kb-dispatch/token.key`, `~/.config/kb-dispatch/launchers.v1.json`) is retired (WK-0133
-ruling 1, executed in WK-0134). Credential secrets are operator-owned files at any path; the
+ruling 1). Credential secrets are operator-owned files at any path; the
 host-local `host.json` (also under `~/.config/kb-dispatch/`, one file per host) names where they
-live — never a repo-tracked table (WK-0252).
+live — never a repo-tracked table.
 
 **Migrating a repo whose tables still carry `secrets_file`/path-shaped `inject` (pre-cutover):** for
 each `backends.json` entry's `secrets_file` and each `profiles.json` profile's `inject` name → path

@@ -768,7 +768,7 @@ interface S3RepoOpts {
   /** Host paths bound rw into the jail and scanned for granted values afterwards. */
   exportMounts?: string[];
   /**
-   * Host config (host.json) override (WK-0252 slice b). Defaults to every
+   * Host config (host.json) override. Defaults to every
    * backend name in `backends` mapped to `secrets_file: null` and no
    * profiles -- the common no-key, no-credential fixture shape. Pass this
    * to cover a real backend key or a granted profile's variable.

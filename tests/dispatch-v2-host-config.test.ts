@@ -363,7 +363,7 @@ describe('initDispatch host config', () => {
     expect(after).toBe(before);
   });
 
-  // WK-0252 slice b: backends.json no longer carries secrets_file, and the
+  // Host-config cutover: backends.json no longer carries secrets_file, and the
   // README must never leak an operator home path.
   it('writes a README with no secrets_file in the backends example, no /home/ path anywhere, and a host.json example', async () => {
     const result = await initDispatch({ dir: repoRoot });

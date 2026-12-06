@@ -277,7 +277,7 @@ Add an entry keyed by whatever name you want to call this backend:
   it's `null` here. Point it at your vLLM server's `/v1` path — swap `localhost:8000` for the
   instance's address if it's remote.
 - **`api_key_env`** — `null`. vLLM's OpenAI-compatible server has no auth by default, so there's
-  no key to inject. This is the exact shape WK-0124 used against a real local vLLM instance. The
+  no key to inject. This is the exact shape the 2026-09-20 smoke test used against a real local vLLM instance. The
   backend's secrets path never lives in `backends.json`: add `"vllm-local": { "secrets_file": null }`
   to the host-local `host.json` too — a backend absent from `host.json` refuses
   `BACKEND_NOT_CONFIGURED` even when it needs no key.

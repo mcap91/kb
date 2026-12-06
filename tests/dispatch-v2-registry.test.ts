@@ -212,7 +212,7 @@ describe('model-registry.ts — resolveModelFromConfig', () => {
   });
 
   // ---------------------------------------------------------------------
-  // Host config cutover (WK-0252 slice b): the backend's secrets path and
+  // Host config cutover: the backend's secrets path and
   // reachability now come only from the host config.
   // ---------------------------------------------------------------------
 

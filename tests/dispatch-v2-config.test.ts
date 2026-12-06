@@ -89,7 +89,7 @@ describe('errors.ts — V2_REFUSAL_CODES', () => {
     );
   });
 
-  it('contains the three host-config cutover codes (WK-0252 slice b)', () => {
+  it('contains the three host-config cutover codes', () => {
     expect(V2_REFUSAL_CODES).toEqual(
       expect.arrayContaining(['HOST_CONFIG_NOT_FOUND', 'BACKEND_NOT_CONFIGURED', 'PROFILE_NOT_CONFIGURED']),
     );

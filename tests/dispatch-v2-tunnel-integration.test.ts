@@ -1393,7 +1393,7 @@ describe('WK-0160 D8: env wiring -- runDispatch() real workerEnv carries NO_PROX
     }
   }, 10_000);
 
-  it('a host config secrets_file with a leading ~/ expands against $HOME, and the captured worker env holds the file\'s value (WK-0252 slice b)', async () => {
+  it('a host config secrets_file with a leading ~/ expands against $HOME, and the captured worker env holds the file\'s value', async () => {
     const PLANTED_KEY = 'planted-anthropic-tilde-key-0123456789';
     const homeDir = await mkdtemp(join(tmpdir(), 'kb-wk0160-tilde-home-'));
     await mkdir(join(homeDir, '.secrets'), { recursive: true });

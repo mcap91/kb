@@ -502,7 +502,7 @@ function selectEligibilityCandidates(
   return candidates;
 }
 
-/** One minimal (max_tokens: 1) dry-run completion against a real backend×model pair. The backend key, and whether this host can reach the backend at all, come only from the host config (WK-0252 slice b). */
+/** One minimal (max_tokens: 1) dry-run completion against a real backend×model pair. The backend key, and whether this host can reach the backend at all, come only from the host config. */
 async function probeOneEndpointEligibility(
   backendName: string,
   backend: BackendEntry,

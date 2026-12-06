@@ -1189,7 +1189,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
 
   // 3c. Credential resolution + policy (S3 T10/T12) — after admission+model resolution,
   // before spawn (S1 ruling 2 order: synchronous gate checks run before any clone/jail work).
-  // Host config loaded once here (WK-0252 slice b) — resolveModelFromConfig
+  // Host config loaded once here — resolveModelFromConfig
   // above already proved it loads, for this backend at least.
   logVerbose(verbose, 'resolving credential profiles');
   const profilesResult = await loadProfilesConfig(dir);

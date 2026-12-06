@@ -210,7 +210,7 @@ function validateBackendEntry(name: string, raw: unknown): DispatchResult<Backen
     return fail('BAD_RECORD', `Backend "${name}" in backends.json must be an object.`);
   }
 
-  // Cutover (WK-0252 slice b): secrets paths live only in the host config now
+  // Cutover: secrets paths live only in the host config now
   // (host-config.ts). A `secrets_file` key here -- any value, `null` too --
   // refuses loudly rather than being silently ignored or warned about.
   if ('secrets_file' in raw) {

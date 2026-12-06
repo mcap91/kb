@@ -402,7 +402,7 @@ export async function readCredentialLine(varName: string, filePath: string): Pro
 /**
  * Build the value list from the credentials kb already knows about on this
  * host: every profile `inject` variable and every backend's `api_key_env`,
- * each read through the host config's entry for it (WK-0252 slice b) --
+ * each read through the host config's entry for it (the host-config cutover) --
  * never from a repo-tracked table directly. A value whose read fails is
  * skipped with one stderr line that names the var and its file and carries
  * no content. An absent host config adds no values and, only when the
