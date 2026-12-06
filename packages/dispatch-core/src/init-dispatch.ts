@@ -7,9 +7,10 @@
  * bootstrap/sync-contract jobs that cover kb-dispatch.
  */
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { DispatchResult } from './errors.js';
 import { ok, fail } from './errors.js';
+import { getHostConfigPath } from './host-config.js';
 
 export interface InitDispatchOpts {
   dir: string;
@@ -19,6 +20,8 @@ export interface InitDispatchOpts {
 export interface InitDispatchResult {
   created: string[];
   updated: string[];
+  /** The host-local `host.json` write-once result. Dispatch does not read it yet. */
+  hostConfig: { path: string; created: boolean };
 }
 
 const BLANK_MODELS = '{}';
@@ -253,5 +256,47 @@ export async function initDispatch(opts: InitDispatchOpts): Promise<DispatchResu
     created.push('README.md');
   }
 
-  return ok({ created, updated });
+  // Write the host-local host.json skeleton, once. Dispatch
+  // does not read it yet. An existing file, valid or not, is never read,
+  // rewritten or touched -- `wx` refuses to clobber it.
+  const hostConfigPathResult = getHostConfigPath();
+  if (!hostConfigPathResult.ok) {
+    return fail(
+      'FILE_WRITE_ERROR',
+      `Failed to resolve the host config path: ${hostConfigPathResult.message}`,
+      hostConfigPathResult,
+    );
+  }
+  const hostConfigPath = hostConfigPathResult.data;
+
+  try {
+    await mkdir(dirname(hostConfigPath), { recursive: true });
+  } catch (err) {
+    return fail(
+      'FILE_WRITE_ERROR',
+      `Failed to create the config directory for ${hostConfigPath}: ${(err as Error).message}`,
+      err,
+    );
+  }
+
+  let hostConfigCreated = true;
+  try {
+    await writeFile(
+      hostConfigPath,
+      `${JSON.stringify({ schema_version: 1, backends: {}, profiles: {} }, null, 2)}\n`,
+      { encoding: 'utf8', flag: 'wx' },
+    );
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
+      hostConfigCreated = false;
+    } else {
+      return fail(
+        'FILE_WRITE_ERROR',
+        `Failed to write host config at ${hostConfigPath}: ${(err as Error).message}`,
+        err,
+      );
+    }
+  }
+
+  return ok({ created, updated, hostConfig: { path: hostConfigPath, created: hostConfigCreated } });
 }

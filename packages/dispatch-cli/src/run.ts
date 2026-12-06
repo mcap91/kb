@@ -200,6 +200,22 @@ async function cmdCheckEnvironment(args: string[]): Promise<number> {
       }
     }
   }
+
+  console.log('');
+  console.log('Host config:');
+  const hc = data.hostConfig;
+  console.log(`  Path: ${hc.path ?? '(unresolved)'}`);
+  console.log(`  Exists: ${hc.exists}`);
+  if (hc.error) {
+    console.log(`  Error: ${hc.error}`);
+  }
+  if (hc.tablesError) {
+    console.log(`  Tables error: ${hc.tablesError}`);
+  }
+  console.log(`  Uncovered backends: ${hc.uncoveredBackends.length > 0 ? hc.uncoveredBackends.join(', ') : '(none)'}`);
+  console.log(`  Backends missing secrets_file: ${hc.backendsMissingSecretsFile.length > 0 ? hc.backendsMissingSecretsFile.join(', ') : '(none)'}`);
+  console.log(`  Uncovered profiles: ${hc.uncoveredProfiles.length > 0 ? hc.uncoveredProfiles.join(', ') : '(none)'}`);
+  console.log(`  Missing secrets files: ${hc.missingSecretsFiles.length > 0 ? hc.missingSecretsFiles.join(', ') : '(none)'}`);
   return 0;
 }
 
@@ -223,6 +239,7 @@ async function cmdInitDispatch(args: string[]): Promise<number> {
   if (data.updated.length > 0) {
     console.log(`  Updated: ${data.updated.join(', ')}`);
   }
+  console.log(`Host config: ${data.hostConfig.path} (${data.hostConfig.created ? 'created' : 'already present'})`);
   return 0;
 }
 

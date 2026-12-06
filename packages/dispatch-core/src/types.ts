@@ -86,6 +86,22 @@ export interface RouteVerdict {
 }
 
 /**
+ * Host-local config (`host.json`) coverage report for
+ * `check-environment`. When `path` is null, `error` is set, or `tablesError`
+ * is set, all four lists are empty.
+ */
+export interface HostConfigReport {
+  path: string | null;
+  exists: boolean;
+  error: string | null;
+  tablesError: string | null;
+  uncoveredBackends: string[];
+  backendsMissingSecretsFile: string[];
+  uncoveredProfiles: string[];
+  missingSecretsFiles: string[];
+}
+
+/**
  * Result of a `check-environment` probe (WK-0134: thin stateless rewrite —
  * no registry, no persisted host-capabilities.json). `bwrap` mirrors the
  * exact fact `pipeline.ts` gates every dispatch on (`tier.ts` `probeBwrap()`).
@@ -100,6 +116,8 @@ export interface CheckEnvironmentResult {
     home: EnvironmentWritability;
     config_dir: EnvironmentWritability;
   };
+  /** Host-local config coverage. Dispatch does not read `host.json` yet. */
+  hostConfig: HostConfigReport;
   /** Per-route viability verdicts (derived, not persisted). */
   verdicts: RouteVerdict[];
 }

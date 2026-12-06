@@ -30,7 +30,7 @@ const dirSchema = z.object({
 export const tools: ToolDef[] = [
   {
     name: 'check-environment',
-    description: 'Probe host bwrap/container/writability facts, including per-backend×model endpoint-eligibility (OpenRouter provider/ZDR constraints) (stateless — no persisted record)',
+    description: 'Probe host bwrap/container/writability facts, including per-backend×model endpoint-eligibility (OpenRouter provider/ZDR constraints) and host-local host.json coverage (which backends/profiles this host does not yet configure) (stateless — no persisted record)',
     inputSchema: dirSchema,
     handler: async (input) => checkEnvironment(input.dir as string),
   },
@@ -120,7 +120,7 @@ export const tools: ToolDef[] = [
   },
   {
     name: 'init-dispatch',
-    description: 'Scaffold blank wiki/.dispatch/ config tables (models.json, backends.json, profiles.json) + README. Every file, including README.md, is written only if absent — re-run never overwrites existing content.',
+    description: 'Scaffold blank wiki/.dispatch/ config tables (models.json, backends.json, profiles.json) + README, and write the host-local host.json config (empty skeleton) when absent. Every file, including README.md and host.json, is written only if absent — re-run never overwrites existing content.',
     inputSchema: z.object({
       dir: z.string().describe('Target repo directory'),
     }),

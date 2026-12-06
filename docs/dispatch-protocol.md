@@ -410,8 +410,10 @@ binary runs, and a live `--unshare-user` round trip succeeds)? There is no per-f
 tiering and no unenforced fallback — if that probe fails, the call refuses with `NO_ISOLATION_ROUTE`
 and prints remediation text (install bubblewrap, or relax an AppArmor unprivileged-userns restriction
 on Ubuntu 24.04+). `check-environment` runs the identical probe on demand, plus informational container
-detection and `HOME`/config-dir writability facts, so an operator can see what a real `dispatch` call
-will do on a given host before running one.
+detection, `HOME`/config-dir writability facts, and a `hostConfig` report (the host-local `host.json`'s
+path, whether it exists, and the backends/profiles the target repo's own tables use that `host.json`
+does not yet cover; dispatch does not read `host.json` yet), so an operator can see
+what a real `dispatch` call will do on a given host before running one.
 
 Preflight also probes the host `git` and refuses `PREFLIGHT_FAILED` before any worker runs when
 `git --version` is below **2.41**, or when git is missing or reports no parseable version. Host delivery

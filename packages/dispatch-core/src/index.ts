@@ -17,6 +17,7 @@ export type {
   ContainerDetection,
   RouteViability,
   RouteVerdict,
+  HostConfigReport,
   CheckEnvironmentResult,
   TokenPayload,
   DispatchToken,
@@ -270,6 +271,14 @@ export {
 
 export type { InitDispatchOpts, InitDispatchResult } from './init-dispatch.js';
 export { initDispatch } from './init-dispatch.js';
+
+// ---------------------------------------------------------------------------
+// Host-local config — host.json loader + coverage report.
+// Dispatch does not read this file yet.
+// ---------------------------------------------------------------------------
+
+export type { HostBackendEntry, HostConfig, HostConfigCoverage } from './host-config.js';
+export { getHostConfigPath, loadHostConfig, computeHostConfigCoverage } from './host-config.js';
 
 // ---------------------------------------------------------------------------
 // V2 required enforcement — tier resolution + tunnel + jail S5 (PLN-0004 S5)

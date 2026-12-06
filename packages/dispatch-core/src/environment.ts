@@ -9,6 +9,7 @@ import type {
   CheckEnvironmentResult,
   ContainerDetection,
   EnvironmentWritability,
+  HostConfigReport,
   RouteVerdict,
 } from './types.js';
 import type { DispatchResult } from './errors.js';
@@ -20,8 +21,10 @@ import { execBash } from './exec-direct.js';
 import { attachStreamErrorHandlers } from './stream-utils.js';
 import { buildInvocation, buildModelsJson } from './adapters/pi.js';
 import type { ModelEntry } from './model-registry.js';
-import { loadBackendsTable, loadModelsTable } from './repo-config.js';
+import { loadBackendsTable, loadModelsTable, loadProfilesConfig } from './repo-config.js';
 import type { BackendEntry, ModelTableEntry } from './repo-config.js';
+import { computeHostConfigCoverage, getHostConfigPath, loadHostConfig } from './host-config.js';
+import type { HostConfig } from './host-config.js';
 
 /**
  * Per-backend CLI reachability fact (WK-0174 / SRC-0013): does `command -v
@@ -619,6 +622,108 @@ export function deriveRouteVerdicts(bwrap: BwrapProbeResult): RouteVerdict[] {
 }
 
 // ---------------------------------------------------------------------------
+// Host-local config report: host.json coverage against
+// this repo's wiki/.dispatch/ tables. Dispatch does not read host.json yet
+// -- this is a report only.
+// ---------------------------------------------------------------------------
+
+const EMPTY_HOST_CONFIG: HostConfig = { schema_version: 1, backends: {}, profiles: {} };
+
+/** Each host config secrets_file path this repo's tables actually use, that does not exist on disk. stat only -- never reads a secrets file. */
+async function computeMissingSecretsFiles(
+  hostConfig: HostConfig,
+  backends: Record<string, BackendEntry>,
+  profiles: Record<string, string[]>,
+): Promise<string[]> {
+  const paths = new Set<string>();
+  for (const name of Object.keys(backends)) {
+    const hostEntry = hostConfig.backends[name];
+    if (hostEntry && hostEntry.secrets_file !== null) {
+      paths.add(hostEntry.secrets_file);
+    }
+  }
+  for (const [name, varNames] of Object.entries(profiles)) {
+    const hostProfile = hostConfig.profiles[name];
+    if (!hostProfile) continue;
+    for (const varName of varNames) {
+      const filePath = hostProfile[varName];
+      if (filePath) paths.add(filePath);
+    }
+  }
+
+  const missing: string[] = [];
+  for (const candidate of paths) {
+    if (!(await pathExists(candidate))) missing.push(candidate);
+  }
+  return missing.sort();
+}
+
+const EMPTY_HOST_CONFIG_LISTS = {
+  uncoveredBackends: [] as string[],
+  backendsMissingSecretsFile: [] as string[],
+  uncoveredProfiles: [] as string[],
+  missingSecretsFiles: [] as string[],
+};
+
+async function buildHostConfigReport(dir: string): Promise<HostConfigReport> {
+  const pathResult = getHostConfigPath();
+  if (!pathResult.ok) {
+    return { path: null, exists: false, error: pathResult.message, tablesError: null, ...EMPTY_HOST_CONFIG_LISTS };
+  }
+  const path = pathResult.data;
+
+  const [backendsResult, profilesResult] = await Promise.all([
+    loadBackendsTable(dir),
+    loadProfilesConfig(dir),
+  ]);
+  if (!backendsResult.ok) {
+    return { path, exists: await pathExists(path), error: null, tablesError: backendsResult.message, ...EMPTY_HOST_CONFIG_LISTS };
+  }
+  if (!profilesResult.ok) {
+    return { path, exists: await pathExists(path), error: null, tablesError: profilesResult.message, ...EMPTY_HOST_CONFIG_LISTS };
+  }
+
+  const backends = backendsResult.data;
+  const profileVarNames: Record<string, string[]> = {};
+  for (const [name, entry] of Object.entries(profilesResult.data.profiles)) {
+    profileVarNames[name] = Object.keys(entry.inject);
+  }
+
+  const hostConfigResult = await loadHostConfig();
+  if (!hostConfigResult.ok) {
+    if (hostConfigResult.error === 'HOST_CONFIG_NOT_FOUND') {
+      const coverage = computeHostConfigCoverage(EMPTY_HOST_CONFIG, backends, profileVarNames);
+      return {
+        path,
+        exists: false,
+        error: null,
+        tablesError: null,
+        uncoveredBackends: coverage.uncoveredBackends,
+        backendsMissingSecretsFile: coverage.backendsMissingSecretsFile,
+        uncoveredProfiles: coverage.uncoveredProfiles,
+        missingSecretsFiles: [],
+      };
+    }
+    return { path, exists: true, error: hostConfigResult.message, tablesError: null, ...EMPTY_HOST_CONFIG_LISTS };
+  }
+
+  const hostConfig = hostConfigResult.data;
+  const coverage = computeHostConfigCoverage(hostConfig, backends, profileVarNames);
+  const missingSecretsFiles = await computeMissingSecretsFiles(hostConfig, backends, profileVarNames);
+
+  return {
+    path,
+    exists: true,
+    error: null,
+    tablesError: null,
+    uncoveredBackends: coverage.uncoveredBackends,
+    backendsMissingSecretsFile: coverage.backendsMissingSecretsFile,
+    uncoveredProfiles: coverage.uncoveredProfiles,
+    missingSecretsFiles,
+  };
+}
+
+// ---------------------------------------------------------------------------
 // check-environment (WK-0134 / WK-0133 D1 option b): a thin stateless probe.
 // No registry, no persisted host-capabilities.json, no config dir dependency
 // beyond the informational writability check below.
@@ -626,12 +731,13 @@ export function deriveRouteVerdicts(bwrap: BwrapProbeResult): RouteVerdict[] {
 
 export async function checkEnvironment(dir: string = process.cwd()): Promise<DispatchResult<CheckEnvironmentResult>> {
   const checkedAt = new Date().toISOString();
-  const [bwrap, container, writability, cliReachability, endpointEligibility] = await Promise.all([
+  const [bwrap, container, writability, cliReachability, endpointEligibility, hostConfig] = await Promise.all([
     probeBwrap(),
     detectContainer(),
     probeWritability(),
     probeCliReachability(),
     probeEndpointEligibility(dir),
+    buildHostConfigReport(dir),
   ]);
 
   return ok({
@@ -643,6 +749,7 @@ export async function checkEnvironment(dir: string = process.cwd()): Promise<Dis
     writability,
     cliReachability,
     endpointEligibility,
+    hostConfig,
     verdicts: deriveRouteVerdicts(bwrap),
   });
 }

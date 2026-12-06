@@ -89,7 +89,11 @@ export type DispatchErrorCode =
   | 'AMBIGUOUS_MODEL_DEFAULT'
   | 'AMBIGUOUS_BACKEND'
   // --- v2 empty validation registry refusal ---
-  | 'NO_VALIDATION_REGISTRY';
+  | 'NO_VALIDATION_REGISTRY'
+  // --- v2 host-local config file ---
+  | 'HOST_CONFIG_NOT_FOUND'
+  | 'BACKEND_NOT_CONFIGURED'
+  | 'PROFILE_NOT_CONFIGURED';
 
 /**
  * Discriminated union result type for dispatch-core operations.

@@ -45,6 +45,41 @@ Also register at least one validation command in `wiki/.dispatch/validation.json
 docs/dispatch-protocol.md "Host Validation Evidence"): without one, `merge-delivery` refuses
 `NO_VALIDATION_REGISTRY` unless an operator overrides.
 
+### Host config (`host.json`)
+
+`init-dispatch` also writes a host-local `host.json` when absent, in the kb-dispatch config dir
+(`$XDG_CONFIG_HOME/kb-dispatch/`, else `~/.config/kb-dispatch/`) -- outside this repo, and outside
+every other repo's tree. **Dispatch does not read this file yet; secrets paths still come from
+`backends.json` and `profiles.json`.** It starts as an empty, valid skeleton:
+
+```json
+{
+  "schema_version": 1,
+  "backends": {},
+  "profiles": {}
+}
+```
+
+The eventual shape (once dispatch reads it) names which backends and profile variables this host can
+reach, and where their secret files live:
+
+```json
+{
+  "schema_version": 1,
+  "backends": { "openrouter": { "secrets_file": "~/.secrets/dispatch.env" } },
+  "profiles": { "aws": { "AWS_ACCESS_KEY_ID": "~/.secrets/aws.env" } }
+}
+```
+
+A backend entry's `secrets_file` is a path, or `null` for a backend that needs no key. A leading `~/`
+expands against this host's home directory; every other path must be absolute. Backend and profile
+names in `host.json` are shared by every repo on this host: one name means one secrets file, for every
+repo that dispatches here.
+
+`check-environment --dir "$MY_REPO"` reports this file's path, whether it exists, and -- compared
+against that repo's own `wiki/.dispatch/` tables -- every backend and profile it does not yet cover, so
+you can see what to add before relying on it.
+
 ## Remove
 
 Move `wiki/.dispatch/` out of `wiki/`, then sync. Move it, do not delete it: it holds the config tables
@@ -72,12 +107,13 @@ dispatch config is repo-local, under the consuming repo's own `wiki/.dispatch/`.
 Probe bubblewrap/container/writability facts before your first dispatch:
 
 ```
-npm run dispatch -- check-environment
+npm run dispatch -- check-environment --dir "$MY_REPO"
 ```
 
 `dispatch` gates every call on the same live bubblewrap probe (does the binary run, does a
 `--unshare-user` round trip succeed); `check-environment` runs that identical probe on demand plus
-informational container detection so you can see what a real `dispatch` call will do on this host.
+informational container detection and the host-config coverage report above, so you can see what a
+real `dispatch` call will do on this host.
 
 If a host cannot satisfy the required bubblewrap capability, the right response depends on the host. On
 a **shared / multi-tenant** host (workstation, shared VM), treat it as a host problem: the kernel sandbox
