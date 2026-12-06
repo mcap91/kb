@@ -1,6 +1,6 @@
 /**
- * `removeClone` and `sweepOrphanClones` share WK-0372 s1's shared remover
- * (`removeTree`): a read-only folder inside a clone no longer fails the
+ * `removeClone` and `sweepOrphanClones` share the remove-tree.ts shared
+ * remover (`removeTree`): a read-only folder inside a clone no longer fails the
  * removal, and the sweep keeps going past an entry it cannot remove instead
  * of aborting the whole pass (the old bash scripts' failure modes). Skip the
  * permission tests when running as root (mode bits are ignored for uid 0),

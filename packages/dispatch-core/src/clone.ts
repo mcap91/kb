@@ -248,10 +248,10 @@ function checkClonePathStructure(resolvedPath: string): { safe: true } | { safe:
  * "removed it" and doesn't start now. Any other check failure refuses the
  * deletion with an error Result; it never throws.
  *
- * Deletion itself is `removeTree` (shared remover, WK-0372 s1): it makes
- * read-only real directories writable and retries once, so a clone holding a
- * folder a worker left read-only still comes out in one pass instead of
- * failing the whole removal.
+ * Deletion itself is the shared remover `removeTree` in remove-tree.ts: it
+ * makes read-only real directories writable and retries once, so a clone
+ * holding a folder a worker left read-only still comes out in one pass
+ * instead of failing the whole removal.
  */
 export async function removeClone(clonePath: string): Promise<DispatchResult<void>> {
   const trimmed = clonePath.trim();
@@ -300,8 +300,8 @@ export async function removeClone(clonePath: string): Promise<DispatchResult<voi
  * with `.`, and that `lstat` (never following a symlink) reports as a real
  * directory — a symlink under the root is left alone, since `createClone`
  * only ever makes real directories there. An entry past the threshold is
- * removed with `removeTree` (WK-0372 s1's shared remover, which makes
- * read-only folders writable before retrying). Removal failures do not stop
+ * removed with the shared remover `removeTree` in remove-tree.ts (which
+ * makes read-only folders writable before retrying). Removal failures do not stop
  * the pass: every selected entry is attempted, and a failure is recorded in
  * `skipped` rather than aborting the remaining entries (replacing the old
  * `set -euo pipefail` bash sweep, which stopped at the first one it could
