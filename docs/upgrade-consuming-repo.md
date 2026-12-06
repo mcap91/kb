@@ -69,10 +69,15 @@ back in after.
 
 The managed block carries the kb-wiki section always. While the planning layer is active
 (`init-planning`, or `wiki/.dispatch/` present), the block carries a pointer to
-`docs/engineering_guidelines.md` — the engineering rules themselves live in that doc, written and
-overwritten by `sync-contract`/`bootstrap`, not in the block — plus the roles section. The kb-dispatch
-section appears on the next sync after `init-dispatch` has created `wiki/.dispatch/` — removing that
-directory removes the section (and the `.mcp.json` `kb-dispatch` entry) on the next sync.
+`docs/engineering_guidelines.md` — the engineering rules themselves live in that doc — plus the roles
+section. The kb-dispatch section appears on the next sync after `init-dispatch` has created
+`wiki/.dispatch/` — removing that directory removes the section (and the `.mcp.json` `kb-dispatch` entry)
+on the next sync.
+
+kb owns only the marked block of `docs/engineering_guidelines.md`. The repo's own engineering rules go in
+that file after the end marker, where sync never writes. Do not quote the marker lines themselves in your
+own text there, since a quoted marker turns the file into a conflict that sync leaves unchanged and
+reports as a warning.
 
 The repo's own rules, its environment registry, and its where-code-goes map live outside the markers, in
 the repo's own `AGENTS.md`/`CLAUDE.md` content. kb never reads or writes that text.
@@ -87,8 +92,9 @@ the repo's own `AGENTS.md`/`CLAUDE.md` content. kb never reads or writes that te
 - with the planning layer active, copies every `contract/skills/<name>/` folder into
   `.claude/skills/<name>/` and `.agents/skills/<name>/`, whole-file overwrite (same pattern as record
   templates — see "Skill Delivery" below)
-- with the planning layer active, writes `docs/engineering_guidelines.md`, whole-file overwrite
-  (same pattern as record templates and skills)
+- with the planning layer active, writes kb's block of `docs/engineering_guidelines.md` and leaves the
+  rest of the file alone; an unmarked copy that differs from kb's text, or a file with unmatched markers,
+  is left unchanged and reported as a warning
 - with the dispatch layer active, writes `docs/parallel_tests.md`, whole-file overwrite (same pattern)
 - preserves existing `wiki/.id-state.json` counters and allocations
 - adds missing allocator entries

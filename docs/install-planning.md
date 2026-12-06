@@ -4,7 +4,8 @@ The planning layer adds kb's planning machinery to a repo that already has the w
 ([adoption.md](./adoption.md)):
 
 - `docs/engineering_guidelines.md` (the engineering rules); the managed block of
-  `AGENTS.md`/`CLAUDE.md` carries a pointer to it, plus the roles section
+  `AGENTS.md`/`CLAUDE.md` carries a pointer to it, plus the roles section. kb owns only the marked block of
+  that file; the repo's own engineering rules go after the end marker
 - the planner role: `/planner` in Claude Code (`.claude/commands/planner.md`), `$planner` in Codex
   (`.agents/skills/planner/`)
 - the resolve skill: `/resolve` in Claude Code (`.claude/skills/resolve/`), `$resolve` in Codex
