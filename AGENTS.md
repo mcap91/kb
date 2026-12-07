@@ -81,26 +81,29 @@ plans and builds anything: when you ask "how should I approach this?", the answe
 
 This document is the primary reference for any agent session working in the `kb` repository. Read it before making changes.
 
-## Session budget — check before launching work (operator rule 2026-12-06)
+## Session budget surface
 
-The statusline hook writes `.agent-runs/context/statusline-last.json` on every prompt in this repo. It is the
-one live budget surface a session can read. Check it before launching a headless seat, a dispatch chain, or
-any long run, and whenever the operator asks where the budget stands:
+**Where:** `.agent-runs/context/statusline-last.json`. **What:** the statusline hook rewrites it on every
+prompt in this repo; it is the one live budget surface a session can read. The other files in
+`.agent-runs/context/` are stale one-off captures; ignore them.
+
+**How:**
 
 ```
 jq '{five_hour: .rate_limits.five_hour, seven_day: .rate_limits.seven_day, context_pct: .context_window.used_percentage, cost_usd: .cost.total_cost_usd}' .agent-runs/context/statusline-last.json
 ```
 
-- `rate_limits.five_hour.used_percentage` is the operator's subscription window; `resets_at` is epoch seconds
-  (`date -d @<n>`). At 80%: finish in-flight chains, launch nothing speculative. At 94%: launch no new work;
-  checkpoint gracefully into the wiki — update `wiki/dashboard/chain.md`'s Start-here block, leave precise
-  uncommitted notes in any mid-flight work record, and tell any running seat to checkpoint rather than retry.
-- `context_window.used_percentage` is this session's own context; `cost.total_cost_usd` is the session's
-  shadow cost (subscription runs are not billed per token; OpenRouter runs are).
-- The file reflects the last prompt render, so it can lag by minutes. The other files in
-  `.agent-runs/context/` are stale one-off captures; ignore them.
-- `.agent-runs/` stays runtime state: never commit it, never cite it as canonical history — durable numbers
-  go to the live capture records per the rules above.
+- `rate_limits.five_hour` / `rate_limits.seven_day`: the operator's subscription windows —
+  `used_percentage`, and `resets_at` in epoch seconds (`date -d @<n>`).
+- `context_window.used_percentage`: this session's own context.
+- `cost.total_cost_usd`: the session's shadow cost (subscription runs are not billed per token; OpenRouter
+  runs are).
+
+**Why:** headless seats and dispatch chains spend from the same windows as the session. Read this surface
+before a launch and whenever the operator asks where the budget stands, and report the numbers. The
+thresholds — when to stop launching, when to checkpoint — are the operator's call, set in session, never
+recorded here. The file reflects the last prompt render, so it can lag by minutes. `.agent-runs/` stays
+runtime state: never commit it; durable numbers go to the live capture records per the rules above.
 
 ## Project Summary
 
