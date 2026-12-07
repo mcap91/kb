@@ -310,7 +310,16 @@ seat tokens, worker tokens and cost, fix-ups, operator messages, outcome); one r
 dispatch record; a yield row per review, redteam or spec-check in the yield record, tagging where each defect
 came from (spec, code, or the seat itself); any new failure class to the failure record's intake. Which
 numbers a row carries, and where each comes from, is defined in `docs/run-metrics.md` — read it before the
-close-out, and put a new metric there, never in the row. Link the work item and the capture records to each
+close-out, and put a new metric there, never in the row.
+
+An interactive seat session (overseer, planner or orchestrator run with the operator in session, including
+a fresh session launched with a pasted scope prompt) closes out the same way when its chain ends, with the
+same four records. Seat token figures come from the session transcript's own usage sums — output,
+cache-write, cache-read, api calls — never from the harness "subagent total", whose composition is
+undocumented and matches no transcript sum. Capture at close-out, while the transcript is at hand;
+backfilling older sessions is its own work item, not part of any close-out. These records are what later
+evals and benchmarks read — headless against interactive, dispatch against none, seat chain against a
+single agent; a session that is not captured cannot enter any of those comparisons. Link the work item and the capture records to each
 other (`related`), so the next session reaches the evidence from either end. Why: these runs are the operating evidence the autoshop design is judged on — an unrecorded run
 is a run that never happened, and a row that no record links to is one a future agent will not find.
 
