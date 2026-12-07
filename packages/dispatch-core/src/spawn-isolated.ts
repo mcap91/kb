@@ -32,7 +32,11 @@ const DEFAULT_MAX_CAPTURE_BYTES = 1_048_576;
 const DEFAULT_MAX_STDERR_BYTES = 4_096;
 // chassis: workspace-agent-launch-core.mjs:163 (DEFAULT_STREAM_DRAIN_TIMEOUT_MS).
 const DEFAULT_STREAM_DRAIN_MS = 2_000;
-// kb's own default (chassis leaves killTimeoutMs null/caller-set) — 30 min worker budget.
+// kb's own default (chassis leaves killTimeoutMs null/caller-set) — 30 min
+// worker budget. The pipeline always passes its own effective watchdog bound
+// (repo-config.ts's limits.json resolution), so this default only applies to
+// a caller that invokes spawnIsolated directly (tests, or a future
+// non-pipeline caller).
 const DEFAULT_TIMEOUT_MS = 1_800_000;
 // fd 0-2 are the child's own stdio; injected files start at fd 3 (jail.ts's buildBwrapPlan numbers them the same way).
 const INJECTED_FILE_BASE_FD = 3;
@@ -88,6 +92,17 @@ export interface SpawnResult {
   truncated: boolean;
   timedOut: boolean;
   streamDrainTimedOut: boolean;
+  /**
+   * Set to `true` only when group teardown's own fallback timer
+   * fired with no `exit` event ever observed (no SIGKILL reaped the process
+   * within `groupTeardown.killGraceMs` of the second grace period) — the
+   * worker's own exit was never confirmed, only bwrap's. Absent (never
+   * `false`) everywhere else, including when this same fallback timer fires
+   * after `exit` WAS seen but the stdout/stderr streams had not yet closed
+   * (a confirmed exit, just a slow stream) — absence means the exit was
+   * observed.
+   */
+  teardownExhausted?: boolean;
 }
 
 /** Bounded streaming accumulator — HEAD-capped: stop retaining once `cap` bytes are collected; `truncated` flags that more arrived. Mirrors chassis's createBoundedCapture (workspace-agent-launch-core.mjs:334-378), used there for both stdout and stderr. */
@@ -297,6 +312,7 @@ export async function spawnIsolated(
     let settled = false;
     let timedOut = false;
     let streamDrainTimedOut = false;
+    let teardownExhausted = false;
     let killTimer: NodeJS.Timeout | null = null;
     let drainTimer: NodeJS.Timeout | null = null;
     let teardownTimer: NodeJS.Timeout | null = null;
@@ -349,6 +365,7 @@ export async function spawnIsolated(
         truncated: stdoutCapture.truncated || stderrCapture.truncated,
         timedOut,
         streamDrainTimedOut,
+        ...(teardownExhausted ? { teardownExhausted: true as const } : {}),
       };
       // The log stream ends HERE, after the tail flush, never on the child's
       // stdout 'close'. Resolve once that end is on disk (finish or, on a
@@ -450,6 +467,11 @@ export async function spawnIsolated(
           signalGroup('SIGKILL');
           teardownTimer = setTimeout(() => {
             teardownTimer = null;
+            // No `exit` event ever arrived — the worker's own exit was never
+            // confirmed, only bwrap's (see SpawnResult.teardownExhausted's
+            // doc). When `exitInfo` is already set, `exit` WAS seen and this
+            // fallback is only closing out slow streams — a confirmed exit.
+            if (exitInfo === null) teardownExhausted = true;
             exitInfo = exitInfo ?? { code: null, signal: null };
             child.stdout?.destroy();
             child.stderr?.destroy();

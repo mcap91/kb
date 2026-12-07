@@ -121,10 +121,14 @@ export interface V2RunState {
   error_detail?: string | null;
   /** WK-0244/WK-0260: watchdog-kill diagnostics (record AC4) — the effective per-HO timeout in effect at the kill, in seconds. Present only on a watchdog-timeout terminal write; absent for every other outcome. */
   configured_limit_secs?: number;
-  /** WK-0244/WK-0260: elapsed seconds between `started_at` and the kill. Present only alongside `configured_limit_secs`. */
+  /** Elapsed seconds between `started_at` and this terminal write, not between `started_at` and the watchdog firing — a salvage attempt (below) runs between the two, so on a killed run this includes the salvage time. Present only alongside `configured_limit_secs`. */
   elapsed_secs?: number;
   /** WK-0244/WK-0260: age in seconds of the last `heartbeat_at` at the moment of the kill, before this terminal write's own `heartbeat_at` touch-up. Present only alongside `configured_limit_secs`. */
   heartbeat_age_secs?: number;
+  /** The watchdog-kill salvage outcome (pipeline.ts's `SalvageStatus`). Present only alongside `configured_limit_secs`. */
+  salvage_status?: string;
+  /** The salvage branch (`salvage/<handoff id>/<run id>`) when `salvage_status` is `saved`; `null` otherwise. Present only alongside `configured_limit_secs`. */
+  salvage_branch?: string | null;
 }
 
 export interface ControllerArgv {
@@ -221,6 +225,9 @@ export interface TerminalFields {
   configured_limit_secs?: number;
   elapsed_secs?: number;
   heartbeat_age_secs?: number;
+  /** The watchdog-kill salvage outcome and branch — see `V2RunState`'s doc. Omitted, like the three kill fields above, when not applicable. */
+  salvage_status?: string;
+  salvage_branch?: string | null;
 }
 
 /**
@@ -268,6 +275,22 @@ function extractConfiguredLimitSecs(detail: unknown): number | null {
   if (typeof detail !== 'object' || detail === null || !('configured_limit_secs' in detail)) return null;
   const { configured_limit_secs } = detail as { configured_limit_secs: unknown };
   return typeof configured_limit_secs === 'number' ? configured_limit_secs : null;
+}
+
+/**
+ * Extract the watchdog-kill salvage outcome from a `fail()`
+ * call's `detail` payload — `handleWatchdogKill` (pipeline.ts) merges
+ * `salvage_status`/`salvage_branch` onto every watchdog-timeout detail, the
+ * same object `extractConfiguredLimitSecs` above duck-types. Only consulted
+ * once `extractConfiguredLimitSecs` has already confirmed this is a
+ * watchdog kill, so a missing/malformed value here (which should not
+ * happen) degrades to both fields staying absent rather than throwing.
+ */
+function extractSalvageFields(detail: unknown): { status: string; branch: string | null } | null {
+  if (typeof detail !== 'object' || detail === null || !('salvage_status' in detail)) return null;
+  const { salvage_status, salvage_branch } = detail as { salvage_status: unknown; salvage_branch: unknown };
+  if (typeof salvage_status !== 'string') return null;
+  return { status: salvage_status, branch: typeof salvage_branch === 'string' ? salvage_branch : null };
 }
 
 /** Whole seconds between two ISO timestamps, `later` minus `earlier`. */
@@ -339,6 +362,11 @@ export function deriveTerminalFields(
       terminal.configured_limit_secs = configuredLimitSecs;
       terminal.elapsed_secs = secondsBetween(timing.startedAt, timing.now);
       terminal.heartbeat_age_secs = secondsBetween(timing.heartbeatAt, timing.now);
+      const salvage = extractSalvageFields(result.detail);
+      if (salvage !== null) {
+        terminal.salvage_status = salvage.status;
+        terminal.salvage_branch = salvage.branch;
+      }
     }
     return terminal;
   }
@@ -502,6 +530,8 @@ async function main(): Promise<void> {
       configured_limit_secs: terminal.configured_limit_secs,
       elapsed_secs: terminal.elapsed_secs,
       heartbeat_age_secs: terminal.heartbeat_age_secs,
+      salvage_status: terminal.salvage_status,
+      salvage_branch: terminal.salvage_branch,
     });
     // Await the chain so the terminal write completes before exit — an
     // in-flight heartbeat write that started before shuttingDown=true will

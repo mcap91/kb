@@ -505,7 +505,33 @@ describe('deriveTerminalFields', () => {
     });
   });
 
-  it('a non-timeout failure carries none of the three AC4 fields, even when timing is supplied', () => {
+  it('a watchdog-kill detail carrying salvage_status/salvage_branch returns both alongside the three AC4 fields', () => {
+    const result: DispatchResult<DispatchResult2> = fail(
+      'PIPELINE_FAILED',
+      'Worker timed out after 3600s (watchdog fired). Work so far is saved on branch salvage/HO-0001/RUN-abc; it never merges.',
+      {
+        stdout: '',
+        stderr: '',
+        exitCode: null,
+        signal: 'SIGTERM',
+        truncated: false,
+        timedOut: true,
+        streamDrainTimedOut: false,
+        configured_limit_secs: 3600,
+        salvage_status: 'saved',
+        salvage_branch: 'salvage/HO-0001/RUN-abc',
+      },
+    );
+    const terminal = deriveTerminalFields(result, null, {
+      startedAt: '2026-11-12T00:00:00.000Z',
+      heartbeatAt: '2026-11-12T00:58:00.000Z',
+      now: '2026-11-12T01:00:00.000Z',
+    });
+    expect(terminal.salvage_status).toBe('saved');
+    expect(terminal.salvage_branch).toBe('salvage/HO-0001/RUN-abc');
+  });
+
+  it('a non-timeout failure carries none of the three AC4 fields nor the two salvage fields, even when timing is supplied', () => {
     const result: DispatchResult<DispatchResult2> = fail('PREFLIGHT_FAILED', 'bwrap userns unavailable');
     const terminal = deriveTerminalFields(result, null, {
       startedAt: '2026-11-12T00:00:00.000Z',
@@ -515,6 +541,8 @@ describe('deriveTerminalFields', () => {
     expect(terminal).not.toHaveProperty('configured_limit_secs');
     expect(terminal).not.toHaveProperty('elapsed_secs');
     expect(terminal).not.toHaveProperty('heartbeat_age_secs');
+    expect(terminal).not.toHaveProperty('salvage_status');
+    expect(terminal).not.toHaveProperty('salvage_branch');
   });
 });
 

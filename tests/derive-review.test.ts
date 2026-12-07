@@ -30,7 +30,7 @@ import { bootstrap } from '@kb/wiki-core';
 import { checkAdmission } from '../packages/dispatch-core/src/admission.js';
 import { createHandoff } from '../packages/dispatch-core/src/create-handoff.js';
 import type { CreateHandoffOpts } from '../packages/dispatch-core/src/types.js';
-import { deriveReview } from '../packages/dispatch-core/src/derive-review.js';
+import { deriveReview, walkChain } from '../packages/dispatch-core/src/derive-review.js';
 import { mergeDelivery } from '../packages/dispatch-core/src/merge-delivery.js';
 import { parseHandoff } from '../packages/dispatch-core/src/ho.js';
 import { SLICE_ID, sliceWorkItemText } from './helpers/slice-fixture.js';
@@ -1327,5 +1327,47 @@ describe('deriveReview: a review after a finished review covers only the fix-up'
       reviews: { review_id: string }[];
     };
     expect(record.reviews.map((r) => r.review_id).sort()).toEqual([first.data.reviewId, second.data.reviewId].sort());
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Regression: walkChain already refuses a commit whose subject is not
+// `dispatch: HO-XXXX` (DISPATCH_COMMIT_SUBJECT) — no production change
+// needed for this to hold; this pins the gate against the subject shape a
+// salvage land uses instead.
+// ---------------------------------------------------------------------------
+
+describe('walkChain refuses a salvage-subject commit in the range', () => {
+  let tempDir: string;
+
+  beforeEach(async () => {
+    tempDir = await mkdtemp(join(tmpdir(), 'kb-walkchain-salvage-'));
+    execFileSync('git', ['init', '-q'], { cwd: tempDir });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: tempDir });
+    execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: tempDir });
+    await writeFile(join(tempDir, 'README.md'), 'fixture\n', 'utf-8');
+    execFileSync('git', ['add', '-A'], { cwd: tempDir });
+    execFileSync('git', ['commit', '-q', '-m', 'base'], { cwd: tempDir });
+  });
+
+  afterEach(async () => {
+    await rm(tempDir, { recursive: true, force: true });
+  });
+
+  it('refuses BAD_RECORD naming the salvage subject', async () => {
+    const handoffId = 'HO-9321';
+    const runId = 'RUN-abc';
+    execFileSync('git', ['checkout', '-q', '-b', `dispatch/${handoffId}`], { cwd: tempDir });
+    await writeFile(join(tempDir, 'partial.ts'), 'export const partial = 1;\n', 'utf-8');
+    execFileSync('git', ['add', '-A'], { cwd: tempDir });
+    execFileSync('git', ['commit', '-q', '-m', `salvage: ${handoffId} ${runId}`], { cwd: tempDir });
+    execFileSync('git', ['checkout', '-q', 'master'], { cwd: tempDir });
+
+    const result = await walkChain(tempDir, `dispatch/${handoffId}`, handoffId);
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('BAD_RECORD');
+    expect(result.message).toContain(`salvage: ${handoffId} ${runId}`);
   });
 });

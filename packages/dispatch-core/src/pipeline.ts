@@ -33,7 +33,7 @@ import { fileURLToPath } from 'node:url';
 
 import type { DispatchResult } from './errors.js';
 import { ok, fail } from './errors.js';
-import { parseHandoff } from './ho.js';
+import { parseHandoff, type Handoff } from './ho.js';
 import { checkAdmission, checkWriteScopeEntryShape } from './admission.js';
 import {
   resolveModelFromConfig,
@@ -144,6 +144,14 @@ const TIMEOUT_LIMIT_SOURCE_PHRASE: Record<TimeoutLimitSource, string> = {
   repo_default: 'limits.json default_worker_timeout_secs',
   built_in: 'built-in default',
 };
+
+/**
+ * Group-teardown grace period for the worker's kill timer —
+ * spawn-isolated.ts's `SpawnIsolatedOpts.groupTeardown.killGraceMs`: how long
+ * each of the SIGTERM and SIGKILL phases waits for a real `exit` before
+ * escalating/giving up.
+ */
+const WORKER_KILL_GRACE_MS = 5_000;
 
 /**
  * Bounded wait for the host-side tunnel forwarder to exit after being
@@ -269,6 +277,220 @@ async function writeQuarantineDiff(opts: {
     return fail('CAPTURE_FAILED', `Failed to write quarantine diff: ${quarantinePath}`, err);
   }
   return ok(quarantinePath);
+}
+
+/**
+ * The six outcomes a watchdog-kill salvage attempt (`salvageClone` below) can
+ * report — merged into a kill's `fail()` detail as `salvage_status`, and
+ * named in the kill message's trailing salvage sentence. A
+ * salvage branch is evidence and recovery material: it never merges
+ * (merge-delivery.ts step 1; admission.ts's `base_ref` gate refuses anything
+ * outside `dispatch/`).
+ */
+export type SalvageStatus = 'saved' | 'no_delta' | 'refused_out_of_scope' | 'secret_in_diff' | 'skipped_advisory' | 'failed';
+
+interface SalvageResult {
+  status: SalvageStatus;
+  /** Set only when `status` is `saved`. */
+  branch: string | null;
+  /** Set only when `status` is `failed`. */
+  cause?: string;
+}
+
+/**
+ * Stage the clone's uncommitted working tree through the same stage ->
+ * check -> land protocol delivery.ts's implement branch uses, and land it on
+ * `salvage/<handoffId>/<runId>` instead of `dispatch/<handoffId>` — never a
+ * branch anything merges. Called only from the watchdog kill helper below,
+ * before the clone is torn down: the worker cannot commit (`.git` is
+ * read-only in the jail), so this is the only way a killed run's unfinished
+ * work survives past clone removal. The gate is all-or-nothing, like
+ * delivery: a gitlink, an out-of-scope path, or a granted credential value
+ * anywhere in the diff means no branch — the quarantine diff in the run dir
+ * (scrubbed) still holds the changes. Never throws.
+ */
+async function salvageClone(opts: {
+  dir: string;
+  clonePath: string;
+  baseSha: string;
+  attrSha: string;
+  writeScope: string[];
+  skeletonPaths: string[];
+  secretValues: ReadonlyArray<SecretValue>;
+  runDir: string;
+  handoffId: string;
+  runId: string;
+  mode: string;
+}): Promise<SalvageResult> {
+  const failed = (cause: string): SalvageResult => {
+    process.stderr.write(`[salvage] ${opts.handoffId} ${opts.runId}: failed: ${cause}\n`);
+    return { status: 'failed', branch: null, cause };
+  };
+
+  // code_review/redteam/research grant no write authority at all (delivery.ts's
+  // advisory branch, step 16 above) — there is never anything of this worker's
+  // own to salvage beyond what admission already refused it the ability to write.
+  if (opts.mode !== 'implement') {
+    return { status: 'skipped_advisory', branch: null };
+  }
+
+  const stageRun = await runStageScript({
+    clonePath: opts.clonePath,
+    baseSha: opts.baseSha,
+    attrSha: opts.attrSha,
+    writeScope: opts.writeScope,
+    skeletonPaths: opts.skeletonPaths,
+    secretValues: opts.secretValues,
+  });
+  if (!stageRun.ok) return failed(stageRun.message);
+  const { stage } = stageRun;
+
+  const verdict = classifyStage(stage, opts.writeScope);
+  if (verdict.kind === 'no_delta') {
+    return { status: 'no_delta', branch: null };
+  }
+  if (verdict.kind === 'gitlink' || verdict.kind === 'out_of_scope') {
+    const quarantine = await writeQuarantineDiff({
+      secretValues: opts.secretValues,
+      runDir: opts.runDir,
+      clonePath: opts.clonePath,
+      baseSha: opts.baseSha,
+      attrSha: opts.attrSha,
+      tree: stage.tree,
+    });
+    if (!quarantine.ok) return failed(quarantine.message);
+    return { status: 'refused_out_of_scope', branch: null };
+  }
+  if (verdict.kind === 'secret_in_diff') {
+    const quarantine = await writeQuarantineDiff({
+      secretValues: opts.secretValues,
+      runDir: opts.runDir,
+      clonePath: opts.clonePath,
+      baseSha: opts.baseSha,
+      attrSha: opts.attrSha,
+      tree: stage.tree,
+    });
+    if (!quarantine.ok) return failed(quarantine.message);
+    return { status: 'secret_in_diff', branch: null };
+  }
+
+  // clean: land on the salvage branch, never dispatch/<handoffId>.
+  const branch = `salvage/${opts.handoffId}/${opts.runId}`;
+  const landScript = buildLandScript({
+    clonePath: opts.clonePath,
+    motherRepoWsl: opts.dir,
+    handoffId: opts.handoffId,
+    baseSha: opts.baseSha,
+    attrSha: opts.attrSha,
+    tree: stage.tree,
+    branch,
+    message: `salvage: ${opts.handoffId} ${opts.runId}`,
+  });
+  const landExec = await execBash({ scriptContent: landScript.scriptContent, timeoutMs: 120_000 });
+  if (!landExec.ok) return failed('salvage land script failed to run');
+  if (landExec.data.exitCode !== 0) return failed(`salvage land script exited with code ${landExec.data.exitCode}`);
+  const land = parseLandOutput(landExec.data.stdout);
+  if (!land.ok) return failed(land.message);
+  if (land.outcome.status === 'delivered') return { status: 'saved', branch };
+  if (land.outcome.status === 'idempotent') return failed('salvage land script reported IDEMPOTENT for a fresh salvage branch');
+  return failed(`salvage land script reported CONFLICT (existing tree ${land.outcome.existingTree})`);
+}
+
+/**
+ * The one place a watchdog kill becomes a `fail()` result: every
+ * watchdog-timeout call site in pipeline.ts funnels through here, so
+ * the message text, the salvage attempt, and the detail merge can never
+ * drift between the four sites (plus the pi agent_end/teardownExhausted
+ * site). `noParseableOutput` is set only by the one pi site whose text reads
+ * "no parseable output"; the other sites omit it. `markKeepClone` is the
+ * caller's `() => { keepClone = true; }` closure (`runDispatchCore`'s own
+ * `let`), set when `removeClone` must not run on this clone yet.
+ *
+ * `spawnData.teardownExhausted` (spawn-isolated.ts) means the group-teardown
+ * fallback fired with no `exit` event ever observed — bwrap itself may be
+ * gone, but the worker's own exit was never confirmed, so staging a clone a
+ * process might still be writing to is exactly the case `teardownExhausted`
+ * exists to stop: `salvageClone` is not called at all, the clone is kept
+ * (the caller never calls `removeClone` on it — the 24h orphan sweep removes
+ * it later), and the kill message's salvage sentence is the fixed text below
+ * rather than anything `salvageClone` could have reported.
+ */
+async function handleWatchdogKill(opts: {
+  siteDetail: Record<string, unknown>;
+  noParseableOutput?: boolean;
+  spawnData: SpawnResult;
+  dir: string;
+  clonePath: string;
+  baseSha: string;
+  attrSha: string;
+  handoff: Handoff;
+  createdSkeletonPaths: string[];
+  secretValues: ReadonlyArray<SecretValue>;
+  runDir: string;
+  runId: string;
+  effectiveTimeoutSecs: number;
+  timeoutLimitSource: TimeoutLimitSource;
+  markKeepClone: () => void;
+}): Promise<DispatchResult<never>> {
+  const limitPhrase = TIMEOUT_LIMIT_SOURCE_PHRASE[opts.timeoutLimitSource];
+  const watchdogClause = opts.noParseableOutput
+    ? `watchdog fired; no parseable output; limit from ${limitPhrase}`
+    : `watchdog fired; limit from ${limitPhrase}`;
+  const baseMessage =
+    `Worker timed out after ${opts.effectiveTimeoutSecs}s (${watchdogClause}). ` +
+    `Raise it with timeout_secs on the handoff; the operator cap is max_worker_timeout_secs in wiki/.dispatch/limits.json.`;
+
+  let salvageStatus: SalvageStatus;
+  let salvageBranch: string | null;
+  let salvageSentence: string;
+  if (opts.spawnData.teardownExhausted) {
+    opts.markKeepClone();
+    salvageStatus = 'failed';
+    salvageBranch = null;
+    salvageSentence = ' Work not saved: worker exit not confirmed; the clone was kept.';
+  } else {
+    const salvage = await salvageClone({
+      dir: opts.dir,
+      clonePath: opts.clonePath,
+      baseSha: opts.baseSha,
+      attrSha: opts.attrSha,
+      writeScope: opts.handoff.write_scope,
+      skeletonPaths: opts.createdSkeletonPaths,
+      secretValues: opts.secretValues,
+      runDir: opts.runDir,
+      handoffId: opts.handoff.id,
+      runId: opts.runId,
+      mode: opts.handoff.mode,
+    });
+    salvageStatus = salvage.status;
+    salvageBranch = salvage.branch;
+    switch (salvage.status) {
+      case 'saved':
+        salvageSentence = ` Work so far is saved on branch ${salvage.branch}; it never merges.`;
+        break;
+      case 'no_delta':
+        salvageSentence = ' Nothing to save: the clone had no changes.';
+        break;
+      case 'refused_out_of_scope':
+      case 'secret_in_diff':
+        salvageSentence = ` Work not saved (${salvage.status}); see quarantine.diff in the run dir.`;
+        break;
+      case 'skipped_advisory':
+        salvageSentence = ` Nothing to save for a ${opts.handoff.mode} handoff.`;
+        break;
+      case 'failed':
+        salvageSentence = ` Work not saved: ${salvage.cause}.`;
+        break;
+    }
+  }
+
+  return fail('PIPELINE_FAILED', `${baseMessage}${salvageSentence}`, {
+    ...opts.siteDetail,
+    configured_limit_secs: opts.effectiveTimeoutSecs,
+    limit_source: opts.timeoutLimitSource,
+    salvage_status: salvageStatus,
+    salvage_branch: salvageBranch,
+  });
 }
 
 /**
@@ -1417,6 +1639,14 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
     return cancelCleanupPromise;
   };
 
+  // Set only on the `teardownExhausted` watchdog-kill path (via
+  // `handleWatchdogKill`'s `markKeepClone` closure) — a worker exit the
+  // group-teardown fallback never confirmed, so removing the clone here
+  // could race with a process that may still be writing to it. The outer
+  // `finally` skips `removeClone` when this is true; the 24h orphan sweep
+  // (clone.ts's `sweepOrphanClones`) removes it later instead.
+  let keepClone = false;
+
   try {
     // 9b. Pre-create skeleton for write_scope sparse binds — bwrap cannot
     // mkdir a new path under a ro-bound root (jail.ts's own module doc), so
@@ -1911,7 +2141,12 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
     let spawnData: SpawnResult;
     try {
       logVerbose(verbose, `invoking ${canonicalModel} via bwrap+pi`);
-      const spawnResult = await spawnIsolated(plan, { timeoutMs: effectiveTimeoutMs, stdoutLogPath: join(runDir, 'worker-output.log'), secretValues: ctx.secretValues });
+      const spawnResult = await spawnIsolated(plan, {
+        timeoutMs: effectiveTimeoutMs,
+        stdoutLogPath: join(runDir, 'worker-output.log'),
+        secretValues: ctx.secretValues,
+        groupTeardown: { killGraceMs: WORKER_KILL_GRACE_MS },
+      });
       if (!spawnResult.ok) return spawnResult;
       spawnData = spawnResult.data;
     } finally {
@@ -1935,6 +2170,10 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
     // granted value to a mount and then fails is still caught. A hit, an
     // over-cap mount, or a scan error fails the run with `DELIVERY_FAILED`.
     logVerbose(verbose, 'scanning export_mounts for granted values');
+    // A failed export-mount scan never reaches the watchdog-kill
+    // salvage helper below — it signals a leaked value or an over-cap
+    // overflow, so nothing more is copied out of this run, salvage branch
+    // included.
     const mountScan = await collectMountWrites(handoff.export_mounts, runStartTime, ctx.secretValues);
     if (!mountScan.ok) return mountScan;
     const mountWrites = mountScan.data;
@@ -1987,6 +2226,8 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
     try {
       piOutputContent = await readFile(piOutputLogPath, 'utf8');
     } catch (err) {
+      // Likewise never salvaged — this is an I/O fault reading
+      // the pipeline's own capture file, not a worker-timeout path.
       return fail('PIPELINE_FAILED', `Failed to read worker-output.log: ${piOutputLogPath}`, err);
     }
 
@@ -2002,17 +2243,55 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
     let stopReason: string | undefined;
     let accumulatedText: string | undefined;
 
+    // Shared fields for every `handleWatchdogKill` call below —
+    // only `siteDetail` (and, for one pi site, `noParseableOutput`) differ
+    // per site.
+    const watchdogKillOpts = {
+      spawnData,
+      dir,
+      clonePath,
+      baseSha: admission.data.baseSha,
+      attrSha: admission.data.attrSha,
+      handoff,
+      createdSkeletonPaths,
+      secretValues: ctx.secretValues,
+      runDir,
+      runId,
+      effectiveTimeoutSecs,
+      timeoutLimitSource,
+      markKeepClone: () => {
+        keepClone = true;
+      },
+    };
+
     if (model.family === 'pi') {
       const piParsed = parsePiOutput(piOutputContent);
       if (!piParsed.ok) {
         if (spawnData.timedOut) {
-          return fail('PIPELINE_FAILED', `Worker timed out after ${effectiveTimeoutSecs}s (watchdog fired; no parseable output; limit from ${TIMEOUT_LIMIT_SOURCE_PHRASE[timeoutLimitSource]}). Raise it with timeout_secs on the handoff; the operator cap is max_worker_timeout_secs in wiki/.dispatch/limits.json.`, { ...spawnData, configured_limit_secs: effectiveTimeoutSecs, limit_source: timeoutLimitSource });
+          return handleWatchdogKill({ ...watchdogKillOpts, siteDetail: { ...spawnData }, noParseableOutput: true });
         }
         return piParsed;
       }
 
       if (spawnData.timedOut && !piParsed.data.hasAgentEnd) {
-        return fail('PIPELINE_FAILED', `Worker timed out after ${effectiveTimeoutSecs}s (watchdog fired; limit from ${TIMEOUT_LIMIT_SOURCE_PHRASE[timeoutLimitSource]}). Raise it with timeout_secs on the handoff; the operator cap is max_worker_timeout_secs in wiki/.dispatch/limits.json.`, { timedOut: true, piOutcome: piParsed.data.outcome, configured_limit_secs: effectiveTimeoutSecs, limit_source: timeoutLimitSource });
+        return handleWatchdogKill({
+          ...watchdogKillOpts,
+          siteDetail: { timedOut: true, piOutcome: piParsed.data.outcome },
+        });
+      }
+
+      // The agent_end signal was seen, so the watchdog reaped pi after it had
+      // already finished (the pi#4303 post-completion flavor) — ordinarily
+      // recoverable. But when the spawn result carries `teardownExhausted`,
+      // the worker's own exit was never confirmed, only bwrap's — staging a
+      // clone a process may still be writing to is exactly the case
+      // `teardownExhausted` exists to stop, so this does not continue to
+      // delivery either; it is a kill too.
+      if (spawnData.timedOut && spawnData.teardownExhausted) {
+        return handleWatchdogKill({
+          ...watchdogKillOpts,
+          siteDetail: { timedOut: true, piOutcome: piParsed.data.outcome },
+        });
       }
 
       if (spawnData.timedOut) {
@@ -2041,7 +2320,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       accumulatedText = piParsed.data.accumulatedText;
     } else if (model.family === 'codex') {
       if (spawnData.timedOut) {
-        return fail('PIPELINE_FAILED', `Worker timed out after ${effectiveTimeoutSecs}s (watchdog fired; limit from ${TIMEOUT_LIMIT_SOURCE_PHRASE[timeoutLimitSource]}). Raise it with timeout_secs on the handoff; the operator cap is max_worker_timeout_secs in wiki/.dispatch/limits.json.`, { ...spawnData, configured_limit_secs: effectiveTimeoutSecs, limit_source: timeoutLimitSource });
+        return handleWatchdogKill({ ...watchdogKillOpts, siteDetail: { ...spawnData } });
       }
       const codexParsed = parseCodexOutput(piOutputContent);
       if (!codexParsed.ok) return codexParsed;
@@ -2065,7 +2344,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       stopReason = codexParsed.data.stopReason;
     } else {
       if (spawnData.timedOut) {
-        return fail('PIPELINE_FAILED', `Worker timed out after ${effectiveTimeoutSecs}s (watchdog fired; limit from ${TIMEOUT_LIMIT_SOURCE_PHRASE[timeoutLimitSource]}). Raise it with timeout_secs on the handoff; the operator cap is max_worker_timeout_secs in wiki/.dispatch/limits.json.`, { ...spawnData, configured_limit_secs: effectiveTimeoutSecs, limit_source: timeoutLimitSource });
+        return handleWatchdogKill({ ...watchdogKillOpts, siteDetail: { ...spawnData } });
       }
       const claudeParsed = parseClaudeOutput(piOutputContent);
       if (!claudeParsed.ok) return claudeParsed;
@@ -2420,7 +2699,11 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
     });
     // 21. Remove clone — best-effort; clone.ts's 24h orphan sweep is the
     // safety net if this itself fails to run (never rejects, but belt+suspenders).
-    await removeClone(clonePath).catch(() => undefined);
+    // Skipped when `keepClone` is set (a `teardownExhausted`
+    // watchdog kill) — the orphan sweep removes it later instead.
+    if (!keepClone) {
+      await removeClone(clonePath).catch(() => undefined);
+    }
   }
 }
 

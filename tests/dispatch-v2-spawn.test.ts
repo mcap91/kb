@@ -6,13 +6,13 @@
  * — a hand-rolled EventEmitter/stream fake would invent the shape of a real
  * ChildProcess (event ordering, the writable-stream semantics of stdio slots
  * above fd 2, real pipe-close timing) that this repo's evidence rule (DEC-0009)
- * says not to guess at, and no other test file here uses vi.mock — every test
- * below runs a REAL child process against a fake `bwrap` script placed first
- * on `PATH` via `plan.env` (mirrors dispatch-spawn.test.ts's real-executable
- * pattern). Confirmed against the real implementation before writing
- * assertions: dash/bash both defer trap execution while blocked in a
- * foreground `sleep`, so the kill-timer test uses `exec sleep N` (process-image
- * replacement, default SIGTERM disposition) instead of a trap handler.
+ * says not to guess at — every test below runs a REAL child process against a
+ * fake `bwrap` script placed first on `PATH` via `plan.env` (mirrors
+ * dispatch-spawn.test.ts's real-executable pattern). Confirmed against the
+ * real implementation before writing assertions: dash/bash both defer trap
+ * execution while blocked in a foreground `sleep`, so the kill-timer test
+ * uses `exec sleep N` (process-image replacement, default SIGTERM
+ * disposition) instead of a trap handler.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -198,6 +198,38 @@ describe.skipIf(process.platform === 'win32')('spawnIsolated (D6 Phase 3)', () =
       expect(isProcessAlive(pid)).toBe(false);
       // The orphaned descendant is reparented and reaped by init; allow that reap only a short window.
       expect(await waitUntil(() => !isProcessAlive(childPid), 300)).toBe(true);
+    });
+
+    // A confirmed real exit (the SIGKILL `exit` event, not the
+    // inner teardown timer's fallback) must never carry teardownExhausted —
+    // that field means "no exit event arrived at all", not "the kill escalated".
+    it('a confirmed real-exit SIGKILL kill carries no teardownExhausted, and the stdout log holds the line printed before the kill', async () => {
+      const pidFile = join(workDir, 'pid');
+      const stdoutLogPath = join(workDir, 'stdout.log');
+      await installFakeBwrap(
+        [
+          '#!/bin/sh',
+          "trap '' TERM",
+          'echo one-line-before-kill',
+          'echo $$ > "$PIDFILE"',
+          'while :; do sleep 0.05; done',
+          '',
+        ].join('\n'),
+      );
+
+      const result = await spawnIsolated(planWithFakeBwrap({ PIDFILE: pidFile }), {
+        timeoutMs: 300,
+        groupTeardown: { killGraceMs: 300 },
+        stdoutLogPath,
+      });
+
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      const pid = Number(readFileSync(pidFile, 'utf8').trim());
+      planted.push(pid);
+      expect(result.data.timedOut).toBe(true);
+      expect(result.data.teardownExhausted).toBeUndefined();
+      expect(readFileSync(stdoutLogPath, 'utf8')).toContain('one-line-before-kill');
     });
   });
 

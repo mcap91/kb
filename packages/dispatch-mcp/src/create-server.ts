@@ -137,7 +137,7 @@ export const REFERENCE = [
   '',
   '**`NO_VALIDATION_REGISTRY` refusal:** `merge-delivery` refuses because `wiki/.dispatch/validation.json` is absent or registers no command, so no test would run on the delivery; this needs operator action, so report it; the operator registers a command (shape in docs/dispatch-protocol.md "Host Validation Evidence") or instructs an override; an override merge reports `gate: "override"` and `validationSteps: 0`; never register a command or pass an override on your own judgment.',
   '',
-  "**Session hygiene:** at session end, verify `git branch --list 'dispatch/*'` is empty. Failed-run branches persist as crime scene until operator disposition.",
+  "**Session hygiene:** at session end, verify `git branch --list 'dispatch/*'` is empty, and check `git branch --list 'salvage/*'` too. Failed-run branches persist as crime scene until operator disposition; `salvage/*` branches likewise persist until the operator disposes of them — a salvage branch never merges on its own.",
   '',
   '**SaaS backends (codex/claude):** these function under `web:false` — each has a built-in vendor domain allowlist. Never set `web: true` just to make a SaaS family work.',
 ].join('\n');

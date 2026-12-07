@@ -732,12 +732,32 @@ export async function mergeDelivery(opts: MergeDeliveryOpts): Promise<DispatchRe
   const { dir, handoff_id } = opts;
   const branchName = `dispatch/${handoff_id}`;
 
-  // 1. Delivery branch must exist.
+  // 1. Delivery branch must exist. When it doesn't, check for a
+  // salvage branch of the same handoff — a salvage branch is evidence and
+  // recovery material; it never merges, so naming it here heads off a
+  // confused re-run of merge-delivery against the wrong branch.
   let branchSha: string;
   try {
     const { stdout } = await execFile('git', ['rev-parse', '--verify', `refs/heads/${branchName}^{commit}`], { cwd: dir });
     branchSha = stdout.trim();
   } catch {
+    let salvageBranches: string[] = [];
+    try {
+      const { stdout } = await execFile(
+        'git',
+        ['for-each-ref', '--format=%(refname:short)', `refs/heads/salvage/${handoff_id}/`],
+        { cwd: dir },
+      );
+      salvageBranches = stdout.split('\n').map((line) => line.trim()).filter((line) => line.length > 0);
+    } catch {
+      // Listing salvage branches is best-effort diagnostics; the branch-missing refusal below still fires either way.
+    }
+    if (salvageBranches.length > 0) {
+      return fail(
+        'BAD_RECORD',
+        `Branch ${branchName} does not exist, but salvage branch(es) ${salvageBranches.join(', ')} do. A salvage branch never merges; re-dispatch the handoff.`,
+      );
+    }
     return fail('BAD_RECORD', `Branch ${branchName} does not exist`);
   }
 

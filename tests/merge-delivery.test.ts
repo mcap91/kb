@@ -646,6 +646,32 @@ describe('mergeDelivery (WK-0132 Slice 3)', () => {
     expect(result.error).toBe('BAD_RECORD');
   });
 
+  // A salvage branch is evidence/recovery material, never a
+  // merge source — when dispatch/<id> is missing but salvage/<id>/* exists,
+  // step 1 names the salvage branch and says it never merges, instead of the
+  // generic "branch does not exist" message.
+  it('refuses BAD_RECORD naming the salvage branch when only a salvage branch exists for the handoff', async () => {
+    await writeAndCommit(
+      repoDir,
+      {
+        'wiki/handoffs/HO-0100.md': makeImplementHO('HO-0100', 'Implement thing that got watchdog-killed', 'WK-0004'),
+      },
+      'add implement HO (watchdog-killed, salvage only)',
+    );
+    const base = (await execFile('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: repoDir })).stdout.trim();
+    await execFile('git', ['checkout', '-b', 'salvage/HO-0100/RUN-abc'], { cwd: repoDir });
+    await writeAndCommit(repoDir, { 'partial.ts': 'export const partial = 1;\n' }, 'salvage: HO-0100 RUN-abc');
+    await execFile('git', ['checkout', base], { cwd: repoDir });
+
+    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0100' });
+
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error('expected refusal, got ok');
+    expect(result.error).toBe('BAD_RECORD');
+    expect(result.message).toContain('salvage/HO-0100/RUN-abc');
+    expect(result.message).toContain('never merges');
+  });
+
   it('merges when the only dirty path is an unrelated untracked file', async () => {
     await writeAndCommit(
       repoDir,
@@ -1639,7 +1665,9 @@ describe('mergeDelivery over a fix-up chain', () => {
    * top of dispatch/HO-0001. `betweenCommit` lands a commit on the first branch
    * after its review was derived and before the fix-up is delivered.
    */
-  async function setupFixupChain(opts: { betweenCommit?: boolean; headReview?: boolean } = {}): Promise<{ shaA: string; shaF: string }> {
+  async function setupFixupChain(
+    opts: { betweenCommit?: boolean; betweenCommitMessage?: string; headReview?: boolean } = {},
+  ): Promise<{ shaA: string; shaF: string }> {
     await writeAndCommit(
       repoDir,
       {
@@ -1661,7 +1689,11 @@ describe('mergeDelivery over a fix-up chain', () => {
     if (opts.betweenCommit === true) {
       const base = (await execFile('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: repoDir })).stdout.trim();
       await execFile('git', ['checkout', 'dispatch/HO-0001'], { cwd: repoDir });
-      await writeAndCommit(repoDir, { 'hand-edit.ts': 'export const hand = 1;\n' }, 'hand edit outside dispatch');
+      await writeAndCommit(
+        repoDir,
+        { 'hand-edit.ts': 'export const hand = 1;\n' },
+        opts.betweenCommitMessage ?? 'hand edit outside dispatch',
+      );
       await execFile('git', ['checkout', base], { cwd: repoDir });
     }
     await createDeliveryBranch(repoDir, 'HO-0002', { 'fix.ts': 'export const fix = 1;\n' }, 'dispatch/HO-0001');
@@ -1693,6 +1725,27 @@ describe('mergeDelivery over a fix-up chain', () => {
       expect(result.message).toContain(shaA);
       expect(result.message).toContain('derive-review');
     }
+    expect(await headSha(repoDir)).toBe(before);
+    expect(await branchExists(repoDir, 'dispatch/HO-0002')).toBe(true);
+  });
+
+  // Regression: a salvage commit's subject does not match
+  // DISPATCH_COMMIT_SUBJECT either, so checkCommitsAfterReview refuses it the
+  // same way it refuses any other hand-authored commit — no production
+  // change needed for this to hold, this just pins the gate against the new
+  // subject shape.
+  it('refuses when a salvage commit sits between reviewed_sha and the head (names the commit)', async () => {
+    const { shaA } = await setupFixupChain({ betweenCommit: true, betweenCommitMessage: 'salvage: HO-0001 RUN-abc' });
+    const handSha = (await execFile('git', ['rev-parse', 'dispatch/HO-0001'], { cwd: repoDir })).stdout.trim();
+    const before = await headSha(repoDir);
+    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0002' });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('ADMISSION_FAILED');
+    expect(result.message).toContain(handSha);
+    expect(result.message).toContain('salvage: HO-0001 RUN-abc');
+    expect(result.message).toContain(shaA);
+    expect(result.message).toContain('derive-review');
     expect(await headSha(repoDir)).toBe(before);
     expect(await branchExists(repoDir, 'dispatch/HO-0002')).toBe(true);
   });

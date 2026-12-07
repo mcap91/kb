@@ -718,6 +718,10 @@ export interface LandScriptOpts {
   attrSha: string;
   /** The checked TREE from `parseStageOutput` (already validated 40/64-hex). */
   tree: string;
+  /** Branch under `refs/heads/` to land on; default `dispatch/<handoffId>` (a salvage land passes `salvage/<handoffId>/<runId>` instead). */
+  branch?: string;
+  /** Commit message; default `dispatch: <handoffId>`. */
+  message?: string;
 }
 
 export type LandOutcome =
@@ -729,23 +733,28 @@ export type LandParseResult = { ok: true; outcome: LandOutcome } | { ok: false; 
 
 /**
  * Land script: `commit-tree TREE -p BASE_SHA` with the pinned identity, then
- * the existing CAS push onto `refs/heads/dispatch/<handoffId>` — same tree
- * from the same base is idempotent, a different tree is a structured
- * conflict, never a clobber. Prints exactly one line (`DELIVERED:<sha>`,
- * `IDEMPOTENT`, or `CONFLICT:<tree>`); push stdout is discarded so nothing
- * else can reach that stream. `commit-tree` and `push` carry
- * `--attr-source`; the mother-repo probes carry the same `-c` values only.
+ * the existing CAS push onto `refs/heads/<branch>` (default
+ * `dispatch/<handoffId>`; a salvage land passes `salvage/<handoffId>/<runId>`,
+ * instead) — same tree from the same base is idempotent, a different tree
+ * is a structured conflict, never a clobber. Prints exactly one line
+ * (`DELIVERED:<sha>`, `IDEMPOTENT`, or `CONFLICT:<tree>`); push stdout is
+ * discarded so nothing else can reach that stream. `commit-tree` and `push`
+ * carry `--attr-source`; the mother-repo probes carry the same `-c` values
+ * only.
  */
 export function buildLandScript(opts: LandScriptOpts): BashScript {
   const { clonePath, motherRepoWsl, handoffId, baseSha, attrSha, tree } = opts;
+  const branch = opts.branch ?? `dispatch/${handoffId}`;
+  const message = opts.message ?? `dispatch: ${handoffId}`;
   const scriptContent = `#!/bin/bash
 set -euo pipefail
 
 CLONE_PATH=${shQuote(clonePath)}
 MOTHER_REPO=${shQuote(motherRepoWsl)}
-HANDOFF_ID=${shQuote(handoffId)}
+BRANCH=${shQuote(branch)}
 BASE_SHA=${shQuote(baseSha)}
 TREE=${shQuote(tree)}
+COMMIT_MESSAGE=${shQuote(message)}
 
 GIT=${frozenGitArray(attrSha)}
 GIT_MOTHER=${frozenGitArray()}
@@ -757,16 +766,16 @@ export GIT_AUTHOR_EMAIL="dispatch@kb.local"
 
 cd "$CLONE_PATH"
 
-COMMIT=$("\${GIT[@]}" commit-tree "$TREE" -p "$BASE_SHA" -m "dispatch: $HANDOFF_ID")
+COMMIT=$("\${GIT[@]}" commit-tree "$TREE" -p "$BASE_SHA" -m "$COMMIT_MESSAGE")
 
-EXISTING_REF=$("\${GIT_MOTHER[@]}" -C "$MOTHER_REPO" rev-parse --verify "refs/heads/dispatch/$HANDOFF_ID" 2>/dev/null || echo "NONE")
+EXISTING_REF=$("\${GIT_MOTHER[@]}" -C "$MOTHER_REPO" rev-parse --verify "refs/heads/$BRANCH" 2>/dev/null || echo "NONE")
 
 if [ "$EXISTING_REF" = "NONE" ]; then
-  "\${GIT[@]}" push "$MOTHER_REPO" "$COMMIT:refs/heads/dispatch/$HANDOFF_ID" >/dev/null
+  "\${GIT[@]}" push "$MOTHER_REPO" "$COMMIT:refs/heads/$BRANCH" >/dev/null
   echo "DELIVERED:$COMMIT"
 else
-  EXISTING_TREE=$("\${GIT_MOTHER[@]}" -C "$MOTHER_REPO" rev-parse --verify "refs/heads/dispatch/$HANDOFF_ID^{tree}" 2>/dev/null || echo "")
-  EXISTING_PARENT=$("\${GIT_MOTHER[@]}" -C "$MOTHER_REPO" rev-parse --verify "refs/heads/dispatch/$HANDOFF_ID^" 2>/dev/null || echo "")
+  EXISTING_TREE=$("\${GIT_MOTHER[@]}" -C "$MOTHER_REPO" rev-parse --verify "refs/heads/$BRANCH^{tree}" 2>/dev/null || echo "")
+  EXISTING_PARENT=$("\${GIT_MOTHER[@]}" -C "$MOTHER_REPO" rev-parse --verify "refs/heads/$BRANCH^" 2>/dev/null || echo "")
   if [ "$EXISTING_TREE" = "$TREE" ] && [ "$EXISTING_PARENT" = "$BASE_SHA" ]; then
     echo "IDEMPOTENT"
   else

@@ -474,10 +474,30 @@ any other handoff that omits it. When the watchdog fires, the kill message names
 steps resolved the bound (`handoff timeout_secs`, `limits.json default_worker_timeout_secs`, or
 `built-in default`), and ends with the remedy: raise it with `timeout_secs` on the handoff; the
 operator cap is `max_worker_timeout_secs` in `wiki/.dispatch/limits.json`. The run's `state.json`
-carries three named fields so the kill is diagnosable from the run state alone:
-`configured_limit_secs` (the effective timeout in effect at the kill), `elapsed_secs` (seconds since
-`started_at`), and `heartbeat_age_secs` (age, in seconds, of the last `heartbeat_at` at the moment of
-the kill). A run that ends any other way writes none of the three.
+carries five named fields so the kill is diagnosable from the run state alone:
+`configured_limit_secs` (the effective timeout in effect at the kill), `elapsed_secs` and
+`heartbeat_age_secs` (seconds since `started_at`, and age in seconds of the last `heartbeat_at` —
+both measured at the terminal write, not at the watchdog firing, so on a killed run they include the
+salvage attempt's own time), and `salvage_status`/`salvage_branch` (below). A run that ends any
+other way writes none of the five.
+
+Before the clone is removed, a watchdog kill salvages the clone's uncommitted working tree — the
+worker cannot commit (`.git` is read-only in the jail), so this is the only way a killed run's
+unfinished work survives. The salvage takes the same stage -> check -> land protocol delivery.ts's
+implement branch uses (`runStageScript`, `classifyStage`, `writeQuarantineDiff`, `buildLandScript`):
+one gitlink, out-of-scope path, or granted credential value anywhere in the diff means nothing lands
+(the quarantine diff in the run dir still holds the scrubbed changes); a clean tree lands on
+`salvage/<handoff id>/<run id>`, parented on the same `base_sha` the worker's clone was cut from,
+with commit subject `salvage: <handoff id> <run id>`. `state.json` carries `salvage_status` (one of
+`saved`, `no_delta`, `refused_out_of_scope`, `secret_in_diff`, `skipped_advisory` — a non-`implement`
+handoff grants no write authority to salvage in the first place — or `failed`) and `salvage_branch`
+(the branch name when `saved`, `null` otherwise); the kill message's trailing sentence names the same
+outcome. A salvage branch never merges: `merge-delivery` merges only `dispatch/<handoff id>`, a
+dispatch chain whose branch carries a `salvage:` commit is refused the same way a hand edit is, and
+admission's `base_ref` gate refuses anything that doesn't start with `dispatch/` — a salvage branch
+included. It is kept on the mother repo until an operator deletes it (`git branch -D
+salvage/<handoff id>/<run id>`); a later clone of the repo shows it as `origin/salvage/<handoff
+id>/<run id>`.
 
 `backends.json` never carries a secrets path: a `secrets_file` key there — any value, `null` too —
 refuses `BAD_RECORD`, naming the file, the backend and the field, and pointing at the host config

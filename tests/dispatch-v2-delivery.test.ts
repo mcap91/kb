@@ -1405,6 +1405,47 @@ describe('delivery.ts — stage -> check -> land over one tree', () => {
       await cleanGitFixture(fixture);
     }
   }, 180_000);
+
+  it('with branch and message set, lands on that ref with that commit subject instead of dispatch/<id>', async () => {
+    const fixture = await makeGitFixture();
+    const handoffId = 'HO-S2A-SALVAGE';
+    const salvageBranch = `salvage/${handoffId}/RUN-abc`;
+    try {
+      await mkdir(join(fixture.cloneRepo, 'src'), { recursive: true });
+      await writeFile(join(fixture.cloneRepo, 'src', 'partial.ts'), 'partial\n', 'utf8');
+
+      const run = await runStage(fixture, { writeScope: ['src/'] });
+      expect(run.ok).toBe(true);
+      if (!run.ok) return;
+
+      const landScript = buildLandScript({
+        clonePath: fixture.cloneRepo,
+        motherRepoWsl: fixture.motherRepo,
+        handoffId,
+        baseSha: fixture.baseSha,
+        attrSha: fixture.baseSha,
+        tree: run.stage.tree,
+        branch: salvageBranch,
+        message: `salvage: ${handoffId} RUN-abc`,
+      });
+      const exec = await execBash({ scriptContent: landScript.scriptContent, timeoutMs: 120_000 });
+      expect(exec.ok).toBe(true);
+      if (!exec.ok) return;
+      expect(exec.data.exitCode).toBe(0);
+      const landed = parseLandOutput(exec.data.stdout);
+      expect(landed.ok).toBe(true);
+      if (!landed.ok || landed.outcome.status !== 'delivered') return;
+
+      // Lands on the salvage ref, not dispatch/<id>, and with the salvage subject.
+      expect(gitOut(fixture.motherRepo, ['rev-parse', `refs/heads/${salvageBranch}`]).trim()).toBe(landed.outcome.commitSha);
+      expect(gitOut(fixture.motherRepo, ['log', '-1', '--format=%s', `refs/heads/${salvageBranch}`]).trim()).toBe(
+        `salvage: ${handoffId} RUN-abc`,
+      );
+      expect(() => gitOut(fixture.motherRepo, ['rev-parse', `refs/heads/dispatch/${handoffId}`])).toThrow();
+    } finally {
+      await cleanGitFixture(fixture);
+    }
+  }, 120_000);
 });
 
 describe('delivery.ts — stage/land/quarantine script text', () => {
@@ -1454,7 +1495,7 @@ describe('delivery.ts — stage/land/quarantine script text', () => {
     expect(scriptName).toBe('dispatch-land.sh');
     expect(scriptContent).toContain(`'--attr-source=${attr}'`);
     expect(scriptContent).toContain('commit-tree "$TREE" -p "$BASE_SHA"');
-    expect(scriptContent).toContain('rev-parse --verify "refs/heads/dispatch/$HANDOFF_ID"');
+    expect(scriptContent).toContain('rev-parse --verify "refs/heads/$BRANCH"');
     expect(scriptContent).toContain('push');
     expect(scriptContent).toContain('echo "DELIVERED:$COMMIT"');
     expect(scriptContent).toContain('echo "IDEMPOTENT"');
