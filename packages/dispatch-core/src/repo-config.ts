@@ -497,8 +497,18 @@ export async function loadProfilesConfig(dir: string): Promise<DispatchResult<Pr
 // Worker timeout cap (WK-0244, Resolutions rows 2-3): wiki/.dispatch/limits.json
 // ---------------------------------------------------------------------------
 
-/** Operator cap on a handoff's declared `timeout_secs` (WK-0244 Resolutions row 3). */
-export const DEFAULT_MAX_WORKER_TIMEOUT_SECS = 1800;
+/**
+ * Built-in worker watchdog bound (seconds), used when a handoff declares no
+ * `timeout_secs` and `limits.json` sets no `default_worker_timeout_secs`.
+ */
+export const DEFAULT_WORKER_TIMEOUT_SECS = 3600;
+
+/**
+ * Operator cap on a handoff's declared `timeout_secs`. With no `limits.json`
+ * the cap equals the built-in default, so a handoff may always declare the
+ * default.
+ */
+export const DEFAULT_MAX_WORKER_TIMEOUT_SECS = DEFAULT_WORKER_TIMEOUT_SECS;
 
 export interface LimitsConfig {
   maxWorkerTimeoutSecs: number;
@@ -519,8 +529,8 @@ const LIMITS_KNOWN_KEYS = new Set(['schema_version', 'max_worker_timeout_secs', 
  * handoff's `timeout_secs` (`max_worker_timeout_secs`), plus an optional
  * repo default (`default_worker_timeout_secs`) the pipeline applies when a
  * handoff declares no `timeout_secs` of its own. Absent file = valid,
- * defaulting to `DEFAULT_MAX_WORKER_TIMEOUT_SECS` (1800s — every existing
- * handoff behaves exactly as today) with no repo default. Validated like its
+ * defaulting to `DEFAULT_MAX_WORKER_TIMEOUT_SECS` (every existing handoff
+ * behaves exactly as today) with no repo default. Validated like its
  * models.json/backends.json siblings: malformed JSON or a bad value refuses
  * naming the file; an unrecognized key warns rather than refuses. A declared
  * default above the cap refuses, naming both keys and both values; a default

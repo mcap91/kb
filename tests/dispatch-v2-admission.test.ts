@@ -389,14 +389,21 @@ describe('admission.ts — S4 full admission gate (new refusal codes)', () => {
   });
 
   describe('WORKER_TIMEOUT_EXCEEDS_CAP (WK-0244, Resolutions rows 2-3)', () => {
-    it('refuses a timeout_secs above the default 1800s cap when limits.json is absent, naming the value, the cap, and the limits.json path', async () => {
-      const result = await checkAdmission(makeHandoff({ timeout_secs: 3600 }), tempDir);
+    it('refuses a timeout_secs above the default 3600s cap when limits.json is absent, naming the value, the cap, and the limits.json path', async () => {
+      const result = await checkAdmission(makeHandoff({ timeout_secs: 5400 }), tempDir);
       expect(result.ok).toBe(false);
       if (result.ok) return;
       expect(result.error).toBe('WORKER_TIMEOUT_EXCEEDS_CAP');
+      expect(result.message).toContain('5400');
       expect(result.message).toContain('3600');
-      expect(result.message).toContain('1800');
       expect(result.message).toContain('wiki/.dispatch/limits.json');
+    });
+
+    it('admits a timeout_secs at the default 3600s cap when limits.json is absent', async () => {
+      const result = await checkAdmission(makeHandoff({ timeout_secs: 3600 }), tempDir);
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('WORK_ITEM_NOT_FOUND');
     });
 
     it('refuses a timeout_secs above an operator-configured cap, naming the value, the cap, and the limits.json path', async () => {

@@ -65,7 +65,7 @@ export const tools: ToolDef[] = [
       base_ref: z.string().optional(),
       fixup_context: z.string().optional().describe('The review findings (or red-test failure) a fix-up handoff repairs; needs base_ref dispatch/<id>. On an implement handoff they are rendered verbatim as the task of the fix-up; they grant no write scope or other authority. ' + FIXUP_AUTHORING_RULES),
       vars: z.array(z.string()).optional(),
-      timeout_secs: z.number().optional().describe('Worker watchdog override in seconds; a positive integer, refused above the operator cap at dispatch. Omitted = the repo\'s limits.json default_worker_timeout_secs, else the 1800s built-in default'),
+      timeout_secs: z.number().optional().describe('Worker watchdog override in seconds; a positive integer, refused above the operator cap at dispatch. Omitted = the repo\'s limits.json default_worker_timeout_secs, else the 3600s built-in default'),
     }),
     handler: async (input) => createHandoff(input as unknown as Parameters<typeof createHandoff>[0]),
   },

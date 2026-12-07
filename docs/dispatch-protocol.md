@@ -116,7 +116,7 @@ say) is refused at dispatch, same as any other handoff.
 | `vars` | string[] | `"KEY=value"` non-secret literal env for the worker |
 | `fixup_context` | string | The review findings (or red-test failure) a fix-up repairs, injected verbatim; needs `base_ref`. An implement handoff renders them as the task of the fix-up; they grant no write scope or other authority. `create-handoff --fixup-context` writes it as a one-line JSON string, so any text survives. State each fix as a property of the whole branch with the command that proves it; restate every standing property of the tests the fix-up touches |
 | `work_item` | string | `WK-####`; required for `mode: implement`, and its `wiki/issues/<id>.md` must exist and declare the HO's `slice` |
-| `timeout_secs` | integer | Positive integer; overrides the pipeline's worker watchdog. Absent = the repo's `limits.json` `default_worker_timeout_secs`, else the built-in 1800s default. Refused above the operator cap (`WORKER_TIMEOUT_EXCEEDS_CAP`; see "Model and Backend Configuration") — never clamped |
+| `timeout_secs` | integer | Positive integer; overrides the pipeline's worker watchdog. Absent = the repo's `limits.json` `default_worker_timeout_secs`, else the built-in 3600s default. Refused above the operator cap (`WORKER_TIMEOUT_EXCEEDS_CAP`; see "Model and Backend Configuration") — never clamped |
 
 ### Written back by the pipeline after a run
 
@@ -162,7 +162,7 @@ here is a persisted review state — it all re-runs, every time, against the liv
 | `runtime_envs` only declared for `mode: implement` | `ENVELOPE_EXCEEDS_MODE` |
 | Every `runtime_envs` entry canonicalizes (realpath) to an absolute, existing, mountable path that is not `$HOME` itself and has a `bin/` dir | `BAD_RUNTIME_ENV` |
 | No `runtime_envs` entry overlaps a `export_mounts` entry in either direction | `RUNTIME_EXPORT_OVERLAP` |
-| `timeout_secs`, if declared, does not exceed the operator cap (`wiki/.dispatch/limits.json`'s `max_worker_timeout_secs`; absent = 1800s) | `WORKER_TIMEOUT_EXCEEDS_CAP` |
+| `timeout_secs`, if declared, does not exceed the operator cap (`wiki/.dispatch/limits.json`'s `max_worker_timeout_secs`; absent = 3600s) | `WORKER_TIMEOUT_EXCEEDS_CAP` |
 | `implement` declares a `work_item` whose `wiki/issues/<id>.md` can be read (read from the working tree, in both wiki shapes) | `WORK_ITEM_NOT_FOUND` |
 | `implement` declares a `slice` that is a row of that work item's `## Slices` table | `BAD_RECORD` |
 | An HO carrying `reviewed_sha`: the commit it would clone (`base_ref`, else HEAD) is that sha — a derived review runs only against the head it was derived for | `REVIEWED_SHA_MISMATCH` |
@@ -454,25 +454,30 @@ is written only if absent):
 | `backends.json` | name → `family` (`pi` \| `codex` \| `claude`), `base_url`, `api_key_env`, optional `effort_mapping`, optional `rate_key_prefix` — no secrets path; see "Host config" below |
 | `profiles.json` | credential profiles — see "Credentials" |
 | `validation.json` | optional, not scaffolded: commands the host runs against a delivery before review — see "Host Validation Evidence"; absent = no command; `merge-delivery` refuses `NO_VALIDATION_REGISTRY` unless an operator overrides |
-| `limits.json` | optional, not scaffolded: operator cap on a handoff's `timeout_secs`, plus an optional repo default applied when a handoff declares none — `{ "schema_version": 1, "max_worker_timeout_secs": <positive integer>, "default_worker_timeout_secs": <positive integer, optional, <= the cap> }`; absent = 1800s cap, no repo default |
+| `limits.json` | optional, not scaffolded: operator cap on a handoff's `timeout_secs`, plus an optional repo default applied when a handoff declares none — `{ "schema_version": 1, "max_worker_timeout_secs": <positive integer>, "default_worker_timeout_secs": <positive integer, optional, <= the cap> }`; absent = 3600s cap, no repo default |
 
 A handoff may declare `timeout_secs` to override the pipeline's worker watchdog. The effective
 bound resolves in three steps, in order: the handoff's own `timeout_secs`; else `wiki/.dispatch/limits.json`'s
-`default_worker_timeout_secs`; else the pipeline's built-in 1800s default. `limits.json`'s
+`default_worker_timeout_secs`; else the pipeline's built-in 3600s default. With no `limits.json`,
+the cap equals the built-in default, so a handoff may always declare the default. `limits.json`'s
 `max_worker_timeout_secs` caps how high a handoff's `timeout_secs` may go; a declared value above
 the effective cap is refused at admission (`WORKER_TIMEOUT_EXCEEDS_CAP`, naming the requested
-value, the cap, and the `wiki/.dispatch/limits.json` path to raise it) — never clamped.
-`default_worker_timeout_secs` may not exceed `max_worker_timeout_secs` in the same file; a
-violation refuses at config load (`BAD_RECORD`, naming both keys and both values) and that refusal
-blocks every dispatch in the repo, not only one whose handoff declares `timeout_secs` — a malformed
-`limits.json` refuses every dispatch. A derived `code_review`/`redteam` HO carries no `timeout_secs`
-of its own, so it takes the repo default (or the built-in default) like any other handoff that
-omits it. When the watchdog fires, the kill message names which of the three steps resolved the
-bound (`handoff timeout_secs`, `limits.json default_worker_timeout_secs`, or `built-in default`),
-and the run's `state.json` carries three named fields so the kill is diagnosable from the run state
-alone: `configured_limit_secs` (the effective timeout in effect at the kill), `elapsed_secs`
-(seconds since `started_at`), and `heartbeat_age_secs` (age, in seconds, of the last `heartbeat_at`
-at the moment of the kill). A run that ends any other way writes none of the three.
+value, the cap, and the `wiki/.dispatch/limits.json` path to raise it) — never clamped. A
+`limits.json` cap below 3600 with no `default_worker_timeout_secs` does not lower the built-in
+default, because the cap bounds only a declared `timeout_secs`; a repo that wants shorter runs sets
+`default_worker_timeout_secs`. `default_worker_timeout_secs` may not exceed `max_worker_timeout_secs`
+in the same file; a violation refuses at config load (`BAD_RECORD`, naming both keys and both
+values) and that refusal blocks every dispatch in the repo, not only one whose handoff declares
+`timeout_secs` — a malformed `limits.json` refuses every dispatch. A derived `code_review`/`redteam`
+HO carries no `timeout_secs` of its own, so it takes the repo default (or the built-in default) like
+any other handoff that omits it. When the watchdog fires, the kill message names which of the three
+steps resolved the bound (`handoff timeout_secs`, `limits.json default_worker_timeout_secs`, or
+`built-in default`), and ends with the remedy: raise it with `timeout_secs` on the handoff; the
+operator cap is `max_worker_timeout_secs` in `wiki/.dispatch/limits.json`. The run's `state.json`
+carries three named fields so the kill is diagnosable from the run state alone:
+`configured_limit_secs` (the effective timeout in effect at the kill), `elapsed_secs` (seconds since
+`started_at`), and `heartbeat_age_secs` (age, in seconds, of the last `heartbeat_at` at the moment of
+the kill). A run that ends any other way writes none of the three.
 
 `backends.json` never carries a secrets path: a `secrets_file` key there — any value, `null` too —
 refuses `BAD_RECORD`, naming the file, the backend and the field, and pointing at the host config

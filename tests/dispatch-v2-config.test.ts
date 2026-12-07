@@ -18,6 +18,7 @@ import {
   loadProfilesConfig,
   loadLimitsConfig,
   DEFAULT_MAX_WORKER_TIMEOUT_SECS,
+  DEFAULT_WORKER_TIMEOUT_SECS,
 } from '../packages/dispatch-core/src/repo-config.js';
 import { parseHandoffContent } from '../packages/dispatch-core/src/ho.js';
 
@@ -951,12 +952,13 @@ describe('repo-config.ts — wiki/.dispatch/ table loaders', () => {
       await rm(dir, { recursive: true, force: true });
     });
 
-    it('defaults to DEFAULT_MAX_WORKER_TIMEOUT_SECS (1800) when limits.json is absent', async () => {
+    it('defaults to DEFAULT_MAX_WORKER_TIMEOUT_SECS (3600) when limits.json is absent', async () => {
       const result = await loadLimitsConfig(dir);
       expect(result.ok).toBe(true);
       if (!result.ok) return;
       expect(result.data).toEqual({ maxWorkerTimeoutSecs: DEFAULT_MAX_WORKER_TIMEOUT_SECS });
-      expect(DEFAULT_MAX_WORKER_TIMEOUT_SECS).toBe(1800);
+      expect(DEFAULT_MAX_WORKER_TIMEOUT_SECS).toBe(3600);
+      expect(DEFAULT_WORKER_TIMEOUT_SECS).toBe(3600);
     });
 
     it('parses a valid limits.json', async () => {

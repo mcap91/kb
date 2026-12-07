@@ -43,7 +43,7 @@ to configure models and backends for your repository.
 | \`backends.json\` | Backend name → family, base_url, api_key_env | \`{}\` |
 | \`profiles.json\` | Credential profiles (schema_version 1, inject variable names + optional endpoints) | \`{"schema_version": 1}\` |
 | \`validation.json\` | Optional, not scaffolded: commands the host runs against a delivery before review (docs/dispatch-protocol.md "Host Validation Evidence") | \`absent = no command; merge-delivery refuses NO_VALIDATION_REGISTRY unless an operator overrides\` |
-| \`limits.json\` | Optional, not scaffolded: the operator cap on a handoff's \`timeout_secs\`, plus an optional repo default | absent = 1800s cap, no repo default |
+| \`limits.json\` | Optional, not scaffolded: the operator cap on a handoff's \`timeout_secs\`, plus an optional repo default | absent = 3600s cap, no repo default |
 
 Secrets paths and backend reachability live outside this directory, in the host-local host config —
 see "Host config" below. None of the four tables above may carry a path: every loader refuses the
@@ -171,21 +171,21 @@ DeepSeek is the model vendor, not an inference provider for that model.
 
 A handoff may declare \`timeout_secs\` to override the pipeline's worker watchdog. The effective
 bound resolves in three steps, in order: the handoff's own \`timeout_secs\`; else \`wiki/.dispatch/limits.json\`'s
-\`default_worker_timeout_secs\`; else the pipeline's built-in 1800s default. The operator caps how
+\`default_worker_timeout_secs\`; else the pipeline's built-in 3600s default. The operator caps how
 high a handoff's override may go with the same file's \`max_worker_timeout_secs\`:
 
 \`\`\`json
 {
   "schema_version": 1,
   "max_worker_timeout_secs": 7200,
-  "default_worker_timeout_secs": 900
+  "default_worker_timeout_secs": 3600
 }
 \`\`\`
 
 \`default_worker_timeout_secs\` is optional and may not exceed \`max_worker_timeout_secs\` in the same
 file — a default above the cap refuses at config load, naming both keys and both values, and that
 refusal blocks every dispatch in the repo, not only a handoff that declares \`timeout_secs\`. Absent
-file means a cap of 1800s and no repo default — a handoff's \`timeout_secs\` above the cap is refused
+file means a cap of 3600s and no repo default — a handoff's \`timeout_secs\` above the cap is refused
 at admission (\`WORKER_TIMEOUT_EXCEEDS_CAP\`), never clamped. Raise the cap, or set a repo default, by
 creating this file (or editing it) and re-dispatching; this file is operator-owned config, never
 written by \`init-dispatch\` or by a worker. A derived review HO carries no \`timeout_secs\` of its

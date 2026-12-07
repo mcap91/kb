@@ -618,7 +618,7 @@ async function checkRuntimeEnvs(handoff: Handoff): Promise<DispatchResult<readon
  * `worker_timeout_exceeds_cap` (WK-0244, Resolutions rows 2-3): a declared
  * `timeout_secs` above the operator cap in `wiki/.dispatch/limits.json`
  * (`max_worker_timeout_secs`) is refused, never clamped. Absent file means a
- * cap of `DEFAULT_MAX_WORKER_TIMEOUT_SECS` (1800s, repo-config.ts) — a
+ * cap of `DEFAULT_MAX_WORKER_TIMEOUT_SECS` (3600s, repo-config.ts) — a
  * handoff with no `timeout_secs` skips this check entirely (nothing to cap).
  */
 async function checkWorkerTimeoutCap(handoff: Handoff, repoRoot: string): Promise<DispatchResult<null>> {

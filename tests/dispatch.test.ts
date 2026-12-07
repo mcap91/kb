@@ -769,15 +769,15 @@ describe('runProcess timeout guard', () => {
 //
 // Stubbed-clock seam: spawn-isolated.ts's `spawnIsolated` is mocked (the same
 // established technique as tests/dispatch-v2-e2e.test.ts's WK-0122
-// effort-passthrough suite) rather than waiting out a real 1800s/3600s timer.
+// effort-passthrough suite) rather than waiting out a real 3600s/5400s timer.
 // The mock captures the `timeoutMs` pipeline.ts actually hands it — the real
 // watchdog kill boundary spawn-isolated.ts's own kill timer fires on — and
 // separately controls whether the simulated worker is reported as killed
 // (`timedOut: true`, an empty worker-output.log — WK-0244's own incidents all
 // show a 0-byte worker-output.log on a watchdog kill). Proving "runs past
-// 1800s without being killed" this way means proving the pipeline requested
-// a LARGER bound than 1800s from the one clock spawn-isolated.ts owns, not
-// literally waiting past 1800s of wall time.
+// 3600s without being killed" this way means proving the pipeline requested
+// a LARGER bound than 3600s from the one clock spawn-isolated.ts owns, not
+// literally waiting past 3600s of wall time.
 // ---------------------------------------------------------------------------
 
 interface TimeoutRepoOpts {
@@ -917,7 +917,7 @@ describe('pipeline.ts — WK-0244 per-HO worker timeout (stubbed-clock seam: moc
     testHome = undefined;
   });
 
-  it('AC2 regression: no timeout_secs keeps the 1800s default watchdog bound, and the kill message reports 1800s', async () => {
+  it('AC2 regression: no timeout_secs keeps the 3600s default watchdog bound, and the kill message reports 3600s', async () => {
     const repoRoot = await setupTimeoutRepo();
     stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
     const { getTimeoutMs } = mockSpawnIsolatedForTimeout('timed_out');
@@ -929,20 +929,21 @@ describe('pipeline.ts — WK-0244 per-HO worker timeout (stubbed-clock seam: moc
         backend: 'claude-saas',
         preflight: false,
       });
-      expect(getTimeoutMs()).toBe(1800 * 1000);
+      expect(getTimeoutMs()).toBe(3600 * 1000);
       expect(result.ok).toBe(false);
       if (result.ok) return;
       expect(result.error).toBe('PIPELINE_FAILED');
-      expect(result.message).toContain('Worker timed out after 1800s');
+      expect(result.message).toContain('Worker timed out after 3600s');
+      expect(result.message).toContain('Raise it with timeout_secs on the handoff');
     } finally {
       await rm(repoRoot, { recursive: true, force: true });
     }
   });
 
-  it('AC1: timeout_secs: 3600 (cap raised to 3600 in limits.json) sets the watchdog bound to 3600s — never the 1800s constant — and the kill message reports 3600s', async () => {
+  it('AC1: timeout_secs: 5400 (cap raised to 7200 in limits.json) sets the watchdog bound to 5400s — never the 3600s constant — and the kill message reports 5400s', async () => {
     const repoRoot = await setupTimeoutRepo({
-      timeoutSecsLine: 'timeout_secs: 3600',
-      limitsJson: { schema_version: 1, max_worker_timeout_secs: 3600 },
+      timeoutSecsLine: 'timeout_secs: 5400',
+      limitsJson: { schema_version: 1, max_worker_timeout_secs: 7200 },
     });
     stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
     const { getTimeoutMs } = mockSpawnIsolatedForTimeout('timed_out');
@@ -955,14 +956,14 @@ describe('pipeline.ts — WK-0244 per-HO worker timeout (stubbed-clock seam: moc
         preflight: false,
       });
       // spawn-isolated.ts's own kill timer only fires at the `timeoutMs` it is
-      // handed — asserting 3600000 here is the stubbed-clock proof that a
-      // worker still running at 1800s is NOT killed under this HO.
-      expect(getTimeoutMs()).toBe(3600 * 1000);
+      // handed — asserting 5400000 here is the stubbed-clock proof that a
+      // worker still running at 3600s is NOT killed under this HO.
+      expect(getTimeoutMs()).toBe(5400 * 1000);
       expect(result.ok).toBe(false);
       if (result.ok) return;
       expect(result.error).toBe('PIPELINE_FAILED');
-      expect(result.message).toContain('Worker timed out after 3600s');
-      expect(result.message).not.toContain('1800s');
+      expect(result.message).toContain('Worker timed out after 5400s');
+      expect(result.message).not.toContain('3600s');
     } finally {
       await rm(repoRoot, { recursive: true, force: true });
     }
@@ -983,7 +984,7 @@ describe('pipeline.ts — WK-0244 per-HO worker timeout (stubbed-clock seam: moc
       expect(result.ok).toBe(false);
       if (result.ok) return;
       expect(result.message).toContain('built-in default');
-      expect(result.detail).toMatchObject({ configured_limit_secs: 1800, limit_source: 'built_in' });
+      expect(result.detail).toMatchObject({ configured_limit_secs: 3600, limit_source: 'built_in' });
     } finally {
       await rm(repoRoot, { recursive: true, force: true });
     }

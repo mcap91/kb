@@ -98,7 +98,7 @@ Command Options:
                              section (task text; "#### Acceptance" list), with the work item objective
                              as context. A table with several rows and no such section is refused
     --timeout-secs <n>       Optional worker watchdog override in seconds (positive integer; omitted = the repo's
-                             limits.json default_worker_timeout_secs, else the 1800s built-in default)
+                             limits.json default_worker_timeout_secs, else the 3600s built-in default)
     --work-item <WK-id>      Optional linked work item
     --write-scope <csv>      Optional write scope paths
     --read-first <csv>       Optional Read First paths
