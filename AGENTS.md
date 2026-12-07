@@ -81,6 +81,27 @@ plans and builds anything: when you ask "how should I approach this?", the answe
 
 This document is the primary reference for any agent session working in the `kb` repository. Read it before making changes.
 
+## Session budget — check before launching work (operator rule 2026-12-06)
+
+The statusline hook writes `.agent-runs/context/statusline-last.json` on every prompt in this repo. It is the
+one live budget surface a session can read. Check it before launching a headless seat, a dispatch chain, or
+any long run, and whenever the operator asks where the budget stands:
+
+```
+jq '{five_hour: .rate_limits.five_hour, seven_day: .rate_limits.seven_day, context_pct: .context_window.used_percentage, cost_usd: .cost.total_cost_usd}' .agent-runs/context/statusline-last.json
+```
+
+- `rate_limits.five_hour.used_percentage` is the operator's subscription window; `resets_at` is epoch seconds
+  (`date -d @<n>`). At 80%: finish in-flight chains, launch nothing speculative. At 94%: launch no new work;
+  checkpoint gracefully into the wiki — update `wiki/dashboard/chain.md`'s Start-here block, leave precise
+  uncommitted notes in any mid-flight work record, and tell any running seat to checkpoint rather than retry.
+- `context_window.used_percentage` is this session's own context; `cost.total_cost_usd` is the session's
+  shadow cost (subscription runs are not billed per token; OpenRouter runs are).
+- The file reflects the last prompt render, so it can lag by minutes. The other files in
+  `.agent-runs/context/` are stale one-off captures; ignore them.
+- `.agent-runs/` stays runtime state: never commit it, never cite it as canonical history — durable numbers
+  go to the live capture records per the rules above.
+
 ## Project Summary
 
 `kb` is a TypeScript monorepo toolkit providing three subsystems:
