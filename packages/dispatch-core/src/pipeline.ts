@@ -2268,13 +2268,13 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       const piParsed = parsePiOutput(piOutputContent);
       if (!piParsed.ok) {
         if (spawnData.timedOut) {
-          return handleWatchdogKill({ ...watchdogKillOpts, siteDetail: { ...spawnData }, noParseableOutput: true });
+          return await handleWatchdogKill({ ...watchdogKillOpts, siteDetail: { ...spawnData }, noParseableOutput: true });
         }
         return piParsed;
       }
 
       if (spawnData.timedOut && !piParsed.data.hasAgentEnd) {
-        return handleWatchdogKill({
+        return await handleWatchdogKill({
           ...watchdogKillOpts,
           siteDetail: { timedOut: true, piOutcome: piParsed.data.outcome },
         });
@@ -2288,7 +2288,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       // `teardownExhausted` exists to stop, so this does not continue to
       // delivery either; it is a kill too.
       if (spawnData.timedOut && spawnData.teardownExhausted) {
-        return handleWatchdogKill({
+        return await handleWatchdogKill({
           ...watchdogKillOpts,
           siteDetail: { timedOut: true, piOutcome: piParsed.data.outcome },
         });
@@ -2320,7 +2320,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       accumulatedText = piParsed.data.accumulatedText;
     } else if (model.family === 'codex') {
       if (spawnData.timedOut) {
-        return handleWatchdogKill({ ...watchdogKillOpts, siteDetail: { ...spawnData } });
+        return await handleWatchdogKill({ ...watchdogKillOpts, siteDetail: { ...spawnData } });
       }
       const codexParsed = parseCodexOutput(piOutputContent);
       if (!codexParsed.ok) return codexParsed;
@@ -2344,7 +2344,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       stopReason = codexParsed.data.stopReason;
     } else {
       if (spawnData.timedOut) {
-        return handleWatchdogKill({ ...watchdogKillOpts, siteDetail: { ...spawnData } });
+        return await handleWatchdogKill({ ...watchdogKillOpts, siteDetail: { ...spawnData } });
       }
       const claudeParsed = parseClaudeOutput(piOutputContent);
       if (!claudeParsed.ok) return claudeParsed;

@@ -1203,6 +1203,46 @@ describe('pipeline.ts — watchdog-kill salvage (mocked spawnIsolated, fixed run
     }
   });
 
+  it('ordering: the salvage attempt settles before clone removal starts, so the stage script sees an intact clone', async () => {
+    const repoRoot = await setupTimeoutRepo();
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+
+    // Holds the stage script (the salvage helper's first real git call) open
+    // past the point a racing, unawaited `handleWatchdogKill` call site would
+    // already have let the outer `finally` call `removeClone` — if that race
+    // exists, `remove-called` lands before `stage-end` below.
+    const order: string[] = [];
+    const realRunStageScript = deliveryModule.runStageScript;
+    vi.spyOn(deliveryModule, 'runStageScript').mockImplementation(async (opts) => {
+      order.push('stage-start');
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      const result = await realRunStageScript(opts);
+      order.push('stage-end');
+      return result;
+    });
+    vi.spyOn(cloneModule, 'removeClone').mockImplementation(async () => {
+      order.push('remove-called');
+      return dispatchOk(undefined);
+    });
+    mockSpawnIsolatedForWatchdogSalvage({ writeFiles: { 'src/partial.ts': 'export const partial = 1;\n' } });
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId: SALVAGE_RUN_ID,
+      });
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.detail).toMatchObject({ salvage_status: 'saved', salvage_branch: SALVAGE_BRANCH });
+      expect(order).toEqual(['stage-start', 'stage-end', 'remove-called']);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
   it('no_delta: nothing planted, salvage_status is no_delta, no salvage branch, message says nothing to save', async () => {
     const repoRoot = await setupTimeoutRepo();
     stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
