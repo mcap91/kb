@@ -1961,6 +1961,77 @@ describe('pipeline.ts — salvage resume (same base_sha only)', () => {
       await rm(repoRoot, { recursive: true, force: true });
     }
   });
+
+  it('a salvage that deletes an extensionless exact-file write_scope entry (Makefile) still refuses STALE_WRITE_SCOPE', async () => {
+    const repoRoot = await setupTimeoutRepo({
+      extraFiles: { Makefile: 'build:\n\ttrue\n', 'src/keep.ts': 'export const keep = 1;\n' },
+      writeScope: ['Makefile', 'src/'],
+    });
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    const branch = createSalvageBranch({
+      repoRoot,
+      runId: 'RUN-resume-deleted-makefile',
+      committerDate: '1700000000 +0000',
+      deletePaths: ['Makefile'],
+    });
+
+    const spawnSpy = mockSpawnIsolatedMustNotRun();
+
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId: 'RUN-00000000-0000-4000-8000-00000000a011',
+      });
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('STALE_WRITE_SCOPE');
+      expect(result.message).toContain(branch);
+      expect(spawnSpy).not.toHaveBeenCalled();
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('an emptied write_scope directory whose last tracked file has a dot in its last segment (conf.d/) is still re-created', async () => {
+    const repoRoot = await setupTimeoutRepo({
+      extraFiles: { 'conf.d/only.txt': 'setting=1\n', 'src/keep.ts': 'export const keep = 1;\n' },
+      writeScope: ['conf.d/', 'src/'],
+    });
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    createSalvageBranch({
+      repoRoot,
+      runId: 'RUN-resume-emptied-confd',
+      committerDate: '1700000000 +0000',
+      deletePaths: ['conf.d/only.txt'],
+    });
+
+    let confdIsDir = false;
+    let onlyExists = true;
+    mockSpawnIsolatedInspecting(async (clonePath) => {
+      confdIsDir = (await stat(join(clonePath, 'conf.d')).catch(() => undefined))?.isDirectory() ?? false;
+      onlyExists = await pathExists(join(clonePath, 'conf.d', 'only.txt'));
+    });
+
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId: 'RUN-00000000-0000-4000-8000-00000000a012',
+      });
+      expect(result.ok).toBe(true);
+      expect(confdIsDir).toBe(true);
+      expect(onlyExists).toBe(false);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------

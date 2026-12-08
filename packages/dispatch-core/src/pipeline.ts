@@ -2357,6 +2357,23 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
     // mother HEAD, never to a restored `.gitattributes`. The clone's index
     // and HEAD stay at the base; only the worktree changes.
     if (resumedSalvage !== null) {
+      // Classify every write_scope entry on the PRE-restore tree (the base
+      // plus step 9b's skeleton, the same tree step 9b itself classified).
+      // `git restore` below can delete a tracked file and, with it, the
+      // last directory that contained it; classifying AFTER the restore
+      // would make `classifyEntry` fall back to its extension heuristic on
+      // the now-missing path and disagree with step 9b's own classification
+      // of that same entry.
+      const directoryEntries: string[] = [];
+      for (const rel of handoff.write_scope) {
+        const trimmed = rel.replace(/^\/+/, '').replace(/\/+$/, '');
+        if (!trimmed) continue;
+        const entryPath = join(clonePath, trimmed);
+        if (classifyEntry(entryPath, trimmed) !== 'file') {
+          directoryEntries.push(entryPath);
+        }
+      }
+
       logVerbose(verbose, `restoring salvage branch ${resumedSalvage.branch} into the clone`);
       const restore = await spawnAndWait(
         'git',
@@ -2372,24 +2389,19 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       }
 
       // `git restore` removes a directory once the salvage deleted its last
-      // tracked file under it — re-create every write_scope entry step 9b
-      // treats as a directory (never a file entry: a deleted exact-file
+      // tracked file under it — re-create every write_scope entry classified
+      // as a directory above (never a file entry: a deleted exact-file
       // entry must still refuse below) so the mount guard has something to
       // resolve.
-      for (const rel of handoff.write_scope) {
-        const trimmed = rel.replace(/^\/+/, '').replace(/\/+$/, '');
-        if (!trimmed) continue;
-        const entryPath = join(clonePath, trimmed);
-        if (classifyEntry(entryPath, trimmed) !== 'file') {
-          try {
-            await mkdir(entryPath, { recursive: true });
-          } catch (err) {
-            return fail(
-              'PIPELINE_FAILED',
-              `Failed to re-create write_scope directory after salvage restore: ${entryPath}`,
-              err,
-            );
-          }
+      for (const entryPath of directoryEntries) {
+        try {
+          await mkdir(entryPath, { recursive: true });
+        } catch (err) {
+          return fail(
+            'PIPELINE_FAILED',
+            `Failed to re-create write_scope directory after salvage restore: ${entryPath}`,
+            err,
+          );
         }
       }
 
