@@ -338,6 +338,22 @@ describe.skipIf(process.platform === 'win32')('spawnIsolated (D6 Phase 3)', () =
     });
   });
 
+  describe('source comments', () => {
+    it('the kill-timer teardown comment names no record id or spec cross-reference', () => {
+      const source = readFileSync(
+        join(__dirname, '..', 'packages', 'dispatch-core', 'src', 'spawn-isolated.ts'),
+        'utf8',
+      );
+      const marker = 'const groupTeardown = opts.groupTeardown;';
+      const markerIdx = source.indexOf(marker);
+      expect(markerIdx).toBeGreaterThan(-1);
+      const declIdx = source.indexOf("const startTeardown = (reason: 'timeout' | 'stop'): void => {");
+      expect(declIdx).toBeGreaterThan(markerIdx);
+      const comment = source.slice(markerIdx + marker.length, declIdx);
+      expect(comment).not.toMatch(/\b(WK|IN|DEC|SRC|PLN|VAL|AREA|HO)-\d+|\bslice s\d|\brow \d+|\bruling/);
+    });
+  });
+
   // ---------------------------------------------------------------------------
   // Stream-drain timeout
   // ---------------------------------------------------------------------------

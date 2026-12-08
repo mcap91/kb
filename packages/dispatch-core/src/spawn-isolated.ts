@@ -497,9 +497,9 @@ export async function spawnIsolated(
     const groupTeardown = opts.groupTeardown;
 
     // The kill-timer teardown, shared by a watchdog timeout and a stop
-    // signal (slice s4a): whichever reason gets here first wins — the
-    // second call is a no-op, so a result is never both `timedOut` and
-    // `stopped`, and no second timer chain starts.
+    // signal: whichever reason gets here first wins — the second call is a
+    // no-op, so a result is never both `timedOut` and `stopped`, and no
+    // second timer chain starts.
     const startTeardown = (reason: 'timeout' | 'stop'): void => {
       if (teardownStarted) return;
       teardownStarted = true;
