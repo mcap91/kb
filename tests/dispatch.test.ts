@@ -20,7 +20,7 @@ import * as spawnIsolatedModule from '../packages/dispatch-core/src/spawn-isolat
 import * as cloneModule from '../packages/dispatch-core/src/clone.js';
 import * as deliveryModule from '../packages/dispatch-core/src/delivery.js';
 import { ok as dispatchOk } from '../packages/dispatch-core/src/errors.js';
-import { runDispatch } from '../packages/dispatch-core/src/pipeline.js';
+import { runDispatch, type CancelHandle, type CancelPhase } from '../packages/dispatch-core/src/pipeline.js';
 import { SLICE_ID, slicesSection, writeSliceWorkItem } from './helpers/slice-fixture.js';
 import { stubToolchainProbes } from './helpers/toolchain-stub.js';
 import { writeHostConfig } from './helpers/host-config-fixture.js';
@@ -1413,6 +1413,487 @@ describe('pipeline.ts — watchdog-kill salvage (mocked spawnIsolated, fixed run
       const clonePath = getClonePath();
       expect(clonePath).toBeDefined();
       expect(removeCloneSpy).not.toHaveBeenCalledWith(clonePath);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// pipeline.ts — stop-run's cancel handle: the worker spawn call
+// gets an AbortController signal; `registerCancelCleanup` now hands the
+// caller a `CancelHandle` (`latch()` + `cleanup()`) instead of a bare
+// closure. Same stubbed-clock seam as the watchdog-salvage suite above
+// (mocked spawnIsolated, fixed runId), extended so the mock can wait on, or
+// ignore, the signal `latch()`'s abort reaches.
+// ---------------------------------------------------------------------------
+
+describe('pipeline.ts — stop-run cancel handle (mocked spawnIsolated, fixed runId)', () => {
+  const CANCEL_RUN_ID = 'RUN-00000000-0000-4000-8000-0000000000b1';
+  const CANCEL_SALVAGE_BRANCH = `salvage/HO-TIMEOUT/${CANCEL_RUN_ID}`;
+
+  let savedHome: string | undefined;
+  let testHome: string | undefined;
+
+  beforeEach(async () => {
+    savedHome = process.env.HOME;
+    testHome = await makeTempDir('kb-dispatch-home-');
+    await mkdir(join(testHome, '.claude'), { recursive: true });
+    await writeFile(
+      join(testHome, '.claude', '.credentials.json'),
+      JSON.stringify({ claudeAiOauth: { accessToken: 'planted-claude-access-0123456789' } }),
+      'utf8',
+    );
+    process.env.HOME = testHome;
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    if (savedHome === undefined) delete process.env.HOME;
+    else process.env.HOME = savedHome;
+    if (testHome) await rm(testHome, { recursive: true, force: true });
+    testHome = undefined;
+  });
+
+  function listSalvageBranches(repoRoot: string): string[] {
+    return execFileSync('git', ['branch', '--list', 'salvage/*'], { cwd: repoRoot })
+      .toString()
+      .split('\n')
+      .map((line) => line.replace(/^\*?\s*/, '').trim())
+      .filter((line) => line.length > 0);
+  }
+
+  function branchExists(repoRoot: string, branch: string): boolean {
+    try {
+      execFileSync('git', ['rev-parse', '--verify', `refs/heads/${branch}`], { cwd: repoRoot, stdio: 'ignore' });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function plantFiles(clonePath: string, writeFiles: Record<string, string>): Promise<void> {
+    for (const [relPath, fileContent] of Object.entries(writeFiles)) {
+      const fullPath = join(clonePath, relPath);
+      await mkdir(dirname(fullPath), { recursive: true });
+      await writeFile(fullPath, fileContent, 'utf8');
+    }
+  }
+
+  /**
+   * Mocks spawnIsolated to plant files into the clone and then wait on the
+   * `signal` it was handed: an already-aborted signal, or one that aborts
+   * while the mock waits, resolves `stopped: true` (optionally with
+   * `teardownExhausted`) the same way the real s4a-built `spawnIsolated`
+   * does — never spawning anything else, never resolving any other way.
+   */
+  function mockSpawnIsolatedWaitingOnSignal(opts: {
+    writeFiles?: Record<string, string>;
+    teardownExhausted?: boolean;
+  }): { getClonePath: () => string | undefined } {
+    let capturedClonePath: string | undefined;
+    vi.spyOn(spawnIsolatedModule, 'spawnIsolated').mockImplementation(async (plan, spawnOpts) => {
+      if (spawnOpts?.stdoutLogPath) {
+        await writeFile(spawnOpts.stdoutLogPath, '', 'utf8');
+      }
+      await plantFiles(plan.cwd, opts.writeFiles ?? {});
+      capturedClonePath = plan.cwd;
+      const signal = spawnOpts?.signal;
+      const stoppedResult = () =>
+        dispatchOk({
+          stdout: '',
+          stderr: '',
+          exitCode: null,
+          signal: 'SIGTERM' as const,
+          truncated: false,
+          timedOut: false,
+          streamDrainTimedOut: false,
+          stopped: true as const,
+          ...(opts.teardownExhausted ? { teardownExhausted: true as const } : {}),
+        });
+      if (!signal || signal.aborted) {
+        return stoppedResult();
+      }
+      return await new Promise((resolvePromise) => {
+        signal.addEventListener('abort', () => resolvePromise(stoppedResult()), { once: true });
+      });
+    });
+    return { getClonePath: () => capturedClonePath };
+  }
+
+  /**
+   * Mocks spawnIsolated to plant files and then resolve a NORMAL completion
+   * only once the test calls `resolveNormally()` — ignoring the signal
+   * entirely, to exercise the race where a latch lands but the mocked spawn
+   * result never reports `stopped`.
+   */
+  function mockSpawnIsolatedIgnoringSignal(opts: {
+    writeFiles?: Record<string, string>;
+  }): { getClonePath: () => string | undefined; resolveNormally: () => void } {
+    let capturedClonePath: string | undefined;
+    let trigger: (() => void) | undefined;
+    const ready = new Promise<void>((resolvePromise) => {
+      trigger = resolvePromise;
+    });
+    vi.spyOn(spawnIsolatedModule, 'spawnIsolated').mockImplementation(async (plan, spawnOpts) => {
+      if (spawnOpts?.stdoutLogPath) {
+        await writeFile(spawnOpts.stdoutLogPath, '', 'utf8');
+      }
+      await plantFiles(plan.cwd, opts.writeFiles ?? {});
+      capturedClonePath = plan.cwd;
+      await ready;
+      return dispatchOk({
+        stdout: '',
+        stderr: '',
+        exitCode: 0,
+        signal: null,
+        truncated: false,
+        timedOut: false,
+        streamDrainTimedOut: false,
+      });
+    });
+    return { getClonePath: () => capturedClonePath, resolveNormally: () => trigger?.() };
+  }
+
+  it('a stop while the worker is running: latch() returns running, cleanup salvages and removes the clone, and the run resolves "stopped"', async () => {
+    const repoRoot = await setupTimeoutRepo();
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    const order: string[] = [];
+    vi.spyOn(cloneModule, 'removeClone').mockImplementation(async (...args) => {
+      order.push('remove-called');
+      return { ok: true as const, data: undefined };
+    });
+    const { getClonePath } = mockSpawnIsolatedWaitingOnSignal({ writeFiles: { 'src/partial.ts': 'export const partial = 1;\n' } });
+    let capturedHandle: CancelHandle | undefined;
+    try {
+      const resultPromise = runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId: CANCEL_RUN_ID,
+        registerCancelCleanup: (handle) => {
+          capturedHandle = handle;
+        },
+      });
+      await vi.waitFor(() => expect(getClonePath()).toBeDefined());
+      // Let the planted file write actually land before latching.
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 20));
+
+      const phase = capturedHandle!.latch();
+      expect(phase).toBe('running');
+      const cleanupPromise = capturedHandle!.cleanup().then((report) => {
+        order.push('cleanup-resolved');
+        return report;
+      });
+
+      const result = await resultPromise;
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('PIPELINE_FAILED');
+      expect(result.message).toContain('Worker stopped before it finished');
+
+      const report = await cleanupPromise;
+      expect(report).toMatchObject({ salvage_status: 'saved', salvage_branch: CANCEL_SALVAGE_BRANCH });
+      expect(branchExists(repoRoot, CANCEL_SALVAGE_BRANCH)).toBe(true);
+      // removeClone is called at least once by cleanup() itself (the
+      // before/running branch); the outer `finally`'s own unconditional
+      // removeClone call may fire a second, harmless (idempotent) time
+      // afterward — only the ordering relative to `cleanup-resolved` matters
+      // here: the clone is gone before the cleanup's own promise resolves.
+      expect(order[0]).toBe('remove-called');
+      expect(order.indexOf('remove-called')).toBeLessThan(order.indexOf('cleanup-resolved'));
+      expect(getClonePath()).toBeDefined();
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('latch before cleanup (the pending-state-write race): a normal completion after a latch still stops delivery, and a later cleanup still salvages', async () => {
+    const repoRoot = await setupTimeoutRepo();
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    const { getClonePath, resolveNormally } = mockSpawnIsolatedIgnoringSignal({
+      writeFiles: { 'src/partial.ts': 'export const partial = 1;\n' },
+    });
+    let capturedHandle: CancelHandle | undefined;
+    try {
+      const resultPromise = runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId: CANCEL_RUN_ID,
+        registerCancelCleanup: (handle) => {
+          capturedHandle = handle;
+        },
+      });
+      await vi.waitFor(() => expect(getClonePath()).toBeDefined());
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 20));
+
+      const phase = capturedHandle!.latch();
+      expect(phase).toBe('running');
+      resolveNormally();
+
+      const result = await resultPromise;
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.message).toContain('Worker stopped before it finished');
+      expect(branchExists(repoRoot, 'dispatch/HO-TIMEOUT')).toBe(false);
+
+      const report = await capturedHandle!.cleanup();
+      expect(report).toMatchObject({ salvage_status: 'saved', salvage_branch: CANCEL_SALVAGE_BRANCH });
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('teardownExhausted on a stop: nothing is salvaged, the cause is worker exit not confirmed, and the clone is kept rather than removed', async () => {
+    const repoRoot = await setupTimeoutRepo();
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    const removeCloneSpy = vi.spyOn(cloneModule, 'removeClone');
+    const { getClonePath } = mockSpawnIsolatedWaitingOnSignal({
+      writeFiles: { 'src/partial.ts': 'export const partial = 1;\n' },
+      teardownExhausted: true,
+    });
+    let capturedHandle: CancelHandle | undefined;
+    try {
+      const resultPromise = runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId: CANCEL_RUN_ID,
+        registerCancelCleanup: (handle) => {
+          capturedHandle = handle;
+        },
+      });
+      await vi.waitFor(() => expect(getClonePath()).toBeDefined());
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 20));
+
+      const phase = capturedHandle!.latch();
+      expect(phase).toBe('running');
+      const report = await capturedHandle!.cleanup();
+      expect(report).toMatchObject({ salvage_status: 'failed' });
+      expect(report.salvage_branch).not.toBe(CANCEL_SALVAGE_BRANCH);
+
+      const result = await resultPromise;
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.message).toContain('Worker stopped before it finished');
+      expect(listSalvageBranches(repoRoot)).toEqual([]);
+      const clonePath = getClonePath();
+      expect(clonePath).toBeDefined();
+      expect(removeCloneSpy).not.toHaveBeenCalledWith(clonePath);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('calling the handle after a normal completion: latch() returns done and the report has neither field', async () => {
+    const repoRoot = await setupTimeoutRepo();
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    mockSpawnIsolatedForTimeout('completes');
+    let capturedHandle: CancelHandle | undefined;
+    try {
+      await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId: CANCEL_RUN_ID,
+        registerCancelCleanup: (handle) => {
+          capturedHandle = handle;
+        },
+      });
+      expect(capturedHandle).toBeDefined();
+      const phase = capturedHandle!.latch();
+      expect(phase).toBe('done');
+      const report = await capturedHandle!.cleanup();
+      expect(report).toEqual({});
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('a stop during a watchdog salvage: latch captures salvaging, and cleanup reports the same outcome without a second salvage', async () => {
+    const repoRoot = await setupTimeoutRepo();
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    let capturedHandle: CancelHandle | undefined;
+    let latchedPhase: CancelPhase | undefined;
+    const realRunStageScript = deliveryModule.runStageScript;
+    const runStageScriptSpy = vi.spyOn(deliveryModule, 'runStageScript').mockImplementation(async (opts) => {
+      if (latchedPhase === undefined) {
+        latchedPhase = capturedHandle?.latch();
+      }
+      return realRunStageScript(opts);
+    });
+    vi.spyOn(spawnIsolatedModule, 'spawnIsolated').mockImplementation(async (plan, spawnOpts) => {
+      if (spawnOpts?.stdoutLogPath) {
+        await writeFile(spawnOpts.stdoutLogPath, '', 'utf8');
+      }
+      await plantFiles(plan.cwd, { 'src/partial.ts': 'export const partial = 1;\n' });
+      return dispatchOk({
+        stdout: '',
+        stderr: '',
+        exitCode: null,
+        signal: 'SIGTERM' as const,
+        truncated: false,
+        timedOut: true,
+        streamDrainTimedOut: false,
+      });
+    });
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId: CANCEL_RUN_ID,
+        registerCancelCleanup: (handle) => {
+          capturedHandle = handle;
+        },
+      });
+      expect(latchedPhase).toBe('salvaging');
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.detail).toMatchObject({ salvage_status: 'saved', salvage_branch: CANCEL_SALVAGE_BRANCH });
+      expect(branchExists(repoRoot, CANCEL_SALVAGE_BRANCH)).toBe(true);
+
+      const report = await capturedHandle!.cleanup();
+      expect(report).toMatchObject({ salvage_status: 'saved', salvage_branch: CANCEL_SALVAGE_BRANCH });
+      expect(runStageScriptSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('a stop scheduled right after a watchdog timeout resolves, before the kill helper runs: latch still captures salvaging', async () => {
+    const repoRoot = await setupTimeoutRepo();
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    let capturedHandle: CancelHandle | undefined;
+    let latchedPhase: CancelPhase | undefined;
+    vi.spyOn(spawnIsolatedModule, 'spawnIsolated').mockImplementation(async (plan, spawnOpts) => {
+      if (spawnOpts?.stdoutLogPath) {
+        await writeFile(spawnOpts.stdoutLogPath, '', 'utf8');
+      }
+      await plantFiles(plan.cwd, { 'src/partial.ts': 'export const partial = 1;\n' });
+      setImmediate(() => {
+        latchedPhase = capturedHandle?.latch();
+      });
+      return dispatchOk({
+        stdout: '',
+        stderr: '',
+        exitCode: null,
+        signal: 'SIGTERM' as const,
+        truncated: false,
+        timedOut: true,
+        streamDrainTimedOut: false,
+      });
+    });
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId: CANCEL_RUN_ID,
+        registerCancelCleanup: (handle) => {
+          capturedHandle = handle;
+        },
+      });
+      expect(latchedPhase).toBe('salvaging');
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.detail).toMatchObject({ salvage_status: 'saved', salvage_branch: CANCEL_SALVAGE_BRANCH });
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('a latch during the 300ms forwarder wait (phase before): aborts the signal, and the spawn resolves stopped without ever running', async () => {
+    const repoRoot = await setupTimeoutRepo();
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    let spawnCalls = 0;
+    let sawAbortedAtCall = false;
+    vi.spyOn(spawnIsolatedModule, 'spawnIsolated').mockImplementation(async (_plan, spawnOpts) => {
+      spawnCalls += 1;
+      sawAbortedAtCall = spawnOpts?.signal?.aborted === true;
+      return dispatchOk({
+        stdout: '',
+        stderr: '',
+        exitCode: null,
+        signal: null,
+        truncated: false,
+        timedOut: false,
+        streamDrainTimedOut: false,
+        stopped: true as const,
+      });
+    });
+    let latchedPhase: CancelPhase | undefined;
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId: CANCEL_RUN_ID,
+        // registerCancelCleanup fires right after the forwarder spawns, well
+        // before the worker's own spawn call — latching here lands inside
+        // the 300ms forwarder-readiness wait, phase `before`.
+        registerCancelCleanup: (handle) => {
+          latchedPhase = handle.latch();
+        },
+      });
+      expect(latchedPhase).toBe('before');
+      // The abort happened before spawnIsolated was ever called, so by the
+      // time it IS called, the signal is already aborted — it spawns
+      // nothing and resolves `stopped` at once (spawn-isolated.ts's own
+      // contract).
+      expect(spawnCalls).toBe(1);
+      expect(sawAbortedAtCall).toBe(true);
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.message).toContain('Worker stopped before it finished');
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('latch() is idempotent: a second call returns the first captured phase even after the underlying phase has moved on', async () => {
+    const repoRoot = await setupTimeoutRepo();
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    const { getClonePath } = mockSpawnIsolatedWaitingOnSignal({ writeFiles: { 'src/partial.ts': 'export const partial = 1;\n' } });
+    let capturedHandle: CancelHandle | undefined;
+    try {
+      const resultPromise = runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId: CANCEL_RUN_ID,
+        registerCancelCleanup: (handle) => {
+          capturedHandle = handle;
+        },
+      });
+      await vi.waitFor(() => expect(getClonePath()).toBeDefined());
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 20));
+
+      const first = capturedHandle!.latch();
+      expect(first).toBe('running');
+      // Let the abort this latch() triggered actually resolve the mocked
+      // spawn, so the underlying (live) phase moves past `running`.
+      await resultPromise;
+
+      const second = capturedHandle!.latch();
+      expect(second).toBe('running');
     } finally {
       await rm(repoRoot, { recursive: true, force: true });
     }

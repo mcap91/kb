@@ -23,7 +23,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { stopRun } from '../packages/dispatch-core/src/stop-run.js';
+import { stopRun, STOP_RUN_WAIT_MS } from '../packages/dispatch-core/src/stop-run.js';
 
 let repoRoot: string;
 const liveChildren: ChildProcess[] = [];
@@ -244,5 +244,171 @@ describe.skipIf(process.platform === 'win32')('stopRun — successful kill (real
     expect(stateAfter.handoff_id).toBe('HO-0703');
     expect(stateAfter.model).toBe('deepseek');
     expect(stateAfter.completed_at).toEqual(expect.any(String));
+  });
+});
+
+// ---------------------------------------------------------------------------
+// stopRun waits (bounded) for the result instead of writing
+// `cancelled` at once, signals a v2 run's recorded pid only (never its
+// group), and copies salvage fields off the final state when present.
+// ---------------------------------------------------------------------------
+
+function quoteSingle(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+/** Waits for `child` to write a line containing "ready" to its stdout. */
+function waitForReady(child: ChildProcess): Promise<void> {
+  return new Promise((resolvePromise) => {
+    child.stdout!.on('data', (chunk: Buffer) => {
+      if (chunk.toString('utf-8').includes('ready')) resolvePromise();
+    });
+  });
+}
+
+function isAliveForTest(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+describe.skipIf(process.platform === 'win32')('stopRun — waits for the result', () => {
+  it('a fake controller that writes a cancelled state with salvage fields on SIGTERM: stopRun does not overwrite it and returns the salvage fields', async () => {
+    const runDir = join(repoRoot, '.agent-runs', 'runs', 'HO-CONTROLLER', 'RUN-controller');
+    const statePath = join(runDir, 'state.json');
+    const script = [
+      "const fs = require('fs');",
+      "process.on('SIGTERM', () => {",
+      '  const path = process.argv[1];',
+      "  const state = JSON.parse(fs.readFileSync(path, 'utf-8'));",
+      '  const now = new Date().toISOString();',
+      "  state.status = 'cancelled';",
+      '  state.heartbeat_at = now;',
+      '  state.completed_at = now;',
+      "  state.salvage_status = 'saved';",
+      "  state.salvage_branch = 'salvage/HO-CONTROLLER/RUN-controller';",
+      "  fs.writeFileSync(path, JSON.stringify(state, null, 2) + '\\n');",
+      '  process.exit(0);',
+      '});',
+      // Signal readiness (the handler above is registered) before the parent
+      // may send SIGTERM — spawning a fresh node process is not instant, and
+      // a SIGTERM that lands before the handler exists would fall back to
+      // the default (terminate) disposition instead of exercising it.
+      "process.stdout.write('ready\\n');",
+      'setInterval(() => {}, 1000);',
+    ].join('\n');
+    const child = spawn(process.execPath, ['--input-type=commonjs', '-e', script, statePath], {
+      detached: true,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    liveChildren.push(child);
+    const pid = child.pid!;
+    await waitForReady(child);
+    await writeV2State(runDir, {
+      run_id: 'RUN-controller',
+      handoff_id: 'HO-CONTROLLER',
+      model: 'deepseek',
+      status: 'running',
+      pid,
+      pgid: pid,
+    });
+
+    const exited = waitForExit(child, 5000);
+    const result = await stopRun(repoRoot, 'RUN-controller');
+    await exited;
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
+    expect(result.data.salvageStatus).toBe('saved');
+    expect(result.data.salvageBranch).toBe('salvage/HO-CONTROLLER/RUN-controller');
+
+    const stateAfter = await readJson(statePath);
+    expect(stateAfter.status).toBe('cancelled');
+    expect(stateAfter.salvage_status).toBe('saved');
+    expect(stateAfter.salvage_branch).toBe('salvage/HO-CONTROLLER/RUN-controller');
+  });
+
+  it('a process that ignores SIGTERM, called with { waitMs: 500 }: returns the still-running note and leaves state.json untouched', async () => {
+    const child = spawn(
+      process.execPath,
+      ['-e', "process.on('SIGTERM', () => {}); process.stdout.write('ready\\n'); setInterval(() => {}, 1000);"],
+      { detached: true, stdio: ['ignore', 'pipe', 'ignore'] },
+    );
+    liveChildren.push(child);
+    const pid = child.pid!;
+    await waitForReady(child);
+    const runDir = join(repoRoot, '.agent-runs', 'runs', 'HO-IGNORES', 'RUN-ignores');
+    await writeV2State(runDir, {
+      run_id: 'RUN-ignores',
+      handoff_id: 'HO-IGNORES',
+      model: 'deepseek',
+      status: 'running',
+      pid,
+      pgid: pid,
+    });
+    const before = await readJson(join(runDir, 'state.json'));
+
+    const result = await stopRun(repoRoot, 'RUN-ignores', { waitMs: 500 });
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
+    expect(result.data.alreadyTerminal).toBe(false);
+    expect(result.data.note).toContain('state.json');
+
+    const after = await readJson(join(runDir, 'state.json'));
+    expect(after).toEqual(before);
+    expect(after.status).toBe('running');
+  });
+
+  it('v2 signals the recorded pid only, never the process group: a background child in the same group survives', async () => {
+    const childPidFile = join(repoRoot, 'child.pid');
+    const leader = spawn('sh', ['-c', `sleep 30 & echo $! > ${quoteSingle(childPidFile)}; wait`], { detached: true });
+    liveChildren.push(leader);
+    const leaderPid = leader.pid!;
+
+    let childPid = 0;
+    for (let i = 0; i < 50; i++) {
+      try {
+        const content = (await readFile(childPidFile, 'utf-8')).trim();
+        if (content.length > 0) {
+          childPid = Number(content);
+          break;
+        }
+      } catch {
+        // not written yet
+      }
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 100));
+    }
+    expect(childPid).toBeGreaterThan(0);
+
+    const runDir = join(repoRoot, '.agent-runs', 'runs', 'HO-GROUP', 'RUN-group');
+    await writeV2State(runDir, {
+      run_id: 'RUN-group',
+      handoff_id: 'HO-GROUP',
+      model: 'deepseek',
+      status: 'running',
+      pid: leaderPid,
+      pgid: leaderPid,
+    });
+
+    const result = await stopRun(repoRoot, 'RUN-group');
+    expect(result.ok).toBe(true);
+
+    await waitForExit(leader, 5000).catch(() => undefined);
+    expect(isAliveForTest(leaderPid)).toBe(false);
+    // With the old `-pgid` target the child would die too: that is the bite.
+    expect(isAliveForTest(childPid)).toBe(true);
+
+    try {
+      process.kill(childPid, 'SIGKILL');
+    } catch {
+      // already gone
+    }
+  }, 10_000);
+
+  it('exports STOP_RUN_WAIT_MS as 60_000', () => {
+    expect(STOP_RUN_WAIT_MS).toBe(60_000);
   });
 });

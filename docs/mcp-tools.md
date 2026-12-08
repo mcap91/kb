@@ -43,7 +43,9 @@ registry. `dispatch` gates and runs the full pipeline (admission → clone → j
 capture) in one atomic call; it always backgrounds and returns a `watch` command — run that command as
 a background Bash call (`run_in_background: true`) to be notified when the run reaches terminal status.
 The watch's own timeout defaults to the run's resolved worker limit plus 360s headroom (never a fixed
-constant), re-read on every poll; while the run stays non-terminal it prints a progress line to stderr
+constant), re-read on every poll — falling back to the built-in 3600s default plus the same 360s
+headroom (3,960s) before that limit is recorded (a v1 run, or a v2 run too early for the controller to
+have written it yet); while the run stays non-terminal it prints a progress line to stderr
 every 15 minutes (run id, status, elapsed time, worker limit, heartbeat age) and exits 3 if its own
 timeout elapses first — the run keeps going; re-run the watch.
 
@@ -58,7 +60,7 @@ timeout elapses first — the run keeps going; re-run the watch.
 | `init-dispatch` | Scaffold `wiki/.dispatch/` config tables (`models.json`, `backends.json`, `profiles.json`) + write-once README, and write the host-local `host.json` config (empty skeleton) when absent | `dir` | — | operator |
 | `restamp` | Set an HO's `base_sha` (and `base_wiki_sha`, when declared) to current HEAD — the remediation for a `BASE_DRIFT` refusal. Re-read the declared files first; this does not re-read them | `dir`, `handoff` | — | |
 | `merge-delivery` | Merge the chain's last delivery into the target; gates on test evidence and one judgment per review finding | `dir`, `handoff_id` | `judgments`, `override_reason`, `override_actor` | operator, destructive; `judgments` is a list of `{ review?, finding, judgment: fix\|dismiss\|defer, reason? }` |
-| `stop-run` | Kill a running dispatch by run-id and mark its state cancelled. Already-terminal runs return `ok` with a note, not an error | `dir`, `run_id` | — | operator, destructive |
+| `stop-run` | Stop a run's worker, save its work on a salvage branch, and wait up to a minute for the result. Already-terminal runs return `ok` with a note, not an error | `dir`, `run_id` | — | operator, destructive |
 
 ## Not applicable (by design)
 

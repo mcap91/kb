@@ -174,7 +174,7 @@ export const tools: ToolDef[] = [
   },
   {
     name: 'stop-run',
-    description: 'Kill a running dispatch by run-id and mark its state cancelled. Already-terminal runs return ok with a note, not an error.',
+    description: "Stop a run's worker, save its work on a salvage branch, and wait up to a minute for the result. Already-terminal runs return ok with a note, not an error.",
     inputSchema: z.object({
       dir: z.string().describe('Target repo directory'),
       run_id: z.string().describe('The run id to stop, e.g. RUN-<uuid>'),

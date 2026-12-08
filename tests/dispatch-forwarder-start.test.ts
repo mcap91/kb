@@ -52,6 +52,7 @@ vi.mock('node:child_process', async (importOriginal) => {
 
 import { runDispatch } from '../packages/dispatch-core/src/pipeline.js';
 import * as spawnIsolatedModule from '../packages/dispatch-core/src/spawn-isolated.js';
+import * as deliveryModule from '../packages/dispatch-core/src/delivery.js';
 import { slicesSection } from './helpers/slice-fixture.js';
 import { stubToolchainProbes } from './helpers/toolchain-stub.js';
 import { writeHostConfig } from './helpers/host-config-fixture.js';
@@ -152,6 +153,11 @@ describe('forwarder start failure stops the run before the worker spawns', () =>
       ok: true,
       data: { stdout: '', stderr: '', exitCode: 0, signal: null, truncated: false, timedOut: false, streamDrainTimedOut: false },
     }));
+    // A forwarder-start failure returns before the worker ever
+    // spawns, so the cancel handle's phase is still `before` at that point —
+    // the outer `finally` forces it to `done`, so no salvage runs and
+    // `runStageScript` (the salvage's own first real call) is never reached.
+    const runStageScriptSpy = vi.spyOn(deliveryModule, 'runStageScript');
     const result = await runDispatch({
       dir: repoRoot,
       handoff: 'wiki/handoffs/HO-FWDSTART.md',
@@ -159,26 +165,28 @@ describe('forwarder start failure stops the run before the worker spawns', () =>
       backend: 'openrouter',
       preflight: false,
     });
-    return { result, spawnIsolatedSpy };
+    return { result, spawnIsolatedSpy, runStageScriptSpy };
   }
 
   it('returns PIPELINE_FAILED when the forwarder child emits an error', async () => {
-    const { result, spawnIsolatedSpy } = await runWithForwarderBehavior('error');
+    const { result, spawnIsolatedSpy, runStageScriptSpy } = await runWithForwarderBehavior('error');
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error).toBe('PIPELINE_FAILED');
     expect(result.message).toContain('Tunnel forwarder failed to start');
     expect(result.message).toContain('spawn ENOENT');
     expect(spawnIsolatedSpy).not.toHaveBeenCalled();
+    expect(runStageScriptSpy).not.toHaveBeenCalled();
   }, 20_000);
 
   it('returns PIPELINE_FAILED when the forwarder child has already exited', async () => {
-    const { result, spawnIsolatedSpy } = await runWithForwarderBehavior('exited');
+    const { result, spawnIsolatedSpy, runStageScriptSpy } = await runWithForwarderBehavior('exited');
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error).toBe('PIPELINE_FAILED');
     expect(result.message).toContain('Tunnel forwarder failed to start');
     expect(result.message).toContain('exit code 1');
     expect(spawnIsolatedSpy).not.toHaveBeenCalled();
+    expect(runStageScriptSpy).not.toHaveBeenCalled();
   }, 20_000);
 });

@@ -721,12 +721,41 @@ Mechanical lifecycle capabilities that close the manual gaps in the dispatch loo
 
 `status` reports repo-wide run state: active runs plus the 10 most recent terminal runs, each with
 model, delivery status, branch, heartbeat age, and (for active runs) a log tail and turn/file-touched
-projection. `stop-run` kills a running dispatch by run id (`SIGTERM` to its process group) and marks its
-state `cancelled`; an already-terminal run or an already-dead process is a no-op success, not an error.
-The controller's SIGTERM handler marks the state `cancelled` first, then scrubs the run dir's forwarder
-files, both bounded by a 15 s cleanup cap. Because the state flips before the scrub finishes, wait for the
-controller process to exit before reading the run dir — a still-running controller may still be rewriting
-those files.
+projection.
+
+`stop-run` kills a running dispatch by run id and marks its state `cancelled`; an already-terminal run or
+an already-dead process is a no-op success, not an error. For a v2 run it signals the recorded `pid`
+only, never the process group: the controller (dispatch-controller-entry.ts) owns teardown of its own
+non-detached children itself (the forwarder, any setup child, and — once a cancel reaches that point — a
+salvage's own bash/git children), so signaling the group directly, as a repeated `stop-run` call would,
+could kill a salvage mid-flight. v1 runs, which have no such controller, still signal the process group. A
+second `stop-run` call while a cancel is already under way reaches the same controller, which the
+in-flight SIGTERM handler already guards against running twice, so the repeat is a no-op rather than a
+second signal race.
+
+What the controller's SIGTERM handler does depends on whether the worker had already finished:
+
+- **Worker not yet finished** (still spawning, or the worker call is still running): the handler stops the
+  worker the same way a watchdog timeout does, salvages its uncommitted work with the same stage ->
+  check -> land protocol a watchdog kill uses (see "Model and Backend Configuration" above), removes the
+  clone, then writes `cancelled`. This can take up to about seven minutes in the worst case (the same
+  budget a watchdog-kill salvage uses), on top of the plain cleanup bound below.
+- **Worker already finished** (delivery, host validation, or capture is in flight, or already done): the
+  handler keeps the simpler behavior it always had — it marks the state `cancelled` first, then stops the
+  tunnel forwarder and scrubs the run dir's forwarder files, both bounded by a 15 s cleanup cap. Because
+  the state flips before the scrub finishes, wait for the controller process to exit before reading the run
+  dir — a still-running controller may still be rewriting those files. A delivery that lands before the
+  controller exits can leave a `dispatch/<handoff id>` branch while `state.json` still says `cancelled`
+  (the cancel handler's own write wins the race); the clone in that case waits for the 24h orphan sweep
+  rather than being removed immediately.
+
+Either way, `state.json`'s cancelled write carries `salvage_status` and `salvage_branch` when a salvage
+was attempted — the same two fields a watchdog kill writes (see "Model and Backend Configuration" above)
+— and omits them otherwise. `stop-run` itself returns within about a minute (`STOP_RUN_WAIT_MS`,
+stop-run.ts): it waits for the signaled process to actually exit, or for `state.json` to reach a terminal
+status, whichever comes first; if neither happens within that minute it returns a note saying the cancel
+cleanup may still be running and names `state.json` as the place to read the final outcome, including the
+two salvage fields, once it ends.
 
 ### `derive-review`
 
@@ -1163,8 +1192,11 @@ message, recovered from the failed run's `state.json`, instead of a generic laun
 The `watch` command (`wait-for-run`) defaults its own timeout to the run's resolved `worker_limit_secs`
 plus 360s headroom — never a fixed constant — re-read on every poll, so the deadline moves out as soon
 as the controller writes that field; an explicit `--timeout-seconds` (including `0`) always overrides it.
-The 360s covers clone, setup and delivery, and, after a watchdog kill, the salvage attempt too (worst
-case about 370s: worker teardown, stage, blob scan and land). While a run stays non-terminal, the watcher
+Before that field exists — a v1 run, which records no worker limit at all, or a v2 run too early for the
+controller to have written it yet — the default falls back to the built-in `DEFAULT_WORKER_TIMEOUT_SECS`
+(3600s) plus the same 360s headroom, 3,960s total. The 360s covers clone, setup and delivery, and, after
+a watchdog kill, the salvage attempt too (worst case about 370s: worker teardown, stage, blob scan and
+land). While a run stays non-terminal, the watcher
 prints a progress line to stderr every 15 minutes (`--progress-seconds` to change the cadence, `0` to turn
 it off) naming the run id, status, elapsed time, the worker limit (or `unknown` when the run records
 none), and the heartbeat age; stdout stays the single JSON document. Exit code 3 means the watch's own

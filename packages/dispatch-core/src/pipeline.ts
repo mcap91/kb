@@ -165,6 +165,17 @@ const WORKER_KILL_GRACE_MS = 5_000;
 export const FORWARDER_EXIT_TIMEOUT_MS = 5_000;
 
 /**
+ * Bound on a cancel's own salvage attempt (the before/running/salvaging
+ * cleanup branches below), on top of `CANCEL_CLEANUP_TIMEOUT_MS`
+ * (dispatch-controller-entry.ts). Worst case about 370s: the worker teardown
+ * (two `WORKER_KILL_GRACE_MS` waits, 10s), the stage script (120s) and the
+ * blob scan (`SCAN_TIMEOUT_MS`, 120s) inside `runStageScript`, and the land
+ * script or the quarantine diff (120s); the rest of the 7 minutes is margin
+ * for `removeClone`.
+ */
+export const SALVAGE_BUDGET_MS = 7 * 60_000;
+
+/**
  * WK-0125/DEC-0037: kb-owned location of the `kb-dispatch-recovery.v1` JSON
  * Schema (DEC-0009 carve-out — kb authors this format, so this is a
  * repo-root-relative lookup, not an external-shape assumption). Mirrors
@@ -200,11 +211,11 @@ export interface DispatchOpts {
   /** Verbose output */
   verbose?: boolean;
   /**
-   * Register a cancel cleanup closure with the caller (dispatch-controller-
-   * entry.ts's SIGTERM handler). Called once, right after the tunnel forwarder
-   * is spawned; the closure stops the forwarder and scrubs its run-dir files.
+   * Register a `CancelHandle` with the caller (dispatch-controller-entry.ts's
+   * SIGTERM handler). Called once, right after the tunnel forwarder is
+   * spawned (step 12f); `main()` is its only caller.
    */
-  registerCancelCleanup?: (cleanup: () => Promise<void>) => void;
+  registerCancelCleanup?: (handle: CancelHandle) => void;
   /**
    * Called once, right after the effective worker watchdog bound resolves
    * (before model resolution), with that bound in seconds. dispatch-
@@ -303,6 +314,28 @@ interface SalvageResult {
   branch: string | null;
   /** Set only when `status` is `failed`. */
   cause?: string;
+}
+
+/**
+ * The cancel/settle lifecycle phase `runDispatchCore` tracks for its own
+ * worker: `before` the spawn call runs, `running` once it has started,
+ * `done` once it has returned without a watchdog timeout, and `salvaging`
+ * when it returned with a watchdog timeout (or the kill helper below is
+ * about to attempt a salvage) and a stop must not start a second one.
+ */
+export type CancelPhase = 'before' | 'running' | 'done' | 'salvaging';
+
+/** Set only when a salvage was attempted. */
+export interface CancelCleanupReport {
+  salvage_status?: SalvageStatus;
+  salvage_branch?: string | null;
+}
+
+export interface CancelHandle {
+  /** Synchronous and idempotent; returns the phase captured by the first call. */
+  latch(): CancelPhase;
+  /** Idempotent: every call returns the same promise. */
+  cleanup(): Promise<CancelCleanupReport>;
 }
 
 /**
@@ -439,6 +472,10 @@ async function handleWatchdogKill(opts: {
   effectiveTimeoutSecs: number;
   timeoutLimitSource: TimeoutLimitSource;
   markKeepClone: () => void;
+  /** Called with `'salvaging'` right before this helper calls `salvageClone`. */
+  setPhase: (phase: CancelPhase) => void;
+  /** Called with this helper's own salvage outcome before it returns — a cancel landing while this helper is in flight reads it back out through its `CancelHandle`'s `cleanup()` instead of starting a second salvage. Called in the `teardownExhausted` branch too (no `salvageClone` call there, but the outcome is still `failed`). */
+  recordSalvageOutcome: (report: CancelCleanupReport) => void;
 }): Promise<DispatchResult<never>> {
   const limitPhrase = TIMEOUT_LIMIT_SOURCE_PHRASE[opts.timeoutLimitSource];
   const watchdogClause = opts.noParseableOutput
@@ -456,7 +493,9 @@ async function handleWatchdogKill(opts: {
     salvageStatus = 'failed';
     salvageBranch = null;
     salvageSentence = ' Work not saved: worker exit not confirmed; the clone was kept.';
+    opts.recordSalvageOutcome({ salvage_status: salvageStatus, salvage_branch: salvageBranch });
   } else {
+    opts.setPhase('salvaging');
     const salvage = await salvageClone({
       dir: opts.dir,
       clonePath: opts.clonePath,
@@ -472,6 +511,7 @@ async function handleWatchdogKill(opts: {
     });
     salvageStatus = salvage.status;
     salvageBranch = salvage.branch;
+    opts.recordSalvageOutcome({ salvage_status: salvageStatus, salvage_branch: salvageBranch });
     switch (salvage.status) {
       case 'saved':
         salvageSentence = ` Work so far is saved on branch ${salvage.branch}; it never merges.`;
@@ -1649,12 +1689,100 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
   };
 
   // Set only on the `teardownExhausted` watchdog-kill path (via
-  // `handleWatchdogKill`'s `markKeepClone` closure) — a worker exit the
-  // group-teardown fallback never confirmed, so removing the clone here
-  // could race with a process that may still be writing to it. The outer
-  // `finally` skips `removeClone` when this is true; the 24h orphan sweep
-  // (clone.ts's `sweepOrphanClones`) removes it later instead.
+  // `handleWatchdogKill`'s `markKeepClone` closure, or the same check inside
+  // the cancel handle's own cleanup below) — a worker exit the group-teardown
+  // fallback never confirmed, so removing the clone here could race with a
+  // process that may still be writing to it. The outer `finally` skips
+  // `removeClone` when this is true; the 24h orphan sweep (clone.ts's
+  // `sweepOrphanClones`) removes it later instead.
   let keepClone = false;
+
+  // Cancel/settle lifecycle state (CancelPhase above). `cancelPhase` starts
+  // `before`; moves to `running` just before the worker spawn call, to `done`
+  // once that call returns without a watchdog timeout, or to `salvaging` once
+  // it returns WITH one (so a stop landing in the window before the watchdog
+  // kill helper actually runs cannot latch `done` and lose the salvage).
+  // `createdSkeletonPaths` moves here (from a `const` inside the `try` below)
+  // so the cancel handle's cleanup can pass it to `salvageClone`; `clonePath`
+  // is already in scope at this point. `lastSpawnResult` mirrors whatever the
+  // worker spawn call last resolved, for the cleanup's own `teardownExhausted`
+  // check. `watchdogSalvageReport` is set by `handleWatchdogKill` (via
+  // `recordSalvageOutcome`) right before it returns, so a cancel that lands
+  // mid-salvage reads the same outcome back out instead of starting a second
+  // one.
+  let cancelPhase: CancelPhase = 'before';
+  let cancelStarted = false;
+  let createdSkeletonPaths: string[] = [];
+  let lastSpawnResult: SpawnResult | undefined;
+  let watchdogSalvageReport: CancelCleanupReport | undefined;
+  const abortController = new AbortController();
+  let resolveWorkerSettled: () => void = () => {};
+  const workerSettled = new Promise<void>((resolvePromise) => {
+    resolveWorkerSettled = resolvePromise;
+  });
+
+  // The cancel handle's own cleanup, by the phase `latch()` captured (or, when
+  // no latch ever ran, the live `cancelPhase` at the moment `cleanup()` is
+  // first called — the outer `finally`'s own call, after it has forced the
+  // phase to `done`).
+  const runCancelPhaseCleanup = async (phase: CancelPhase): Promise<CancelCleanupReport> => {
+    if (phase === 'done') {
+      await runCancelCleanup();
+      return {};
+    }
+    if (phase === 'salvaging') {
+      // The watchdog kill helper's own salvage is already running (or has
+      // already run) inside the pipeline; never start a second one here.
+      await runCancelCleanup();
+      return watchdogSalvageReport ?? {};
+    }
+    // `before` or `running`: the worker was stopped before it finished.
+    await workerSettled;
+    await runCancelCleanup();
+    if (lastSpawnResult?.teardownExhausted) {
+      keepClone = true;
+      process.stderr.write(
+        `[salvage] ${handoff.id} ${runId}: failed: worker exit not confirmed; the clone was kept.\n`,
+      );
+      return { salvage_status: 'failed' };
+    }
+    const salvage = await salvageClone({
+      dir,
+      clonePath,
+      baseSha: admission.data.baseSha,
+      attrSha: admission.data.attrSha,
+      writeScope: handoff.write_scope,
+      skeletonPaths: createdSkeletonPaths,
+      secretValues: ctx.secretValues,
+      runDir,
+      handoffId: handoff.id,
+      runId,
+      mode: handoff.mode,
+    });
+    await removeClone(clonePath).catch(() => undefined);
+    return { salvage_status: salvage.status, salvage_branch: salvage.branch };
+  };
+
+  let capturedCancelPhase: CancelPhase | null = null;
+  let cancelCleanupPhasePromise: Promise<CancelCleanupReport> | null = null;
+  const cancelHandle: CancelHandle = {
+    latch(): CancelPhase {
+      if (capturedCancelPhase === null) {
+        cancelStarted = true;
+        capturedCancelPhase = cancelPhase;
+        if (capturedCancelPhase === 'before' || capturedCancelPhase === 'running') {
+          abortController.abort();
+        }
+      }
+      return capturedCancelPhase;
+    },
+    cleanup(): Promise<CancelCleanupReport> {
+      if (cancelCleanupPhasePromise === null) {
+        cancelCleanupPhasePromise = runCancelPhaseCleanup(capturedCancelPhase ?? cancelPhase);
+      }
+      return cancelCleanupPhasePromise;
+    },
+  };
 
   try {
     // 9b. Pre-create skeleton for write_scope sparse binds — bwrap cannot
@@ -1662,7 +1790,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
     // every write_scope path must already exist on disk before buildBwrapPlan.
     const skeletonResult = await precreateWriteScopeSkeleton(handoff.write_scope, clonePath);
     if (!skeletonResult.ok) return skeletonResult;
-    const createdSkeletonPaths = skeletonResult.data;
+    createdSkeletonPaths = skeletonResult.data;
 
     // 9c. Wiki mount-target skeleton for nested-private shape (WK-0149).
     await precreateWikiMountSkeleton(wikiShape, clonePath);
@@ -2123,7 +2251,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
     );
     forwarderChild = forwarder;
     closeSync(forwarderLogFd);
-    opts.registerCancelCleanup?.(runCancelCleanup);
+    opts.registerCancelCleanup?.(cancelHandle);
     // A forwarder that cannot start must stop the
     // run before the worker spawns. Record the FIRST 'error' event (a spawn
     // failure, e.g. ENOENT) and, after the existing 300ms readiness wait,
@@ -2147,6 +2275,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
     }
 
     // 13/14. Spawn the jailed worker directly (D6 ruling 7 components 5-8).
+    cancelPhase = 'running';
     let spawnData: SpawnResult;
     try {
       logVerbose(verbose, `invoking ${canonicalModel} via bwrap+pi`);
@@ -2155,13 +2284,34 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
         stdoutLogPath: join(runDir, 'worker-output.log'),
         secretValues: ctx.secretValues,
         groupTeardown: { killGraceMs: WORKER_KILL_GRACE_MS },
+        signal: abortController.signal,
       });
-      if (!spawnResult.ok) return spawnResult;
+      if (!spawnResult.ok) {
+        cancelPhase = 'done';
+        resolveWorkerSettled();
+        return spawnResult;
+      }
       spawnData = spawnResult.data;
+      lastSpawnResult = spawnData;
     } finally {
       // Post-jail: stop the host-side forwarder — nothing else reaps it,
       // since it runs outside bwrap and --die-with-parent doesn't reach it.
       forwarder.kill();
+    }
+    // The spawn call has returned: `done` unless the watchdog fired, in which
+    // case `salvaging` (so a stop in the window before the kill helper below
+    // actually runs — the forwarder wait, the export-mount scan, the
+    // worker-output.log read — cannot latch `done` and lose the salvage).
+    cancelPhase = spawnData.timedOut ? 'salvaging' : 'done';
+    resolveWorkerSettled();
+
+    // A cancel landed before or while the worker was running (`cancelStarted`
+    // set by the handle's `latch()`), or the spawn result itself reports
+    // `stopped` (the signal aborted while `spawnIsolated` was running it) —
+    // either way the worker did not finish on its own. Never reach the
+    // export-mount scan, delivery or capture.
+    if (cancelStarted || spawnData.stopped) {
+      return fail('PIPELINE_FAILED', 'Worker stopped before it finished.');
     }
 
     // WK-0266 ruling 3/Resolutions row 17: wait for the forwarder to actually
@@ -2271,6 +2421,12 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       markKeepClone: () => {
         keepClone = true;
       },
+      setPhase: (phase: CancelPhase) => {
+        cancelPhase = phase;
+      },
+      recordSalvageOutcome: (report: CancelCleanupReport) => {
+        watchdogSalvageReport = report;
+      },
     };
 
     if (model.family === 'pi') {
@@ -2305,6 +2461,10 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
 
       if (spawnData.timedOut) {
         logVerbose(verbose, 'watchdog reaped pi after completion (pi#4303 flavor)');
+        // Recoverable, not a kill: this run continues to delivery, so a stop
+        // from here on is the same as any other stop after the worker call
+        // has settled.
+        cancelPhase = 'done';
       }
       logVerbose(verbose, `pi outcome: ${piParsed.data.outcome}`);
 
@@ -2701,10 +2861,22 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       hostValidation,
     });
   } finally {
+    // Settle the cancel/settle phase before the cleanup runs: a run that
+    // ends any other way than a latch already in flight (a forwarder that
+    // fails to start, a watchdog kill that already salvaged, a normal
+    // finish) must run only the forwarder stop and scrub here, never start a
+    // fresh salvage of its own — the salvage, if any, already happened
+    // synchronously above. A latch that ran earlier already captured its own
+    // phase and ignores this.
+    cancelPhase = 'done';
+    resolveWorkerSettled();
     // Cancel/settle cleanup before the clone goes away — a scrub failure is
-    // logged and never changes the run's result.
-    await runCancelCleanup().catch((err) => {
+    // logged and never changes the run's result. Awaited before this
+    // `finally`'s own `removeClone` below, so the clone is never removed
+    // while a salvage (started by an earlier latch) is still running.
+    await cancelHandle.cleanup().catch((err) => {
       process.stderr.write(`[secret-scrub] warning: cancel cleanup failed: ${err instanceof Error ? err.message : String(err)}\n`);
+      return undefined;
     });
     // 21. Remove clone — best-effort; clone.ts's 24h orphan sweep is the
     // safety net if this itself fails to run (never rejects, but belt+suspenders).

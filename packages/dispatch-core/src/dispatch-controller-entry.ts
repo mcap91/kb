@@ -7,7 +7,9 @@
  * controller and pipeline share the same dir), writes `state.json`
  * (schema_version 2) with a `running` status, starts a 120s heartbeat,
  * awaits the synchronous `runDispatch()` pipeline, then writes the terminal
- * `state.json` UNCONDITIONALLY in a `finally`.
+ * `state.json` UNCONDITIONALLY in a `finally` — UNLESS the SIGTERM cancel
+ * handler has already started, in which case the handler's own write and
+ * `exit(143)` are the controller's only exit (see `main()` below).
  *
  * That unconditional terminal write is the point of this rewrite: v1's
  * `controller-entry.ts` gates its terminal write on a `metadataDir` that is
@@ -24,7 +26,15 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import type { DispatchResult } from './errors.js';
-import { FORWARDER_EXIT_TIMEOUT_MS, runDispatch, type DispatchResult2 } from './pipeline.js';
+import {
+  FORWARDER_EXIT_TIMEOUT_MS,
+  SALVAGE_BUDGET_MS,
+  runDispatch,
+  type CancelCleanupReport,
+  type CancelHandle,
+  type CancelPhase,
+  type DispatchResult2,
+} from './pipeline.js';
 import { parseHandoff } from './ho.js';
 import { getRunDir } from './paths.js';
 import { writeJsonAtomic } from './run-state.js';
@@ -33,62 +43,208 @@ import { writeJsonAtomic } from './run-state.js';
 export const V2_HEARTBEAT_INTERVAL_MS = 120_000;
 
 /**
- * Bound on the cancel cleanup closure the SIGTERM handler awaits: two
- * forwarder waits (SIGTERM then SIGKILL, each `FORWARDER_EXIT_TIMEOUT_MS`)
- * plus 5s for the scrub itself.
+ * Bound on the cancel cleanup closure the SIGTERM handler awaits when the
+ * worker had already finished (phase `done`): two forwarder waits (SIGTERM
+ * then SIGKILL, each `FORWARDER_EXIT_TIMEOUT_MS`) plus 5s for the scrub
+ * itself.
  */
 export const CANCEL_CLEANUP_TIMEOUT_MS = 2 * FORWARDER_EXIT_TIMEOUT_MS + 5_000;
 
+/**
+ * Bound on the cancel cleanup closure when the worker had NOT already
+ * finished (phase `before`, `running`, or `salvaging`) — here the pipeline's
+ * own `finally` runs the cleanup, which may include a full salvage attempt,
+ * so the bound adds `SALVAGE_BUDGET_MS` on top of the plain cleanup bound.
+ */
+export const CANCEL_SALVAGE_TIMEOUT_MS = CANCEL_CLEANUP_TIMEOUT_MS + SALVAGE_BUDGET_MS;
+
+/**
+ * Holds the one `CancelHandle` `main()`'s `registerCancelCleanup` callback
+ * receives from the pipeline. `register()` may run before or after
+ * `start()` (the pipeline registers its handle during setup, step 12f; a
+ * SIGTERM may arrive before or after that point) — when `start()` has
+ * already run, a late `register()` call latches the handle at once, so a
+ * cancel that arrived before the handle existed still takes effect the
+ * moment it does.
+ */
+export interface CancelHandleSlot {
+  /** `main()`'s `registerCancelCleanup` callback: stores the handle; if `start()` has already run, calls `handle.latch()` at once. */
+  register(handle: CancelHandle): void;
+  /** Marks the cancel as started and returns the stored handle, if any. */
+  start(): CancelHandle | undefined;
+  /** The stored handle, if any. */
+  get(): CancelHandle | undefined;
+}
+
+export function createCancelHandleSlot(): CancelHandleSlot {
+  let handle: CancelHandle | undefined;
+  let started = false;
+  return {
+    register(h: CancelHandle): void {
+      handle = h;
+      if (started) {
+        handle.latch();
+      }
+    },
+    start(): CancelHandle | undefined {
+      started = true;
+      return handle;
+    },
+    get(): CancelHandle | undefined {
+      return handle;
+    },
+  };
+}
+
+/**
+ * SIGTERM to the caller's own process group. Never throws: a failed kill
+ * (ESRCH when the process leads no group, EPERM) is logged with its error
+ * code and the handler goes on.
+ */
+export function signalOwnGroup(
+  log: (line: string) => void,
+  kill: (pid: number, signal: NodeJS.Signals) => void = (pid, signal) => {
+    process.kill(pid, signal);
+  },
+): void {
+  try {
+    kill(-process.pid, 'SIGTERM');
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code ?? 'unknown';
+    log(`[dispatch] warning: could not signal own process group (${code}): ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
 /** Deps `installCancelHandler` needs; the handler registers nothing itself. */
 export interface CancelHandlerDeps {
-  getCleanup(): (() => Promise<void>) | undefined;
+  handles: CancelHandleSlot;
+  signalOwnGroup(): void;
   stopHeartbeat(): void;
   /** After this call, `writeState` drops every write except the handler's own. */
   markCancelled(): void;
-  writeCancelled(): void;
   /** Awaits the controller's serialized write chain. */
   flushWrites(): Promise<void>;
+  /** Settles (never rejects) once `main()`'s `runDispatch` call has settled. */
+  pipelineSettled(): Promise<void>;
+  writeCancelled(report: CancelCleanupReport | undefined): void;
   exit(code: number): void;
   log(line: string): void;
 }
 
+/** Awaits `promise`, bounded by `timeoutMs`. Calls `onTimeout` if the bound elapses first, `onError` if `promise` rejects; resolves `undefined` in either case, the resolved value otherwise. */
+function awaitBounded<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  onTimeout: () => void,
+  onError: (err: unknown) => void,
+): Promise<T | undefined> {
+  return new Promise((resolvePromise) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      onTimeout();
+      resolvePromise(undefined);
+    }, timeoutMs);
+    promise.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolvePromise(value);
+      },
+      (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        onError(err);
+        resolvePromise(undefined);
+      },
+    );
+  });
+}
+
 /**
- * Build the SIGTERM handler. It marks the run cancelled, stops the heartbeat,
- * flushes pending state writes, awaits the registered cancel cleanup bounded
- * by `CANCEL_CLEANUP_TIMEOUT_MS` (a cleanup that rejects or overruns is
- * logged and does not stop the handler), writes the `cancelled` state, flushes
- * again, and exits 143.
+ * Build the SIGTERM handler.
+ *
+ * Steps 1-2 are synchronous, run before any `await`, and sit in one
+ * `try`/`catch` so a throw from `latch()` or `signalOwnGroup()` is logged and
+ * never becomes an unhandled rejection that kills the controller:
+ *   1. `deps.handles.start()` then `handle?.latch()` — captures the phase.
+ *   2. Unless the captured phase is `salvaging` (a salvage already running
+ *      would die with its own bash/git children), `deps.signalOwnGroup()` —
+ *      stops every non-detached child (the forwarder, any setup child).
+ * Step 3: `markCancelled`, `stopHeartbeat`, `flushWrites`.
+ * Step 4, by phase: `done` awaits `handle.cleanup()` bounded by
+ * `CANCEL_CLEANUP_TIMEOUT_MS`; anything else (`before`, `running`,
+ * `salvaging`, or no handle yet) awaits `pipelineSettled()` bounded by
+ * `CANCEL_SALVAGE_TIMEOUT_MS` and then, if settled in time, `handle.cleanup()`
+ * (the same promise the pipeline's own `finally` already awaited).
+ * Step 5: `writeCancelled(report)`, `flushWrites`, `exit(143)`.
+ *
+ * The returned closure keeps its in-flight promise: a second call while the
+ * first runs logs one line and returns that same promise, so the cleanup
+ * never runs twice.
  */
 export function installCancelHandler(deps: CancelHandlerDeps): () => Promise<void> {
-  return async (): Promise<void> => {
+  let inFlight: Promise<void> | null = null;
+
+  const run = async (): Promise<void> => {
+    let phase: CancelPhase | undefined;
+    try {
+      const handle = deps.handles.start();
+      phase = handle?.latch();
+      if (phase !== 'salvaging') {
+        deps.signalOwnGroup();
+      }
+    } catch (err) {
+      deps.log(`[dispatch] warning: cancel handler latch/signal step failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+
     deps.markCancelled();
     deps.stopHeartbeat();
     await deps.flushWrites();
 
-    const cleanup = deps.getCleanup();
-    if (cleanup !== undefined) {
-      await new Promise<void>((resolvePromise) => {
-        const timer = setTimeout(() => {
-          deps.log(`[dispatch] warning: cancel cleanup did not finish within ${CANCEL_CLEANUP_TIMEOUT_MS}ms; continuing.`);
-          resolvePromise();
-        }, CANCEL_CLEANUP_TIMEOUT_MS);
-        cleanup().then(
-          () => {
-            clearTimeout(timer);
-            resolvePromise();
-          },
-          (err) => {
-            clearTimeout(timer);
+    let report: CancelCleanupReport | undefined;
+    if (phase === 'done') {
+      report = await awaitBounded(
+        deps.handles.get()?.cleanup() ?? Promise.resolve<CancelCleanupReport>({}),
+        CANCEL_CLEANUP_TIMEOUT_MS,
+        () => deps.log(`[dispatch] warning: cancel cleanup did not finish within ${CANCEL_CLEANUP_TIMEOUT_MS}ms; continuing.`),
+        (err) => deps.log(`[dispatch] warning: cancel cleanup failed: ${err instanceof Error ? err.message : String(err)}`),
+      );
+    } else {
+      const settled = await awaitBounded(
+        deps.pipelineSettled().then(() => true as const),
+        CANCEL_SALVAGE_TIMEOUT_MS,
+        () => deps.log(`[dispatch] warning: pipeline did not settle within ${CANCEL_SALVAGE_TIMEOUT_MS}ms; continuing.`),
+        () => {
+          // pipelineSettled() never rejects (its contract); nothing to log.
+        },
+      );
+      if (settled) {
+        const handle = deps.handles.get();
+        if (handle) {
+          report = await handle.cleanup().catch((err) => {
             deps.log(`[dispatch] warning: cancel cleanup failed: ${err instanceof Error ? err.message : String(err)}`);
-            resolvePromise();
-          },
-        );
-      });
+            return undefined;
+          });
+        }
+      }
     }
 
-    deps.writeCancelled();
+    deps.writeCancelled(report);
     await deps.flushWrites();
     deps.exit(143);
+  };
+
+  return (): Promise<void> => {
+    if (inFlight !== null) {
+      deps.log('[dispatch] cancel handler already running; ignoring repeated signal.');
+      return inFlight;
+    }
+    inFlight = run();
+    return inFlight;
   };
 }
 
@@ -129,7 +285,18 @@ export interface V2RunState {
   salvage_status?: string;
   /** The salvage branch (`salvage/<handoff id>/<run id>`) when `salvage_status` is `saved`; `null` otherwise. Present only alongside `configured_limit_secs`. */
   salvage_branch?: string | null;
-  /** The effective worker watchdog bound (seconds), resolved once per run by `runDispatchCore`'s `onWorkerLimitResolved` callback and spread onto every subsequent write (running, heartbeat, terminal, cancelled) — `wait-for-run`'s watcher derives its own default timeout from this. Absent only in the brief window between the initial write and the callback firing. */
+  /**
+   * The effective worker watchdog bound (seconds), resolved once per run by
+   * `runDispatchCore`'s `onWorkerLimitResolved` callback and spread onto
+   * every subsequent write (running, heartbeat, terminal, cancelled) —
+   * `wait-for-run`'s watcher derives its own default timeout from this,
+   * falling back to `DEFAULT_WORKER_TIMEOUT_SECS` + `WATCH_HEADROOM_SECS`
+   * (3,960s; wait.ts) when absent. Absent in the brief window between the
+   * initial write and the callback firing, and absent for good on a run
+   * refused before that callback ever runs (a bad handoff, or a failed
+   * admission check) — not every run reaches the point where the bound
+   * resolves.
+   */
   worker_limit_secs?: number;
 }
 
@@ -453,10 +620,18 @@ async function main(): Promise<void> {
 
   // The handler's own terminal write, deliberately bypassing the `cancelled`
   // guard above — the same `status`/`heartbeat_at`/`completed_at` fields
-  // `stopRun` (stop-run.ts) writes.
-  const writeCancelled = (): void => {
+  // `stopRun` (stop-run.ts) writes, plus the cleanup's salvage fields when it
+  // attempted one.
+  const writeCancelled = (report: CancelCleanupReport | undefined): void => {
     const now = new Date().toISOString();
-    state = { ...state, status: 'cancelled', heartbeat_at: now, completed_at: now };
+    state = {
+      ...state,
+      status: 'cancelled',
+      heartbeat_at: now,
+      completed_at: now,
+      ...(report?.salvage_status !== undefined ? { salvage_status: report.salvage_status } : {}),
+      ...(report?.salvage_branch !== undefined ? { salvage_branch: report.salvage_branch } : {}),
+    };
     writeChain = writeChain.then(() => writeJsonAtomic(statePath, state)).catch((err) => {
       console.error(`[dispatch] warning: could not write cancelled state: ${err instanceof Error ? err.message : String(err)}`);
     });
@@ -472,9 +647,19 @@ async function main(): Promise<void> {
   }, V2_HEARTBEAT_INTERVAL_MS);
   heartbeatTimer.unref?.();
 
-  let registeredCleanup: (() => Promise<void>) | undefined;
+  const handleSlot = createCancelHandleSlot();
+
+  // Resolved as the first statement of the pipeline's own `finally` below,
+  // before it awaits `cancelRun` — never rejects, so the cancel handler's own
+  // bounded wait on it can never hang the handler.
+  let resolvePipelineSettled: () => void = () => {};
+  const pipelineSettledPromise = new Promise<void>((resolvePromise) => {
+    resolvePipelineSettled = resolvePromise;
+  });
+
   const cancelHandler = installCancelHandler({
-    getCleanup: () => registeredCleanup,
+    handles: handleSlot,
+    signalOwnGroup: () => signalOwnGroup((line) => console.error(line)),
     stopHeartbeat: () => {
       shuttingDown = true;
       clearInterval(heartbeatTimer);
@@ -482,12 +667,23 @@ async function main(): Promise<void> {
     markCancelled: () => {
       cancelled = true;
     },
-    writeCancelled,
     flushWrites: () => writeChain,
+    pipelineSettled: () => pipelineSettledPromise,
+    writeCancelled,
     exit: (code) => process.exit(code),
     log: (line) => console.error(line),
   });
-  process.once('SIGTERM', () => void cancelHandler());
+
+  // `process.on`, not `once`: a second SIGTERM (including the copy the
+  // controller itself receives from `signalOwnGroup`'s self-signal) must
+  // reach this guard, which `installCancelHandler`'s in-flight promise
+  // absorbs, rather than falling through to the default action and killing
+  // the controller mid-salvage. Once started, the handler is the only exit
+  // (see the `finally` below).
+  let cancelRun: Promise<void> | null = null;
+  process.on('SIGTERM', () => {
+    cancelRun = cancelHandler();
+  });
 
   let pipelineResult: DispatchResult<DispatchResult2> | null = null;
   let thrown: unknown = null;
@@ -502,9 +698,7 @@ async function main(): Promise<void> {
       runId,
       preflight,
       verbose: false,
-      registerCancelCleanup: (cleanup) => {
-        registeredCleanup = cleanup;
-      },
+      registerCancelCleanup: (handle) => handleSlot.register(handle),
       onWorkerLimitResolved: (secs) => {
         writeState({ ...state, worker_limit_secs: secs });
       },
@@ -512,39 +706,50 @@ async function main(): Promise<void> {
   } catch (err) {
     thrown = err;
   } finally {
-    shuttingDown = true;
-    clearInterval(heartbeatTimer);
+    resolvePipelineSettled();
 
-    const now = new Date().toISOString();
-    // Capture the last heartbeat BEFORE this terminal write's own heartbeat_at
-    // touch-up below overwrites it — WK-0244/WK-0260's heartbeat_age_secs is
-    // the age of that last heartbeat at the moment of the kill, not of the
-    // terminal write itself.
-    const lastHeartbeatAt = state.heartbeat_at;
-    const terminal = deriveTerminalFields(pipelineResult, thrown, { startedAt, heartbeatAt: lastHeartbeatAt, now });
-    writeState({
-      ...state,
-      status: terminal.status,
-      heartbeat_at: now,
-      completed_at: now,
-      outcome: terminal.outcome,
-      delivery_status: terminal.delivery_status,
-      branch: terminal.branch,
-      error: terminal.error,
-      error_detail: terminal.error_detail,
-      configured_limit_secs: terminal.configured_limit_secs,
-      elapsed_secs: terminal.elapsed_secs,
-      heartbeat_age_secs: terminal.heartbeat_age_secs,
-      salvage_status: terminal.salvage_status,
-      salvage_branch: terminal.salvage_branch,
-    });
-    // Await the chain so the terminal write completes before exit — an
-    // in-flight heartbeat write that started before shuttingDown=true will
-    // finish first (serialized), then this terminal write wins last.
-    await writeChain;
+    if (cancelRun === null) {
+      shuttingDown = true;
+      clearInterval(heartbeatTimer);
+
+      const now = new Date().toISOString();
+      // Capture the last heartbeat BEFORE this terminal write's own heartbeat_at
+      // touch-up below overwrites it — WK-0244/WK-0260's heartbeat_age_secs is
+      // the age of that last heartbeat at the moment of the kill, not of the
+      // terminal write itself.
+      const lastHeartbeatAt = state.heartbeat_at;
+      const terminal = deriveTerminalFields(pipelineResult, thrown, { startedAt, heartbeatAt: lastHeartbeatAt, now });
+      writeState({
+        ...state,
+        status: terminal.status,
+        heartbeat_at: now,
+        completed_at: now,
+        outcome: terminal.outcome,
+        delivery_status: terminal.delivery_status,
+        branch: terminal.branch,
+        error: terminal.error,
+        error_detail: terminal.error_detail,
+        configured_limit_secs: terminal.configured_limit_secs,
+        elapsed_secs: terminal.elapsed_secs,
+        heartbeat_age_secs: terminal.heartbeat_age_secs,
+        salvage_status: terminal.salvage_status,
+        salvage_branch: terminal.salvage_branch,
+      });
+      // Await the chain so the terminal write completes before exit — an
+      // in-flight heartbeat write that started before shuttingDown=true will
+      // finish first (serialized), then this terminal write wins last.
+      await writeChain;
+    } else {
+      // The cancel handler has started: it is the only exit from here on. No
+      // terminal write of this `finally`'s own, and no `process.exit` below —
+      // the handler's own write and `exit(143)` are what end the process.
+      await cancelRun;
+    }
   }
 
-  process.exit(pipelineResult?.ok === true ? 0 : 1);
+  if (cancelRun === null) {
+    process.exit(pipelineResult?.ok === true ? 0 : 1);
+  }
 }
 
 // Only auto-run when this file is the process entry point (spawned by
