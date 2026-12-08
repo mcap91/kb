@@ -86,7 +86,7 @@ import {
   type DeliveryOutcome,
 } from './delivery.js';
 import { writeResponseDoc, buildProvenanceWriteBack, type WorkerUsageDetail, type ProviderCostCoverage } from './capture.js';
-import { commitArtifacts } from './commit-artifacts.js';
+import { commitArtifacts, hostPathRoots, redactHostPaths } from './commit-artifacts.js';
 import { stageReviewEvidence, validateDelivery, type HostValidationSummary } from './host-validation.js';
 import { runPreflight, gateGitVersion } from './preflight.js';
 import { getRunDir, isRunId } from './paths.js';
@@ -2995,7 +2995,8 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
     const canonicalPath = join(canonicalDir, `${handoff.id}.response.md`);
     try {
       await mkdir(canonicalDir, { recursive: true });
-      await writeFile(canonicalPath, captureResult.data.responseContent, 'utf8');
+      const redactedResponse = redactHostPaths(captureResult.data.responseContent, await hostPathRoots(dir));
+      await writeFile(canonicalPath, redactedResponse, 'utf8');
     } catch (err) {
       logVerbose(verbose, `warning: could not write canonical response to ${canonicalPath}: ${err}`);
     }

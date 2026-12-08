@@ -10,12 +10,13 @@
  */
 import { describe, expect, it, beforeEach, afterEach } from 'vitest';
 import { execFile as execFileCallback } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 
-import { commitArtifacts } from '../packages/dispatch-core/src/commit-artifacts.js';
+import { commitArtifacts, hostPathRoots, redactHostPaths } from '../packages/dispatch-core/src/commit-artifacts.js';
+import { CANONICAL_CLONE_ROOT, DEFAULT_CLONE_ROOT } from '../packages/dispatch-core/src/clone.js';
 
 const execFile = promisify(execFileCallback);
 
@@ -154,5 +155,111 @@ describe('commitArtifacts (WK-0132 Slice 1, DEC-0038)', () => {
     } finally {
       await rm(notARepo, { recursive: true, force: true });
     }
+  });
+});
+
+describe('redactHostPaths', () => {
+  const ROOTS = [
+    { from: '/h/u', to: '~' },
+    { from: '/h/u/r', to: '.' },
+    { from: '/h/u/.kb-dispatch/clones', to: '~/.kb-dispatch/clones' },
+  ];
+
+  it('rewrites a root to its replacement, bounded to whole path segments', () => {
+    expect(redactHostPaths('/h/u/x', ROOTS)).toBe('~/x');
+    expect(redactHostPaths('/h/u', ROOTS)).toBe('~');
+    expect(redactHostPaths('/h/u2/x', ROOTS)).toBe('/h/u2/x');
+    expect(redactHostPaths('file:///h/u/x', ROOTS)).toBe('file://~/x');
+  });
+
+  it('prefers the longest matching root', () => {
+    expect(redactHostPaths('/h/u/r/a', ROOTS)).toBe('./a');
+    expect(redactHostPaths('/h/u/.kb-dispatch/clones/RUN-1/a', ROOTS)).toBe('~/.kb-dispatch/clones/RUN-1/a');
+  });
+
+  it('ignores a root of "/" or "" and returns unmatched text unchanged', () => {
+    expect(redactHostPaths('/h/u/x', [{ from: '/', to: 'ROOT' }, { from: '', to: 'EMPTY' }])).toBe('/h/u/x');
+    expect(redactHostPaths('nothing to see here', ROOTS)).toBe('nothing to see here');
+  });
+
+  it('boundary cases: a longer path segment, and a literal "." extension, are not matches', () => {
+    expect(redactHostPaths('/mnt/h/u/x', ROOTS)).toBe('/mnt/h/u/x');
+    expect(redactHostPaths('/h/u.git', ROOTS)).toBe('/h/u.git');
+    expect(redactHostPaths('/h/u+x', ROOTS)).toBe('/h/u+x');
+  });
+
+  it('a sentence-ending "." after the match is a boundary, but is not consumed by the match', () => {
+    expect(redactHostPaths('cannot read /h/u.', ROOTS)).toBe('cannot read ~.');
+    expect(redactHostPaths('/h/u/a.', ROOTS)).toBe('~/a.');
+  });
+
+  it('cuts a trailing "/" from a root before matching', () => {
+    expect(redactHostPaths('/h/u/x', [{ from: '/h/u/', to: '~' }])).toBe('~/x');
+  });
+
+  it('never matches a root inside a longer Unicode-letter segment', () => {
+    expect(redactHostPaths('/h/josé/x', [{ from: '/h/jos', to: '~' }])).toBe('/h/josé/x');
+  });
+
+  it('never throws', () => {
+    expect(() => redactHostPaths('', [])).not.toThrow();
+    expect(redactHostPaths('', [])).toBe('');
+  });
+});
+
+describe('hostPathRoots', () => {
+  let savedHome: string | undefined;
+  let fakeHome: string;
+
+  beforeEach(async () => {
+    savedHome = process.env.HOME;
+    fakeHome = await mkdtemp(join(tmpdir(), 'kb-host-path-roots-home-'));
+  });
+
+  afterEach(async () => {
+    if (savedHome === undefined) delete process.env.HOME;
+    else process.env.HOME = savedHome;
+    await rm(fakeHome, { recursive: true, force: true });
+  });
+
+  it('lists the resolved dir, its realpath (when a symlink), the clone root, then the home folder', async () => {
+    process.env.HOME = fakeHome;
+    const realRepoDir = await mkdtemp(join(tmpdir(), 'kb-host-path-roots-repo-'));
+    const linkPath = join(tmpdir(), `kb-host-path-roots-link-${process.pid}-${Date.now()}`);
+    await symlink(realRepoDir, linkPath);
+    try {
+      const roots = await hostPathRoots(linkPath);
+      expect(roots[0]).toEqual({ from: linkPath, to: '.' });
+      expect(roots[1]).toEqual({ from: realRepoDir, to: '.' });
+      const cloneRootIndex = roots.findIndex((r) => r.from === CANONICAL_CLONE_ROOT);
+      expect(cloneRootIndex).toBeGreaterThan(1);
+      expect(roots[cloneRootIndex]).toEqual({ from: CANONICAL_CLONE_ROOT, to: DEFAULT_CLONE_ROOT });
+      const homeIndex = roots.findIndex((r) => r.to === '~');
+      expect(homeIndex).toBeGreaterThan(cloneRootIndex);
+      expect(roots[homeIndex]).toEqual({ from: fakeHome, to: '~' });
+    } finally {
+      await rm(realRepoDir, { recursive: true, force: true });
+      await rm(linkPath, { force: true });
+    }
+  });
+
+  it('cuts a trailing "/" from HOME before using it as a root', async () => {
+    process.env.HOME = `${fakeHome}/`;
+    const otherDir = await mkdtemp(join(tmpdir(), 'kb-host-path-roots-other-'));
+    try {
+      const roots = await hostPathRoots(otherDir);
+      const homeRoot = roots.find((r) => r.to === '~');
+      expect(homeRoot).toEqual({ from: fakeHome, to: '~' });
+    } finally {
+      await rm(otherDir, { recursive: true, force: true });
+    }
+  });
+
+  it('gives only the resolved path for a dir that does not exist, and does not throw', async () => {
+    process.env.HOME = fakeHome;
+    const missing = join(fakeHome, 'does-not-exist');
+    const roots = await hostPathRoots(missing);
+    expect(roots[0]).toEqual({ from: missing, to: '.' });
+    expect(roots.filter((r) => r.to === '.')).toHaveLength(1);
   });
 });

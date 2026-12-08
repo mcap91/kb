@@ -22,17 +22,20 @@
 import { describe, expect, it, beforeEach, afterEach } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { bootstrap } from '@kb/wiki-core';
 
 import { checkAdmission } from '../packages/dispatch-core/src/admission.js';
+import { CANONICAL_CLONE_ROOT } from '../packages/dispatch-core/src/clone.js';
 import { createHandoff } from '../packages/dispatch-core/src/create-handoff.js';
 import type { CreateHandoffOpts } from '../packages/dispatch-core/src/types.js';
 import { deriveReview, walkChain } from '../packages/dispatch-core/src/derive-review.js';
+import { validationEvidencePath } from '../packages/dispatch-core/src/host-validation.js';
 import { mergeDelivery } from '../packages/dispatch-core/src/merge-delivery.js';
 import { parseHandoff } from '../packages/dispatch-core/src/ho.js';
+import { loadValidationRegistry, validationRegistryFingerprint } from '../packages/dispatch-core/src/repo-config.js';
 import { SLICE_ID, sliceWorkItemText } from './helpers/slice-fixture.js';
 
 async function setupBootstrappedRepo(repoRoot: string): Promise<void> {
@@ -972,6 +975,117 @@ describe('deriveReview — WK-0132 Slice 2', () => {
       if (!third.ok) return;
       expect(third.data.validation.registry_fingerprint).not.toBe(first.data.validation.registry_fingerprint);
       expect(third.data.validation.started_at).not.toBe(first.data.validation.started_at);
+    });
+
+    // The host-run evidence embedded in Context can hold the home folder or the
+    // clone root (the host validation jail's own argv/stdout/stderr); only Context is rewritten —
+    // the evidence file on disk and an author-written field like data_mounts stay raw.
+    it('redacts the home folder and the clone root from the embedded Context, leaving the evidence file and data_mounts raw', async () => {
+      const originalHome = process.env.HOME;
+      const fakeHome = await mkdtemp(join(tmpdir(), 'derive-review-redact-home-'));
+      try {
+        process.env.HOME = fakeHome;
+        const dataMountDir = join(fakeHome, 'mount-data');
+        await mkdir(dataMountDir, { recursive: true });
+
+        const created = await createFixtureHandoff(baseImplementOpts({ dir: tempDir, data_mounts: [dataMountDir] }));
+        if (!created.ok) throw new Error(created.message);
+        const handoffId = created.data.handoffId;
+        await writeResponseDoc(tempDir, handoffId);
+        await markDelivered(tempDir, handoffId);
+        const deliveryBranch = `dispatch/${handoffId}`;
+        const deliverySha = execFileSync('git', ['rev-parse', `refs/heads/${deliveryBranch}`], { cwd: tempDir }).toString().trim();
+
+        await mkdir(join(tempDir, 'wiki', '.dispatch'), { recursive: true });
+        await writeFile(
+          join(tempDir, 'wiki', '.dispatch', 'validation.json'),
+          JSON.stringify({ schema_version: 1, commands: [{ name: 'test', argv: ['bash', '-c', 'exit 0'], timeout_ms: 30_000 }] }),
+          'utf-8',
+        );
+        const loadedRegistry = await loadValidationRegistry(tempDir);
+        if (!loadedRegistry.ok) throw new Error(loadedRegistry.message);
+        const registryFingerprint = validationRegistryFingerprint(loadedRegistry.data);
+
+        const pathCheck = validationEvidencePath(tempDir, handoffId, DELIVERED_RUN);
+        if (!pathCheck.ok) throw new Error(pathCheck.message);
+        await mkdir(join(pathCheck.data, '..'), { recursive: true });
+
+        const runUuid = 'RUN-00000000-0000-4000-8000-0000000000ab';
+        const clonePathInStderr = `file://${CANONICAL_CLONE_ROOT}/${runUuid}/src`;
+        const pythonPath = `${homedir()}/miniforge3/bin/python3`;
+
+        await writeFile(
+          pathCheck.data,
+          JSON.stringify({
+            schema_version: 1,
+            handoff_id: handoffId,
+            run_id: DELIVERED_RUN,
+            delivery_branch: deliveryBranch,
+            delivery_sha: deliverySha,
+            registry_fingerprint: registryFingerprint,
+            started_at: '2026-11-09T00:00:00.000Z',
+            completed_at: '2026-11-09T00:00:01.000Z',
+            setup: {
+              name: 'setup',
+              argv: [pythonPath, '-m', 'pip', 'install', '-e', '.'],
+              network: true,
+              exit_code: 0,
+              signal: null,
+              timed_out: false,
+              duration_ms: 1,
+              stdout_tail: '',
+              stderr_tail: '',
+              output_truncated: false,
+              result: 'pass',
+            },
+            commands: [
+              {
+                name: 'test',
+                argv: ['bash', '-c', 'exit 0'],
+                network: false,
+                exit_code: 0,
+                signal: null,
+                timed_out: false,
+                duration_ms: 1,
+                stdout_tail: '',
+                stderr_tail: clonePathInStderr,
+                output_truncated: false,
+                result: 'pass',
+              },
+            ],
+            outcome: 'pass',
+          }),
+        );
+        const evidenceBefore = await readFile(pathCheck.data, 'utf8');
+
+        const result = await deriveReview({ dir: tempDir, handoff_id: handoffId });
+        expect(result.ok).toBe(true);
+        if (!result.ok) return;
+
+        const reviewContent = await readFile(result.data.reviewPath, 'utf-8');
+        // `pythonPath`/`CANONICAL_CLONE_ROOT` only ever appear (raw) inside the host validation
+        // evidence rendered into Context; `data_mounts` legitimately keeps its own raw path under
+        // the same fake home, so this checks the specific redacted strings, not a blanket "no raw
+        // homedir() substring anywhere in the file".
+        expect(reviewContent).not.toContain(pythonPath);
+        expect(reviewContent).not.toContain(CANONICAL_CLONE_ROOT);
+        expect(reviewContent).toContain('~/miniforge3/bin/python3');
+        expect(reviewContent).toContain(`file://~/.kb-dispatch/clones/${runUuid}/src`);
+
+        const parsed = await parseHandoff(result.data.reviewPath);
+        expect(parsed.ok).toBe(true);
+        if (!parsed.ok) return;
+        expect(parsed.data.data_mounts).toEqual([dataMountDir]);
+
+        const evidenceAfter = await readFile(pathCheck.data, 'utf8');
+        expect(evidenceAfter).toBe(evidenceBefore);
+        expect(result.data.validation.setup?.argv[0]).toBe(pythonPath);
+        expect(JSON.stringify(result.data.validation)).toContain(CANONICAL_CLONE_ROOT);
+      } finally {
+        if (originalHome === undefined) delete process.env.HOME;
+        else process.env.HOME = originalHome;
+        await rm(fakeHome, { recursive: true, force: true });
+      }
     });
 
     // Why: HO validation strings are untrusted input — the host never runs them (A1 ruling 1, A2 R6).

@@ -43,6 +43,7 @@ import { promisify } from 'node:util';
 import { allocate } from '@kb/wiki-core';
 
 import { readFirstEntryExists } from './admission.js';
+import { hostPathRoots, redactHostPaths } from './commit-artifacts.js';
 import { commitExists, readFinishedChainReviews } from './chain-reviews.js';
 import { parseHandoff, type Handoff } from './ho.js';
 import { renderHandoff } from './create-handoff.js';
@@ -503,6 +504,16 @@ export async function deriveReview(opts: DeriveReviewOpts): Promise<DispatchResu
   if (!allocResult.ok) return fail('ALLOCATION_FAILED', allocResult.message);
   const reviewId = allocResult.data.id;
 
+  // The evidence comes first and the orchestrator-written findings last, so that text cannot sit above or inside it.
+  // Only `context` is rewritten: the host-run argv/stdout/stderr embedded by
+  // renderValidationEvidence can hold the clone path or the home folder; every other field here
+  // is author-written or identifier-derived and stays untouched.
+  const contextText = [
+    `### Host Validation Evidence\n\n${renderValidationEvidence(validation.data)}`,
+    ...(covering.data === null ? [] : [buildFixupFindingsSection(reviewMembersOldestFirst)]),
+  ].join('\n\n');
+  const redactedContext = redactHostPaths(contextText, await hostPathRoots(targetDir));
+
   const createOpts: CreateHandoffOpts = {
     dir: opts.dir,
     title: `Code review: ${implement.title}`,
@@ -551,11 +562,7 @@ export async function deriveReview(opts: DeriveReviewOpts): Promise<DispatchResu
     vars: implement.vars,
     reviewed_run: reviewedRunId,
     reviewed_sha: deliverySha,
-    // The evidence comes first and the orchestrator-written findings last, so that text cannot sit above or inside it.
-    context: [
-      `### Host Validation Evidence\n\n${renderValidationEvidence(validation.data)}`,
-      ...(covering.data === null ? [] : [buildFixupFindingsSection(reviewMembersOldestFirst)]),
-    ].join('\n\n'),
+    context: redactedContext,
   };
 
   const content = renderHandoff(reviewId, createOpts);

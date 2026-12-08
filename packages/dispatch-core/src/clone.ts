@@ -48,7 +48,8 @@ function fail<T = never>(message: string, detail?: unknown): DispatchResult<T> {
   return { ok: false, error: 'CLONE_FAILED' as CloneErrorCode, message, detail } as unknown as DispatchResult<T>;
 }
 
-const DEFAULT_CLONE_ROOT = '~/.kb-dispatch/clones';
+/** The clone root's `~/`-relative string form, as given to `createClone` when the caller supplies none. */
+export const DEFAULT_CLONE_ROOT = '~/.kb-dispatch/clones';
 // 24h — best-effort orphan sweep (spec §8 decision R5), not a hard guarantee.
 const ORPHAN_THRESHOLD_SECONDS = 24 * 60 * 60;
 

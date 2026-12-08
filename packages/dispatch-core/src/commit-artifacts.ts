@@ -19,11 +19,12 @@
  * commit (neither path differs from `HEAD`) is a silent no-op, not a warning.
  */
 import { execFile as execFileCb } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
+import { isAbsolute, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 
+import { CANONICAL_CLONE_ROOT, DEFAULT_CLONE_ROOT } from './clone.js';
 import type { DispatchResult } from './errors.js';
 import { fail, ok } from './errors.js';
 
@@ -143,4 +144,101 @@ export async function commitArtifacts(opts: {
   if (!committed.ok) {
     logVerbose(verbose, `warning: could not auto-commit dispatch artifacts for ${handoffId}: ${committed.message}`);
   }
+}
+
+/** One rewrite rule for `redactHostPaths`: literal `from` text, replaced by `to`. */
+export interface HostPathRoot {
+  from: string;
+  to: string;
+}
+
+/** A segment character: a Unicode letter/digit, or one of `_ - + @ % ~ .`. */
+function isSegmentChar(ch: string | undefined): boolean {
+  if (ch === undefined) return false;
+  return /[\p{L}\p{N}_+@%~.-]/u.test(ch);
+}
+
+/** Whether `root.from` matches `text` at `pos` under the boundary rules (see `redactHostPaths`). */
+function matchesAt(text: string, pos: number, from: string): boolean {
+  if (!text.startsWith(from, pos)) return false;
+
+  const before = pos === 0 ? undefined : text[pos - 1];
+  if (isSegmentChar(before)) return false;
+
+  const matchEnd = pos + from.length;
+  const after = matchEnd < text.length ? text[matchEnd] : undefined;
+  if (after === undefined || after === '/') return true;
+  if (!isSegmentChar(after)) return true;
+  if (after === '.') {
+    const afterPeriod = matchEnd + 1 < text.length ? text[matchEnd + 1] : undefined;
+    return afterPeriod === undefined || !isSegmentChar(afterPeriod);
+  }
+  return false;
+}
+
+/**
+ * Rewrite every occurrence of a `from` root in `text` to its `to` replacement, longest `from`
+ * first, bounded so a root only matches whole path segments (never a substring inside a longer
+ * segment — see `isSegmentChar`/`matchesAt`). Replacement text is never re-scanned. Never throws;
+ * text with no match is returned unchanged.
+ */
+export function redactHostPaths(text: string, roots: ReadonlyArray<HostPathRoot>): string {
+  try {
+    const candidates = roots
+      .map((root) => ({ from: root.from.replace(/\/+$/, ''), to: root.to }))
+      .filter((root) => root.from !== '' && root.from !== '/' && isAbsolute(root.from))
+      .sort((a, b) => b.from.length - a.from.length);
+
+    let result = '';
+    let i = 0;
+    while (i < text.length) {
+      const match = candidates.find((root) => matchesAt(text, i, root.from));
+      if (match) {
+        result += match.to;
+        i += match.from.length;
+      } else {
+        result += text[i];
+        i += 1;
+      }
+    }
+    return result;
+  } catch {
+    return text;
+  }
+}
+
+/**
+ * The host-path roots a committed file's text is rewritten against: the target repo dir, the
+ * dispatch-owned clone root, and the home folder — each paired with its `realpath` when that
+ * differs, since a symlinked repo dir or clone root would otherwise leave the raw path reachable
+ * through its resolved form. `redactHostPaths` itself tries the longest `from` first regardless of
+ * list order; this function's own list order only decides which entry wins when two roots resolve
+ * to the identical `from` string (the later one is dropped). Never throws: a `realpath` failure
+ * adds nothing for that entry.
+ */
+export async function hostPathRoots(dir: string): Promise<HostPathRoot[]> {
+  const roots: HostPathRoot[] = [];
+  const seen = new Set<string>();
+
+  const add = async (from: string, to: string): Promise<void> => {
+    const trimmed = from.replace(/\/+$/, '');
+    if (trimmed === '' || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    roots.push({ from: trimmed, to });
+    try {
+      const real = (await realpath(trimmed)).replace(/\/+$/, '');
+      if (real !== '' && real !== trimmed && !seen.has(real)) {
+        seen.add(real);
+        roots.push({ from: real, to });
+      }
+    } catch {
+      // No real path to resolve (e.g. the dir does not exist) — not an error.
+    }
+  };
+
+  await add(resolve(dir), '.');
+  await add(CANONICAL_CLONE_ROOT, DEFAULT_CLONE_ROOT);
+  await add(homedir(), '~');
+
+  return roots;
 }

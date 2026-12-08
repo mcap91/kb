@@ -92,7 +92,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 
 import { porcelainPaths } from './admission.js';
-import { commitPaths } from './commit-artifacts.js';
+import { commitPaths, hostPathRoots, redactHostPaths } from './commit-artifacts.js';
 import { DISPATCH_COMMIT_SUBJECT, latestDeliveredRun, walkChain } from './derive-review.js';
 import { type Handoff } from './ho.js';
 import { commitExists, parseResponseDocFrontmatter, readChainReviews } from './chain-reviews.js';
@@ -507,7 +507,8 @@ async function checkValidationEvidence(
 async function commitRecord(dir: string, relativePath: string, label: string, record: unknown, message: string): Promise<DispatchResult<string>> {
   const path = join(dir, relativePath);
   try {
-    await writeFile(path, `${JSON.stringify(record, null, 2)}\n`, 'utf8');
+    const redacted = redactHostPaths(JSON.stringify(record, null, 2), await hostPathRoots(dir));
+    await writeFile(path, `${redacted}\n`, 'utf8');
   } catch (err) {
     return fail('FILE_WRITE_ERROR', `Failed to write ${label} ${relativePath}; merge refused.`, err);
   }

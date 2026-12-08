@@ -16,7 +16,7 @@
 import { describe, expect, it, beforeEach, afterEach } from 'vitest';
 import { execFile as execFileCallback } from 'node:child_process';
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { execFileSync } from 'node:child_process';
@@ -1350,6 +1350,25 @@ describe('mergeDelivery host validation gate (WK-0294, DEC-0047 A1.2 / A2 R6 R8 
     expect(record.actor).toBe('operator');
   });
 
+  // An override reason can quote a host path; the committed override record must not
+  // carry it raw.
+  it('redacts a home-folder path from an override reason in the committed override record', async () => {
+    await setupReviewedDelivery();
+    await removeValidationRegistry(repoDir);
+    const notesPath = `${homedir()}/notes`;
+    const result = await mergeDelivery({
+      dir: repoDir,
+      handoff_id: 'HO-0001',
+      override: { reason: `see ${notesPath} for context`, actor: 'operator', surface: 'api' },
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
+    const raw = (await execFile('git', ['show', 'HEAD:wiki/handoffs/HO-0001.merge-override.json'], { cwd: repoDir })).stdout;
+    expect(() => JSON.parse(raw)).not.toThrow();
+    expect(raw).toContain('~/notes');
+    expect(raw).not.toContain(homedir());
+  });
+
   // T4: a blank override reason over an empty registry still refuses BAD_RECORD.
   it('refuses BAD_RECORD for a blank override reason over an empty registry', async () => {
     await setupReviewedDelivery();
@@ -1878,6 +1897,27 @@ describe('mergeDelivery judgments', () => {
       { id: 'F2', title: 'Example finding F2', severity: 'high', blocking: true, judgment: 'defer', reason: 'tracked for a later slice' },
     ]);
     expect(await branchExists(repoDir, 'dispatch/HO-0001')).toBe(false);
+  });
+
+  // A judgment reason the operator writes can quote a host path (e.g. from a log);
+  // the committed judgments record must not carry it raw.
+  it('redacts a home-folder path from a judgment reason in the committed judgments record', async () => {
+    await setupReviewed(twoFindings());
+    const notesPath = `${homedir()}/notes`;
+    const result = await mergeDelivery({
+      dir: repoDir,
+      handoff_id: 'HO-0001',
+      judgments: [
+        { finding: 'F1', judgment: 'dismiss', reason: `see ${notesPath} for context` },
+        { finding: 'F2', judgment: 'defer', reason: 'tracked for a later slice' },
+      ],
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
+    const { stdout } = await execFile('git', ['show', 'HEAD^1:wiki/handoffs/HO-0001.judgments.json'], { cwd: repoDir });
+    expect(() => JSON.parse(stdout)).not.toThrow();
+    expect(stdout).toContain('~/notes');
+    expect(stdout).not.toContain(homedir());
   });
 
   it('merges a finding judged fix when a fix-up delivery follows the review', async () => {

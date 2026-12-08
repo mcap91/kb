@@ -26,7 +26,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 import {
   REPORTED_ROLES,
@@ -37,6 +37,7 @@ import {
   KB_DISPATCH_RECOVERY_VERSION,
 } from '../packages/dispatch-core/src/recovery-block.js';
 import { parseHandoff } from '../packages/dispatch-core/src/ho.js';
+import { CANONICAL_CLONE_ROOT } from '../packages/dispatch-core/src/clone.js';
 import { checkAdmission } from '../packages/dispatch-core/src/admission.js';
 import { getDefaultRegistry, resolveModel } from '../packages/dispatch-core/src/model-registry.js';
 import { assemblePrompt } from '../packages/dispatch-core/src/assemble.js';
@@ -2604,6 +2605,46 @@ describe('dispatch v2 e2e (fake-tier) — kb-written surfaces (real forwarder, m
       expect(responseDoc).not.toContain(E2E_SECRET_VALUE);
       const canonical = await readFile(join(repoRoot, 'wiki', 'handoffs', 'HO-S3TEST.response.md'), 'utf8');
       expect(canonical).not.toContain(E2E_SECRET_VALUE);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+      if (secretsDir) await rm(secretsDir, { recursive: true, force: true });
+    }
+  });
+
+  // Dispatch commits no host path (repo root, home folder, clone root) into a file
+  // it writes into the target repo's git. The raw path stays in the run dir, where the reviewer
+  // reads it, and in the (never-committed) delivery result.
+  it('redacts host paths from the committed canonical response doc, but keeps them raw in the run dir', async () => {
+    const { repoRoot, secretsDir } = await setupSecretRepo(true);
+    if (testHome === undefined) throw new Error('testHome must be set by the file-level beforeEach');
+    const home = testHome;
+    mockSecretWorker({
+      fixture: piReportFixture(`done: wrote ${home}/notes and touched ${CANONICAL_CLONE_ROOT}/RUN-example/src`),
+      outOfScopeFileName: 'leaked-file.txt',
+    });
+    try {
+      const result = await runSecret(repoRoot);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.data.delivery.status).toBe('refused_out_of_scope');
+      if (result.data.delivery.status !== 'refused_out_of_scope') return;
+      expect(result.data.delivery.quarantinePath.startsWith('/')).toBe(true);
+
+      const handoffId = basename(dirname(result.data.runDir));
+      const runId = basename(result.data.runDir);
+      const relativeQuarantinePath = `./.agent-runs/runs/${handoffId}/${runId}/quarantine.diff`;
+
+      const committed = execFileSync('git', ['show', 'HEAD:wiki/handoffs/HO-S3TEST.response.md'], { cwd: repoRoot }).toString();
+      expect(committed).not.toContain(repoRoot);
+      expect(committed).not.toContain(home);
+      expect(committed).not.toContain(CANONICAL_CLONE_ROOT);
+      expect(committed).toContain(relativeQuarantinePath);
+      expect(committed).toContain('~/notes');
+      expect(committed).toContain('~/.kb-dispatch/clones/');
+      await expect(readFile(join(repoRoot, '.agent-runs', 'runs', handoffId, runId, 'quarantine.diff'), 'utf8')).resolves.toBeDefined();
+
+      const runDirResponse = await readFile(join(result.data.runDir, 'HO-S3TEST.response.md'), 'utf8');
+      expect(runDirResponse).toContain(result.data.delivery.quarantinePath);
     } finally {
       await rm(repoRoot, { recursive: true, force: true });
       if (secretsDir) await rm(secretsDir, { recursive: true, force: true });
