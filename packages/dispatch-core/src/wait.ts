@@ -1,14 +1,42 @@
 import { readFile } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 
-import type { WaitForRunResult, WaitForRunOpts, RunStatus } from './types-background.js';
+import type { WaitForRunResult, WaitForRunOpts, WaitProgress, RunStatus } from './types-background.js';
 import type { DispatchResult } from './errors.js';
 import { ok } from './errors.js';
 import { resolveRun, readRunArtifacts } from './lookup.js';
 import { isRecordedProcessAlive } from './run-state.js';
+import { DEFAULT_WORKER_TIMEOUT_SECS } from './repo-config.js';
 
-const DEFAULT_TIMEOUT_SECONDS = 1800;
 const DEFAULT_POLL_INTERVAL_MS = 1000;
+
+/**
+ * Headroom added onto a run's resolved worker watchdog bound to
+ * derive the watcher's default timeout — covers clone, setup and delivery,
+ * plus (after a watchdog kill) the salvage attempt (worst case about 370s:
+ * worker teardown, stage, blob scan and land).
+ */
+export const WATCH_HEADROOM_SECS = 360;
+
+/** Default cadence for `waitForRun`'s `onProgress` callback. */
+export const WATCH_PROGRESS_INTERVAL_SECS = 900;
+
+/**
+ * Resolve the watcher's deadline, in seconds. An explicit `timeoutSeconds`
+ * (including `0`) always wins, honoured verbatim. Otherwise the run's own
+ * resolved worker watchdog bound (`workerLimitSecs`, from the run's
+ * `state.json`; `DEFAULT_WORKER_TIMEOUT_SECS` when a run records none — e.g.
+ * a v1 run, or a v2 run whose controller hasn't written it yet) plus
+ * `WATCH_HEADROOM_SECS`. Pure — no clock, no I/O — so `waitForRun` can call
+ * it fresh on every poll as the run's own limit becomes known.
+ */
+export function resolveWatchTimeoutSecs(
+  explicit: number | undefined,
+  workerLimitSecs: number | null | undefined,
+): number {
+  if (explicit !== undefined) return explicit;
+  return (workerLimitSecs ?? DEFAULT_WORKER_TIMEOUT_SECS) + WATCH_HEADROOM_SECS;
+}
 
 const TERMINAL_STATUSES = new Set(['completed', 'failed', 'timed_out', 'cancelled', 'rejected']);
 
@@ -107,6 +135,10 @@ async function tryBuildV2Result(runDir: string, repoRoot: string): Promise<WaitF
     completedAt: typeof state.completed_at === 'string' ? state.completed_at : null,
     pid: typeof state.pid === 'number' ? state.pid : null,
     pgid: typeof state.pgid === 'number' ? state.pgid : null,
+    // The resolved worker watchdog bound dispatch-controller-entry.ts's
+    // `onWorkerLimitResolved` writes onto state.json; null before that callback fires
+    // (or for an older run bundle predating this field).
+    workerLimitSecs: typeof state.worker_limit_secs === 'number' ? state.worker_limit_secs : null,
   };
 }
 
@@ -138,21 +170,44 @@ export async function waitForRun(opts: WaitForRunOpts): Promise<DispatchResult<W
   const metadataDir = join(runDir, 'metadata');
   const metaPath = join(metadataDir, 'meta.json');
 
-  const timeoutMs = (opts.timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS) * 1000;
   const pollIntervalMs = opts.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
-  const deadline = Date.now() + timeoutMs;
+  const progressIntervalMs = opts.progressIntervalMs ?? WATCH_PROGRESS_INTERVAL_SECS * 1000;
+  // The watch start, read once (as today) — `resolveWatchTimeoutSecs` recomputes
+  // the deadline relative to it on every poll below, so the deadline moves to
+  // the run's own limit as soon as the controller writes `worker_limit_secs`,
+  // without restarting the watch.
+  const watchStart = Date.now();
+  let nextProgressAt = progressIntervalMs > 0 ? watchStart + progressIntervalMs : null;
 
-  while (Date.now() < deadline) {
+  while (true) {
     // v2 dual-layout (ruling 5/7): check the v2 run-root state.json first on
     // every poll tick, so a v2 run's terminal write is observed without ever
     // touching the v1 metadata/ shape.
     const v2Result = await tryBuildV2Result(runDir, repoRoot);
+    const workerLimitSecs = v2Result ? v2Result.workerLimitSecs ?? null : null;
+    const deadline = watchStart + resolveWatchTimeoutSecs(opts.timeoutSeconds, workerLimitSecs) * 1000;
+    const now = Date.now();
+    if (now >= deadline) break;
+
     if (v2Result && TERMINAL_STATUSES_V2.has(v2Result.status)) {
       return ok(v2Result);
     }
     if (v2Result && isRunDead(v2Result.heartbeatAt, v2Result.pid, v2Result.pgid)) {
       console.error(deadRunMessage(v2Result.runId, v2Result.pid));
       return ok({ ...v2Result, status: 'failed' });
+    }
+
+    if (v2Result && nextProgressAt !== null && now >= nextProgressAt && opts.onProgress) {
+      const startedMs = Date.parse(v2Result.startedAt ?? '');
+      const heartbeatMs = Date.parse(v2Result.heartbeatAt ?? '');
+      opts.onProgress({
+        runId: v2Result.runId,
+        status: v2Result.status,
+        elapsedSecs: Number.isFinite(startedMs) ? Math.floor((now - startedMs) / 1000) : 0,
+        heartbeatAgeSecs: Number.isFinite(heartbeatMs) ? Math.floor((now - heartbeatMs) / 1000) : 0,
+        workerLimitSecs,
+      });
+      nextProgressAt += progressIntervalMs;
     }
 
     try {
@@ -225,7 +280,7 @@ export async function waitForRun(opts: WaitForRunOpts): Promise<DispatchResult<W
     await sleep(pollIntervalMs);
   }
 
-  // Timeout reached: return current state (terminal or not). v2 first, same
+  // Deadline reached: return current state (terminal or not). v2 first, same
   // as the poll loop above, then the unchanged v1 fallback.
   const v2Timeout = await tryBuildV2Result(runDir, repoRoot);
   if (v2Timeout) {

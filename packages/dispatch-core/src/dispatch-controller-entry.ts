@@ -129,6 +129,8 @@ export interface V2RunState {
   salvage_status?: string;
   /** The salvage branch (`salvage/<handoff id>/<run id>`) when `salvage_status` is `saved`; `null` otherwise. Present only alongside `configured_limit_secs`. */
   salvage_branch?: string | null;
+  /** The effective worker watchdog bound (seconds), resolved once per run by `runDispatchCore`'s `onWorkerLimitResolved` callback and spread onto every subsequent write (running, heartbeat, terminal, cancelled) — `wait-for-run`'s watcher derives its own default timeout from this. Absent only in the brief window between the initial write and the callback firing. */
+  worker_limit_secs?: number;
 }
 
 export interface ControllerArgv {
@@ -502,6 +504,9 @@ async function main(): Promise<void> {
       verbose: false,
       registerCancelCleanup: (cleanup) => {
         registeredCleanup = cleanup;
+      },
+      onWorkerLimitResolved: (secs) => {
+        writeState({ ...state, worker_limit_secs: secs });
       },
     });
   } catch (err) {

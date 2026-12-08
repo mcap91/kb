@@ -205,6 +205,14 @@ export interface DispatchOpts {
    * is spawned; the closure stops the forwarder and scrubs its run-dir files.
    */
   registerCancelCleanup?: (cleanup: () => Promise<void>) => void;
+  /**
+   * Called once, right after the effective worker watchdog bound resolves
+   * (before model resolution), with that bound in seconds. dispatch-
+   * controller-entry.ts's `main()` uses it to record `worker_limit_secs` on
+   * `state.json`, so `wait-for-run`'s watcher can derive its own timeout from
+   * the run's actual limit instead of a fixed constant.
+   */
+  onWorkerLimitResolved?: (secs: number) => void;
 }
 
 export interface DispatchResult2 {
@@ -1378,6 +1386,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
         ? [limitsForDefault.data.defaultWorkerTimeoutSecs, 'repo_default']
         : [DEFAULT_WORKER_TIMEOUT_SECS, 'built_in'];
   const effectiveTimeoutMs = effectiveTimeoutSecs * 1000;
+  opts.onWorkerLimitResolved?.(effectiveTimeoutSecs);
 
   // 3. Resolve model (repo-local two-table config — S3 ruling 1; supersedes the S0 seed registry)
   logVerbose(verbose, `resolving model "${opts.model}" on backend "${opts.backend}"`);

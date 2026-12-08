@@ -13,14 +13,26 @@
  * personal/absolute paths in fixtures (WK-0043 rule); all filesystem tests
  * use temp dirs.
  */
-import { describe, expect, it, beforeEach, afterEach } from 'vitest';
+import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import { tools } from '../packages/dispatch-mcp/src/tools.js';
 import { status } from '../packages/dispatch-core/src/status.js';
-import { waitForRun } from '../packages/dispatch-core/src/wait.js';
+import { waitForRun, resolveWatchTimeoutSecs } from '../packages/dispatch-core/src/wait.js';
+import { DEFAULT_WORKER_TIMEOUT_SECS } from '../packages/dispatch-core/src/repo-config.js';
+
+// dispatch-cli isn't a tsconfig.tests.json project reference (only test-file
+// subjects are) — loaded by file-URL dynamic import, same runtime module tsx
+// resolves at the CLI entry point, instead of a static specifier that would
+// pull packages/dispatch-cli into this composite project's file list (TS6307).
+async function loadDispatchCliRun(): Promise<(args: string[]) => Promise<number>> {
+  const modulePath = resolve(process.cwd(), 'packages/dispatch-cli/src/run.ts');
+  const mod = (await import(pathToFileURL(modulePath).href)) as { run: (args: string[]) => Promise<number> };
+  return mod.run;
+}
 
 let repoRoot: string;
 
@@ -286,4 +298,252 @@ describe('waitForRun v2 dual-layout lookup (s1-rulings ruling 5/7)', () => {
     expect(result.data.status).toBe('running');
     expect(result.data.runId).toBe('RUN-v2d');
   });
+});
+
+// ---------------------------------------------------------------------------
+// resolveWatchTimeoutSecs
+// ---------------------------------------------------------------------------
+
+describe('resolveWatchTimeoutSecs', () => {
+  it('an explicit timeoutSeconds always wins, including 0', () => {
+    expect(resolveWatchTimeoutSecs(100, 3600)).toBe(100);
+    expect(resolveWatchTimeoutSecs(0, 3600)).toBe(0);
+  });
+
+  it('falls back to the worker limit + 360s when no explicit timeout is given', () => {
+    expect(resolveWatchTimeoutSecs(undefined, 3600)).toBe(3960);
+  });
+
+  it('falls back to the built-in default + 360s when neither an explicit timeout nor a worker limit is known', () => {
+    expect(resolveWatchTimeoutSecs(undefined, undefined)).toBe(DEFAULT_WORKER_TIMEOUT_SECS + 360);
+    expect(resolveWatchTimeoutSecs(undefined, null)).toBe(DEFAULT_WORKER_TIMEOUT_SECS + 360);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// waitForRun onProgress
+// ---------------------------------------------------------------------------
+
+describe('waitForRun onProgress', () => {
+  it('calls onProgress at least once with elapsed/heartbeat age and the run worker limit, while the run stays running', async () => {
+    const runDir = join(repoRoot, '.agent-runs', 'runs', 'HO-0505', 'RUN-v2e');
+    await writeV2State(runDir, {
+      run_id: 'RUN-v2e',
+      handoff_id: 'HO-0505',
+      status: 'running',
+      started_at: new Date(Date.now() - 90_000).toISOString(),
+      heartbeat_at: new Date(Date.now() - 90_000).toISOString(),
+      worker_limit_secs: 600,
+    });
+
+    const progressCalls: Array<{ runId: string; status: string; elapsedSecs: number; heartbeatAgeSecs: number; workerLimitSecs: number | null }> = [];
+
+    const result = await waitForRun({
+      dir: repoRoot,
+      runId: 'RUN-v2e',
+      timeoutSeconds: 1,
+      pollIntervalMs: 20,
+      progressIntervalMs: 200,
+      onProgress: (progress) => {
+        progressCalls.push(progress);
+      },
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data.status).toBe('running');
+
+    expect(progressCalls.length).toBeGreaterThanOrEqual(1);
+    for (const call of progressCalls) {
+      expect(call.elapsedSecs).toBeGreaterThanOrEqual(90);
+      expect(call.heartbeatAgeSecs).toBeGreaterThanOrEqual(90);
+      expect(call.workerLimitSecs).toBe(600);
+    }
+  });
+
+  it('never calls onProgress when progressIntervalMs is 0', async () => {
+    const runDir = join(repoRoot, '.agent-runs', 'runs', 'HO-0506', 'RUN-v2f');
+    await writeV2State(runDir, {
+      run_id: 'RUN-v2f',
+      handoff_id: 'HO-0506',
+      status: 'running',
+      started_at: new Date(Date.now() - 90_000).toISOString(),
+      heartbeat_at: new Date(Date.now() - 90_000).toISOString(),
+      worker_limit_secs: 600,
+    });
+
+    const progressCalls: unknown[] = [];
+
+    const result = await waitForRun({
+      dir: repoRoot,
+      runId: 'RUN-v2f',
+      timeoutSeconds: 1,
+      pollIntervalMs: 20,
+      progressIntervalMs: 0,
+      onProgress: (progress) => {
+        progressCalls.push(progress);
+      },
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data.status).toBe('running');
+    expect(progressCalls.length).toBe(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// waitForRun deadline derives from the run's worker limit
+// ---------------------------------------------------------------------------
+//
+// Real timers throughout (waitForRun does a real file read on every poll —
+// faking timers would leave that read's own microtasks/timeouts unresolved).
+// Date.now() is stubbed to advance by a fixed step on every call instead, so
+// the loop's own deadline math — not wall-clock time — decides when it
+// exits; the stub records the last value it returned so the assertion below
+// reads exactly what the code under test last saw, without an extra call of
+// its own perturbing it.
+// ---------------------------------------------------------------------------
+
+describe('waitForRun deadline derives from the run worker limit (mocked clock)', () => {
+  let dateNowSpy: ReturnType<typeof vi.spyOn> | undefined;
+
+  afterEach(() => {
+    dateNowSpy?.mockRestore();
+    dateNowSpy = undefined;
+  });
+
+  function mockAdvancingClock(startMs: number, stepMs: number): () => number {
+    let next = startMs;
+    let last = startMs;
+    dateNowSpy = vi.spyOn(Date, 'now').mockImplementation(() => {
+      last = next;
+      next += stepMs;
+      return last;
+    });
+    return () => last;
+  }
+
+  it('with a 10s worker limit and no explicit timeout, the deadline is the limit + 360s', async () => {
+    const startMs = 1_700_000_000_000;
+    const getLastClockValue = mockAdvancingClock(startMs, 5_000);
+
+    const runDir = join(repoRoot, '.agent-runs', 'runs', 'HO-0507', 'RUN-v2g');
+    await mkdir(runDir, { recursive: true });
+    await writeJson(join(runDir, 'state.json'), {
+      schema_version: 2,
+      run_id: 'RUN-v2g',
+      handoff_id: 'HO-0507',
+      model: 'deepseek',
+      status: 'running',
+      pid: null,
+      pgid: null,
+      started_at: new Date(startMs).toISOString(),
+      heartbeat_at: new Date(startMs).toISOString(),
+      completed_at: null,
+      outcome: null,
+      delivery_status: null,
+      branch: null,
+      error: null,
+      worker_limit_secs: 10,
+    });
+
+    const result = await waitForRun({
+      dir: repoRoot,
+      runId: 'RUN-v2g',
+      pollIntervalMs: 1,
+      progressIntervalMs: 0,
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data.status).toBe('running');
+
+    const lastClockValue = getLastClockValue();
+    expect(lastClockValue).toBeGreaterThanOrEqual(startMs + 370_000);
+    expect(lastClockValue).toBeLessThan(startMs + 380_000);
+  });
+
+  it('with no worker limit recorded, the deadline is the built-in default + 360s', async () => {
+    const startMs = 1_700_000_000_000;
+    const getLastClockValue = mockAdvancingClock(startMs, 5_000);
+
+    const runDir = join(repoRoot, '.agent-runs', 'runs', 'HO-0508', 'RUN-v2h');
+    await mkdir(runDir, { recursive: true });
+    await writeJson(join(runDir, 'state.json'), {
+      schema_version: 2,
+      run_id: 'RUN-v2h',
+      handoff_id: 'HO-0508',
+      model: 'deepseek',
+      status: 'running',
+      pid: null,
+      pgid: null,
+      started_at: new Date(startMs).toISOString(),
+      heartbeat_at: new Date(startMs).toISOString(),
+      completed_at: null,
+      outcome: null,
+      delivery_status: null,
+      branch: null,
+      error: null,
+    });
+
+    const result = await waitForRun({
+      dir: repoRoot,
+      runId: 'RUN-v2h',
+      pollIntervalMs: 1,
+      progressIntervalMs: 0,
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data.status).toBe('running');
+
+    const lastClockValue = getLastClockValue();
+    expect(lastClockValue).toBeGreaterThanOrEqual(startMs + 3_960_000);
+    expect(lastClockValue).toBeLessThan(startMs + 3_970_000);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// wait-for-run CLI progress line + watch timeout
+// ---------------------------------------------------------------------------
+
+describe('wait-for-run CLI progress line', () => {
+  it('prints a progress line naming the run worker limit on stderr, and exits 3 on watch timeout', async () => {
+    const runDir = join(repoRoot, '.agent-runs', 'runs', 'HO-0509', 'RUN-v2i');
+    await writeV2State(runDir, {
+      run_id: 'RUN-v2i',
+      handoff_id: 'HO-0509',
+      status: 'running',
+      worker_limit_secs: 600,
+    });
+
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    try {
+      const runDispatchCli = await loadDispatchCliRun();
+      const exitCode = await runDispatchCli([
+        'wait-for-run',
+        '--dir', repoRoot,
+        '--run-id', 'RUN-v2i',
+        '--timeout-seconds', '3',
+        '--progress-seconds', '1',
+      ]);
+
+      expect(exitCode).toBe(3);
+
+      const stderrLines = errorSpy.mock.calls.map((call) => String(call[0]));
+      expect(
+        stderrLines.some((line) =>
+          /^wait-for-run: RUN-\S+ running; elapsed \d+s of a 600s worker limit; heartbeat \d+s ago$/.test(line),
+        ),
+      ).toBe(true);
+
+      const stdoutJson = JSON.parse(String(logSpy.mock.calls.at(-1)?.[0]));
+      expect(stdoutJson).toMatchObject({ ok: false, error: 'WATCH_TIMEOUT' });
+    } finally {
+      errorSpy.mockRestore();
+      logSpy.mockRestore();
+    }
+  }, 10_000);
 });

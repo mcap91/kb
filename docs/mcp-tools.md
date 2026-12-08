@@ -42,6 +42,10 @@ v2 only — there is no review/launch token pipeline, no operator config directo
 registry. `dispatch` gates and runs the full pipeline (admission → clone → jail → worker → delivery →
 capture) in one atomic call; it always backgrounds and returns a `watch` command — run that command as
 a background Bash call (`run_in_background: true`) to be notified when the run reaches terminal status.
+The watch's own timeout defaults to the run's resolved worker limit plus 360s headroom (never a fixed
+constant), re-read on every poll; while the run stays non-terminal it prints a progress line to stderr
+every 15 minutes (run id, status, elapsed time, worker limit, heartbeat age) and exits 3 if its own
+timeout elapses first — the run keeps going; re-run the watch.
 
 | Tool | Purpose | Required | Optional | Notes |
 |------|---------|----------|----------|-------|

@@ -481,6 +481,11 @@ both measured at the terminal write, not at the watchdog firing, so on a killed 
 salvage attempt's own time), and `salvage_status`/`salvage_branch` (below). A run that ends any
 other way writes none of the five.
 
+Independently of a watchdog kill, every v2 run's `state.json` also carries `worker_limit_secs`: the
+effective watchdog bound resolved by the same three-step order above, written once a run starts and
+spread onto every later write (heartbeat, terminal, cancelled). `wait-for-run`'s watcher (below) reads
+it to derive its own default timeout from the run's actual limit instead of a fixed constant.
+
 Before the clone is removed, a watchdog kill salvages the clone's uncommitted working tree — the
 worker cannot commit (`.git` is read-only in the jail), so this is the only way a killed run's
 unfinished work survives. The salvage takes the same stage -> check -> land protocol delivery.ts's
@@ -1154,3 +1159,13 @@ the worker. A refusal above happens synchronously, before that background run is
 background controller raises before its start gate — a check that passed at dispatch time but failed inside
 the controller, e.g. against a newer dispatch-core — is returned by `dispatch` with the same code and
 message, recovered from the failed run's `state.json`, instead of a generic launch failure.
+
+The `watch` command (`wait-for-run`) defaults its own timeout to the run's resolved `worker_limit_secs`
+plus 360s headroom — never a fixed constant — re-read on every poll, so the deadline moves out as soon
+as the controller writes that field; an explicit `--timeout-seconds` (including `0`) always overrides it.
+The 360s covers clone, setup and delivery, and, after a watchdog kill, the salvage attempt too (worst
+case about 370s: worker teardown, stage, blob scan and land). While a run stays non-terminal, the watcher
+prints a progress line to stderr every 15 minutes (`--progress-seconds` to change the cadence, `0` to turn
+it off) naming the run id, status, elapsed time, the worker limit (or `unknown` when the run records
+none), and the heartbeat age; stdout stays the single JSON document. Exit code 3 means the watch's own
+timeout elapsed while the run was still going — the run itself is not stopped; re-run the watch.

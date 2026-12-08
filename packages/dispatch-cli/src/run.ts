@@ -24,6 +24,18 @@ import type {
   WaitForRunResult,
 } from '@kb/dispatch-core';
 
+/** `wait-for-run: <run id> <status>; elapsed <n>s of a <limit>s worker limit; heartbeat <n>s ago` on stderr — `unknown` in place of `<limit>s` when the run records no worker limit. Shared by `wait-for-run` and `dispatch --wait`'s own watch, each of which passes its own inline `onProgress` callback. */
+function formatWaitProgressLine(
+  runId: string,
+  status: string,
+  elapsedSecs: number,
+  heartbeatAgeSecs: number,
+  workerLimitSecs: number | null,
+): string {
+  const limitText = workerLimitSecs === null ? 'unknown' : `${workerLimitSecs}s`;
+  return `wait-for-run: ${runId} ${status}; elapsed ${elapsedSecs}s of a ${limitText} worker limit; heartbeat ${heartbeatAgeSecs}s ago`;
+}
+
 function getFlag(args: string[], flag: string): boolean {
   return args.includes(flag);
 }
@@ -141,15 +153,23 @@ Command Options:
     --dir <path>             Repository root directory (required)
     --run-id <id>            Run ID (required for v2 runs)
     --review-id <id>         Review ID (alternative, v1 runs)
-    --timeout-seconds <n>    Timeout in seconds (default: 1800, no cap)
+    --timeout-seconds <n>    Timeout in seconds (default: the run's worker limit + 360s, no cap;
+                             0 returns the current status at once)
     --poll-interval-ms <n>   Poll interval in ms (default: 1000)
+    --progress-seconds <n>   Print a progress line on stderr this often while the run is not
+                             terminal (default: 900; 0 turns it off)
     --json                   No-op (output is always JSON)
+
+    Prints one stderr line per progress tick:
+      wait-for-run: <run id> <status>; elapsed <n>s of a <limit>s worker limit; heartbeat <n>s ago
+    ("unknown" in place of <limit>s when the run records no worker limit). stdout stays the
+    single JSON document.
 
     Exit codes:
       0  delivered or completed
       1  terminal failure (failed/refused/cancelled/timed_out)
       2  bad arguments
-      3  watcher timeout (run still non-terminal)
+      3  watcher timeout (run still non-terminal) — the run may still be going; run the watch again
       4  state unreadable or wait error
 
   restamp
@@ -421,11 +441,14 @@ async function cmdDispatch(args: string[]): Promise<number> {
   }
 
   if (wait) {
-    // --wait chains wait-for-run with a long timeout (a blocking primitive for
+    // --wait chains wait-for-run with no explicit timeout (a blocking primitive for
     // live-gate/debug use — S1's ruling 1 keeps `dispatch` itself always-background).
+    // waitForRun derives its own deadline from the run's resolved worker limit + 360s.
     const waitResult = await waitForRun({
       dir, runId: result.data.runId,
-      timeoutSeconds: 1800,
+      onProgress: (progress) => {
+        console.error(formatWaitProgressLine(progress.runId, progress.status, progress.elapsedSecs, progress.heartbeatAgeSecs, progress.workerLimitSecs));
+      },
     });
     if (!waitResult.ok) {
       console.error(`Wait failed: [${waitResult.error}] ${waitResult.message}`);
@@ -467,6 +490,7 @@ async function cmdWaitForRun(args: string[]): Promise<number> {
   const reviewId = getFlagValue(args, '--review-id');
   const timeoutSecondsRaw = getFlagValue(args, '--timeout-seconds');
   const pollIntervalMsRaw = getFlagValue(args, '--poll-interval-ms');
+  const progressSecondsRaw = getFlagValue(args, '--progress-seconds');
   const json = getFlag(args, '--json'); // no-op alias for one release — output is always JSON (D4 ruling)
 
   if (!dir || (!runId && !reviewId)) {
@@ -480,6 +504,10 @@ async function cmdWaitForRun(args: string[]): Promise<number> {
     reviewId,
     timeoutSeconds: timeoutSecondsRaw !== undefined ? Number(timeoutSecondsRaw) : undefined,
     pollIntervalMs: pollIntervalMsRaw !== undefined ? Number(pollIntervalMsRaw) : undefined,
+    onProgress: (progress) => {
+      console.error(formatWaitProgressLine(progress.runId, progress.status, progress.elapsedSecs, progress.heartbeatAgeSecs, progress.workerLimitSecs));
+    },
+    ...(progressSecondsRaw !== undefined ? { progressIntervalMs: Number(progressSecondsRaw) * 1000 } : {}),
   });
 
   if (!result.ok) {

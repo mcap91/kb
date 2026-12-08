@@ -1042,6 +1042,48 @@ describe('pipeline.ts — WK-0244 per-HO worker timeout (stubbed-clock seam: moc
     }
   });
 
+  it('onWorkerLimitResolved is called once with the repo default, before spawnIsolated is called', async () => {
+    const repoRoot = await setupTimeoutRepo({
+      limitsJson: { schema_version: 1, max_worker_timeout_secs: 3600, default_worker_timeout_secs: 600 },
+    });
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+
+    const resolvedLimits: number[] = [];
+    let spawnIsolatedCalledAt = -1;
+    vi.spyOn(spawnIsolatedModule, 'spawnIsolated').mockImplementation(async (_plan, opts) => {
+      spawnIsolatedCalledAt = resolvedLimits.length;
+      if (opts?.stdoutLogPath) {
+        await writeFile(opts.stdoutLogPath, '', 'utf8');
+      }
+      return dispatchOk({
+        stdout: '',
+        stderr: '',
+        exitCode: null,
+        signal: 'SIGTERM' as const,
+        truncated: false,
+        timedOut: true,
+        streamDrainTimedOut: false,
+      });
+    });
+
+    try {
+      await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        onWorkerLimitResolved: (secs) => {
+          resolvedLimits.push(secs);
+        },
+      });
+      expect(resolvedLimits).toEqual([600]);
+      expect(spawnIsolatedCalledAt).toBe(1);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
   it('a limits.json whose default_worker_timeout_secs exceeds its own cap refuses BAD_RECORD before spawn, with no handoff timeout_secs', async () => {
     const repoRoot = await setupTimeoutRepo({
       limitsJson: { schema_version: 1, max_worker_timeout_secs: 600, default_worker_timeout_secs: 601 },
