@@ -58,6 +58,19 @@ export interface SpawnIsolatedOpts {
    * flushed on every finish path. Omitted means no rewriting at all.
    */
   secretValues?: ReadonlyArray<SecretValue>;
+  /**
+   * Stop signal. No longer
+   * handed to Node's `spawn` — an abort there kills only the direct child,
+   * with no group sweep and no observed exit. Instead, aborting while the
+   * child runs starts the same kill-timer teardown a timeout uses, with
+   * reason `stop` in place of `timeout`: with `groupTeardown` set, SIGTERM
+   * to the group, SIGKILL after the grace, wait for the real exit; without
+   * it, SIGTERM to the child and resolve at once. The result carries
+   * `stopped: true` and `timedOut: false`. Whichever reason (timeout or
+   * stop) starts the teardown first wins; the other is a no-op, so a result
+   * is never both `timedOut` and `stopped`. A signal already aborted at the
+   * call resolves at once with `stopped: true` and spawns nothing.
+   */
   signal?: AbortSignal;
   /**
    * Ad-hoc content check for bwrap `--file` injection. The AUTHORITATIVE
@@ -103,6 +116,14 @@ export interface SpawnResult {
    * observed.
    */
   teardownExhausted?: boolean;
+  /**
+   * Set to `true` when `opts.signal` aborted — either before the child ever
+   * spawned (nothing ran) or while it was running, via the same kill-timer
+   * teardown a timeout uses, with reason `stop`. Absent (never `false`)
+   * everywhere else, including a timeout kill, so `timedOut` and `stopped`
+   * are never both true on the same result.
+   */
+  stopped?: boolean;
 }
 
 /** Bounded streaming accumulator — HEAD-capped: stop retaining once `cap` bytes are collected; `truncated` flags that more arrived. Mirrors chassis's createBoundedCapture (workspace-agent-launch-core.mjs:334-378), used there for both stdout and stderr. */
@@ -201,6 +222,21 @@ export async function spawnIsolated(
   plan: BwrapPlan,
   opts: SpawnIsolatedOpts = {},
 ): Promise<DispatchResult<SpawnResult>> {
+  // Already aborted before this call ever ran bwrap: resolve at once,
+  // spawning nothing (no log file, no process) — see opts.signal's doc.
+  if (opts.signal?.aborted === true) {
+    return ok({
+      stdout: '',
+      stderr: '',
+      exitCode: null,
+      signal: null,
+      truncated: false,
+      timedOut: false,
+      streamDrainTimedOut: false,
+      stopped: true,
+    });
+  }
+
   if (opts.injectedFiles !== undefined) {
     const expected = plan.injectedFiles;
     const mismatch =
@@ -247,7 +283,6 @@ export async function spawnIsolated(
       stdio,
       env,
       detached: true,
-      signal: opts.signal,
     });
   } catch (err) {
     return fail(
@@ -311,8 +346,10 @@ export async function spawnIsolated(
   return new Promise((resolve) => {
     let settled = false;
     let timedOut = false;
+    let stopped = false;
     let streamDrainTimedOut = false;
     let teardownExhausted = false;
+    let teardownStarted = false;
     let killTimer: NodeJS.Timeout | null = null;
     let drainTimer: NodeJS.Timeout | null = null;
     let teardownTimer: NodeJS.Timeout | null = null;
@@ -338,6 +375,7 @@ export async function spawnIsolated(
       finished = true;
       clearKillTimer();
       clearDrainTimer();
+      if (opts.signal !== undefined) opts.signal.removeEventListener('abort', onAbort);
       if (teardownTimer !== null) {
         clearTimeout(teardownTimer);
         teardownTimer = null;
@@ -366,6 +404,7 @@ export async function spawnIsolated(
         timedOut,
         streamDrainTimedOut,
         ...(teardownExhausted ? { teardownExhausted: true as const } : {}),
+        ...(stopped ? { stopped: true as const } : {}),
       };
       // The log stream ends HERE, after the tail flush, never on the child's
       // stdout 'close'. Resolve once that end is on disk (finish or, on a
@@ -414,8 +453,8 @@ export async function spawnIsolated(
     child.once('exit', (code, signal) => {
       exitInfo = { code, signal };
       clearKillTimer();
-      // Group teardown after a timeout: sweep any group member that outlived the leader.
-      if (timedOut && opts.groupTeardown !== undefined && child.pid !== undefined) {
+      // Group teardown after a timeout OR a stop: sweep any group member that outlived the leader.
+      if ((timedOut || stopped) && opts.groupTeardown !== undefined && child.pid !== undefined) {
         try {
           process.kill(-child.pid, 'SIGKILL');
         } catch {
@@ -434,6 +473,7 @@ export async function spawnIsolated(
       // DispatchResult failure).
       clearKillTimer();
       clearDrainTimer();
+      if (opts.signal !== undefined) opts.signal.removeEventListener('abort', onAbort);
       if (settled) return;
       settled = true;
       finished = true;
@@ -456,12 +496,19 @@ export async function spawnIsolated(
     };
     const groupTeardown = opts.groupTeardown;
 
-    if (timeoutMs > 0 && groupTeardown !== undefined) {
-      // Group teardown: the normal exit/stream-close path above still settles
-      // the result; these timers only bound how long that may take.
-      killTimer = setTimeout(() => {
-        killTimer = null;
-        timedOut = true;
+    // The kill-timer teardown, shared by a watchdog timeout and a stop
+    // signal (slice s4a): whichever reason gets here first wins — the
+    // second call is a no-op, so a result is never both `timedOut` and
+    // `stopped`, and no second timer chain starts.
+    const startTeardown = (reason: 'timeout' | 'stop'): void => {
+      if (teardownStarted) return;
+      teardownStarted = true;
+      clearKillTimer();
+      if (reason === 'timeout') timedOut = true;
+      else stopped = true;
+      if (groupTeardown !== undefined) {
+        // Group teardown: the normal exit/stream-close path above still
+        // settles the result; these timers only bound how long that may take.
         signalGroup('SIGTERM');
         teardownTimer = setTimeout(() => {
           signalGroup('SIGKILL');
@@ -480,12 +527,7 @@ export async function spawnIsolated(
           teardownTimer.unref?.();
         }, groupTeardown.killGraceMs);
         teardownTimer.unref?.();
-      }, timeoutMs);
-      killTimer.unref?.();
-    } else if (timeoutMs > 0) {
-      killTimer = setTimeout(() => {
-        killTimer = null;
-        timedOut = true;
+      } else {
         try {
           child.kill('SIGTERM');
         } catch {
@@ -494,6 +536,20 @@ export async function spawnIsolated(
         exitInfo = exitInfo ?? { code: null, signal: null };
         clearDrainTimer();
         finish();
+      }
+    };
+
+    const onAbort = (): void => {
+      startTeardown('stop');
+    };
+    if (opts.signal !== undefined) {
+      opts.signal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    if (timeoutMs > 0) {
+      killTimer = setTimeout(() => {
+        killTimer = null;
+        startTeardown('timeout');
       }, timeoutMs);
       killTimer.unref?.();
     }

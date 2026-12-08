@@ -234,6 +234,111 @@ describe.skipIf(process.platform === 'win32')('spawnIsolated (D6 Phase 3)', () =
   });
 
   // ---------------------------------------------------------------------------
+  // Stop signal — an aborted signal runs the same kill-timer teardown a
+  // watchdog timeout uses, with reason `stop` instead of `timeout`.
+  // ---------------------------------------------------------------------------
+
+  describe('stop signal', () => {
+    const planted: number[] = [];
+
+    afterEach(() => {
+      for (const pid of planted.splice(0)) {
+        try {
+          process.kill(pid, 'SIGKILL');
+        } catch {
+          // already reaped
+        }
+      }
+    });
+
+    it('stops a SIGTERM-ignoring worker via group teardown, reports stopped (not timedOut), and flushes the log', async () => {
+      const pidFile = join(workDir, 'pid');
+      const stdoutLogPath = join(workDir, 'stdout.log');
+      await installFakeBwrap(
+        [
+          '#!/bin/sh',
+          "trap '' TERM",
+          'echo one-line-before-stop',
+          'echo $$ > "$PIDFILE"',
+          'while :; do sleep 0.05; done',
+          '',
+        ].join('\n'),
+      );
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(), 100);
+
+      const result = await spawnIsolated(planWithFakeBwrap({ PIDFILE: pidFile }), {
+        timeoutMs: 5000,
+        groupTeardown: { killGraceMs: 300 },
+        stdoutLogPath,
+        signal: controller.signal,
+      });
+
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      const pid = Number(readFileSync(pidFile, 'utf8').trim());
+      planted.push(pid);
+      expect(result.data.stopped).toBe(true);
+      expect(result.data.timedOut).toBe(false);
+      expect(isProcessAlive(pid)).toBe(false);
+      expect(readFileSync(stdoutLogPath, 'utf8')).toContain('one-line-before-stop');
+    });
+
+    it('resolves stopped at once and never runs bwrap when the signal is already aborted at the call', async () => {
+      const pidFile = join(workDir, 'pid');
+      await installFakeBwrap('#!/bin/sh\necho $$ > "$PIDFILE"\nexec sleep 10\n');
+      const controller = new AbortController();
+      controller.abort();
+
+      const result = await spawnIsolated(planWithFakeBwrap({ PIDFILE: pidFile }), {
+        timeoutMs: 5000,
+        signal: controller.signal,
+      });
+
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.data.stopped).toBe(true);
+      expect(result.data.timedOut).toBe(false);
+      expect(existsSync(pidFile)).toBe(false);
+    });
+
+    // Why: the post-exit group sweep must run for a stop, not only a timeout — a leader that
+    // dies at once on SIGTERM still leaves behind a SIGTERM-ignoring group member otherwise.
+    it('sweeps a background group member that outlives the leader on a stop, not only on a timeout', async () => {
+      const pidFile = join(workDir, 'pid');
+      const childPidFile = join(workDir, 'child-pid');
+      await installFakeBwrap(
+        [
+          '#!/bin/sh',
+          "sh -c 'trap \"\" TERM; exec sleep 30' >/dev/null 2>&1 &",
+          'echo $! > "$CHILDPID"',
+          'echo $$ > "$PIDFILE"',
+          'while :; do sleep 0.05; done',
+          '',
+        ].join('\n'),
+      );
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(), 100);
+
+      const result = await spawnIsolated(planWithFakeBwrap({ PIDFILE: pidFile, CHILDPID: childPidFile }), {
+        timeoutMs: 5000,
+        groupTeardown: { killGraceMs: 300 },
+        signal: controller.signal,
+      });
+
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      const pid = Number(readFileSync(pidFile, 'utf8').trim());
+      const childPid = Number(readFileSync(childPidFile, 'utf8').trim());
+      planted.push(pid, childPid);
+      expect(result.data.stopped).toBe(true);
+      expect(result.data.timedOut).toBe(false);
+      expect(isProcessAlive(pid)).toBe(false);
+      expect(await waitUntil(() => !isProcessAlive(childPid), 300)).toBe(true);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
   // Stream-drain timeout
   // ---------------------------------------------------------------------------
 

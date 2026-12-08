@@ -140,3 +140,52 @@ describe('spawnIsolated — teardownExhausted', () => {
     expect(result.data.signal).toBe('SIGTERM');
   });
 });
+
+describe('spawnIsolated — stop signal', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    spawnControl.lastChild = null;
+  });
+
+  it('an aborted signal with no exit event resolves through the group-teardown fallback with stopped and teardownExhausted both true', async () => {
+    const controller = new AbortController();
+    const resultPromise = spawnIsolated(fakePlan, {
+      timeoutMs: 0,
+      groupTeardown: { killGraceMs: 50 },
+      signal: controller.signal,
+    });
+    // The fake child never emits 'exit' or 'close' on its own, and there is
+    // no kill timer (timeoutMs: 0) — only the aborted signal's own
+    // group-teardown fallback (SIGTERM wait + SIGKILL wait, each
+    // killGraceMs) can settle this promise.
+    getLastChild();
+    setTimeout(() => controller.abort(), 10);
+    const result = await resultPromise;
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data.stopped).toBe(true);
+    expect(result.data.timedOut).toBe(false);
+    expect(result.data.teardownExhausted).toBe(true);
+    expect(result.data.exitCode).toBeNull();
+    expect(result.data.signal).toBeNull();
+  });
+
+  it('a kill timer that fires first wins over a signal aborted during its teardown: timedOut, not stopped', async () => {
+    const controller = new AbortController();
+    const resultPromise = spawnIsolated(fakePlan, {
+      timeoutMs: 50,
+      groupTeardown: { killGraceMs: 200 },
+      signal: controller.signal,
+    });
+    getLastChild();
+    // The kill timer's own teardown (reason 'timeout') starts first and wins;
+    // the abort firing partway through it is a no-op — no second timer chain,
+    // and the result is never both timedOut and stopped.
+    setTimeout(() => controller.abort(), 100);
+    const result = await resultPromise;
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data.timedOut).toBe(true);
+    expect(result.data.stopped).toBeUndefined();
+  });
+});
