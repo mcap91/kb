@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { execFileSync, execSync } from 'node:child_process';
+import { unlinkSync } from 'node:fs';
 import {
   chmod,
   mkdtemp,
@@ -787,6 +788,10 @@ interface TimeoutRepoOpts {
   timeoutSecsLine?: string;
   /** When set, written as wiki/.dispatch/limits.json before the initial commit. */
   limitsJson?: Record<string, unknown>;
+  /** Extra tracked files (path -> content) committed in the initial commit, so they are part of base_sha. */
+  extraFiles?: Record<string, string>;
+  /** Overrides the HO's write_scope (default `["src/"]`). */
+  writeScope?: string[];
 }
 
 /** A clean, committed temp repo with an implement-mode HO fixture + wiki/.dispatch/ tables (claude-saas backend — no credential profile needed). */
@@ -797,11 +802,12 @@ async function setupTimeoutRepo(opts: TimeoutRepoOpts = {}): Promise<string> {
   execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: repoRoot });
 
   const timeoutLine = opts.timeoutSecsLine ? `\n${opts.timeoutSecsLine}` : '';
+  const writeScopeJson = JSON.stringify(opts.writeScope ?? ['src/']);
   const hoContent = `---
 id: HO-TIMEOUT
 title: WK-0244 watchdog fixture
 mode: implement
-write_scope: ["src/"]
+write_scope: ${writeScopeJson}
 base_ref: null
 web: false
 credentials: []
@@ -822,6 +828,12 @@ Placeholder fixture for the WK-0244 watchdog test; spawnIsolated is mocked so th
   await mkdir(join(repoRoot, 'wiki', 'handoffs'), { recursive: true });
   await writeFile(join(repoRoot, 'wiki', 'handoffs', 'HO-TIMEOUT.md'), hoContent, 'utf8');
   await writeFile(join(repoRoot, 'README.md'), 'kb-dispatch-timeout-fixture\n', 'utf8');
+
+  for (const [relPath, fileContent] of Object.entries(opts.extraFiles ?? {})) {
+    const fullPath = join(repoRoot, relPath);
+    await mkdir(dirname(fullPath), { recursive: true });
+    await writeFile(fullPath, fileContent, 'utf8');
+  }
 
   await mkdir(join(repoRoot, 'wiki', 'issues'), { recursive: true });
   await writeFile(
@@ -865,6 +877,76 @@ Placeholder fixture for the WK-0244 watchdog test; spawnIsolated is mocked so th
   execFileSync('git', ['commit', '-m', 'stamp'], { cwd: repoRoot });
 
   return repoRoot;
+}
+
+/**
+ * Create `salvage/HO-TIMEOUT/<runId>` as one commit via plumbing only
+ * (`read-tree` into a throwaway `GIT_INDEX_FILE`, `update-index`,
+ * `write-tree`, `commit-tree`, `update-ref`) — never `git checkout`/`git
+ * commit`, so the fixture's checked-out branch, real index and working tree
+ * are untouched. Defaults the parent to the repo's current HEAD (the same
+ * value admission resolves as `baseSha` for a fresh-HEAD HO, since nothing
+ * else moves HEAD between `setupTimeoutRepo` and dispatch); pass
+ * `parentSha` to build a deliberately non-matching branch instead. Returns
+ * the branch name.
+ */
+function createSalvageBranch(opts: {
+  repoRoot: string;
+  runId: string;
+  committerDate: string;
+  parentSha?: string;
+  files?: Record<string, string>;
+  deletePaths?: string[];
+  symlinks?: Record<string, string>;
+}): string {
+  const { repoRoot, runId } = opts;
+  const parent = opts.parentSha ?? execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot }).toString().trim();
+  const indexPath = join(repoRoot, '.git', `tmp-salvage-index-${runId}`);
+  const indexEnv = { ...process.env, GIT_INDEX_FILE: indexPath };
+  execFileSync('git', ['read-tree', parent], { cwd: repoRoot, env: indexEnv });
+  for (const [relPath, fileContent] of Object.entries(opts.files ?? {})) {
+    const blobSha = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: repoRoot, input: fileContent })
+      .toString()
+      .trim();
+    execFileSync('git', ['update-index', '--add', '--cacheinfo', `100644,${blobSha},${relPath}`], {
+      cwd: repoRoot,
+      env: indexEnv,
+    });
+  }
+  for (const [relPath, target] of Object.entries(opts.symlinks ?? {})) {
+    const blobSha = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: repoRoot, input: target })
+      .toString()
+      .trim();
+    execFileSync('git', ['update-index', '--add', '--cacheinfo', `120000,${blobSha},${relPath}`], {
+      cwd: repoRoot,
+      env: indexEnv,
+    });
+  }
+  for (const relPath of opts.deletePaths ?? []) {
+    execFileSync('git', ['update-index', '--force-remove', relPath], { cwd: repoRoot, env: indexEnv });
+  }
+  const tree = execFileSync('git', ['write-tree'], { cwd: repoRoot, env: indexEnv }).toString().trim();
+  unlinkSync(indexPath);
+
+  const commitEnv = {
+    ...process.env,
+    GIT_AUTHOR_NAME: 'kb-dispatch-test',
+    GIT_AUTHOR_EMAIL: 'test@example.com',
+    GIT_COMMITTER_NAME: 'kb-dispatch-test',
+    GIT_COMMITTER_EMAIL: 'test@example.com',
+    GIT_AUTHOR_DATE: opts.committerDate,
+    GIT_COMMITTER_DATE: opts.committerDate,
+  };
+  const commit = execFileSync(
+    'git',
+    ['commit-tree', tree, '-p', parent, '-m', `salvage: HO-TIMEOUT ${runId}`],
+    { cwd: repoRoot, env: commitEnv },
+  )
+    .toString()
+    .trim();
+  const branch = `salvage/HO-TIMEOUT/${runId}`;
+  execFileSync('git', ['update-ref', `refs/heads/${branch}`, commit], { cwd: repoRoot });
+  return branch;
 }
 
 /**
@@ -1413,6 +1495,468 @@ describe('pipeline.ts — watchdog-kill salvage (mocked spawnIsolated, fixed run
       const clonePath = getClonePath();
       expect(clonePath).toBeDefined();
       expect(removeCloneSpy).not.toHaveBeenCalledWith(clonePath);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// pipeline.ts — re-dispatch resumes from the newest matching salvage on the
+// same base_sha: selected and scope-checked before the clone, restored into
+// the clone's working tree after the pre-jail npm ci and before the worker
+// spawns. Same stubbed-clock seam as the suites above (mocked spawnIsolated,
+// fixed runId); the mock inspects `plan.cwd` synchronously, before the clone
+// is torn down.
+// ---------------------------------------------------------------------------
+
+describe('pipeline.ts — salvage resume (same base_sha only)', () => {
+  let savedHome: string | undefined;
+  let testHome: string | undefined;
+  let savedPath: string | undefined;
+
+  beforeEach(async () => {
+    savedHome = process.env.HOME;
+    savedPath = process.env.PATH;
+    testHome = await makeTempDir('kb-dispatch-home-');
+    await mkdir(join(testHome, '.claude'), { recursive: true });
+    await writeFile(
+      join(testHome, '.claude', '.credentials.json'),
+      JSON.stringify({ claudeAiOauth: { accessToken: 'planted-claude-access-0123456789' } }),
+      'utf8',
+    );
+    process.env.HOME = testHome;
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    if (savedHome === undefined) delete process.env.HOME;
+    else process.env.HOME = savedHome;
+    if (savedPath !== undefined) process.env.PATH = savedPath;
+    if (testHome) await rm(testHome, { recursive: true, force: true });
+    testHome = undefined;
+  });
+
+  /** Minimal valid `claude -p --output-format json` success payload, so parseClaudeOutput resolves `completed` rather than ADAPTER_FAILED. */
+  const FAKE_CLAUDE_JSON = JSON.stringify({ result: 'done', is_error: false, num_turns: 1 });
+
+  /** Mock a worker that completes cleanly, after letting `inspect` read the clone (`plan.cwd`) synchronously. */
+  function mockSpawnIsolatedInspecting(inspect: (clonePath: string) => void | Promise<void>): void {
+    vi.spyOn(spawnIsolatedModule, 'spawnIsolated').mockImplementation(async (plan, opts) => {
+      if (opts?.stdoutLogPath) await writeFile(opts.stdoutLogPath, FAKE_CLAUDE_JSON, 'utf8');
+      await inspect(plan.cwd);
+      return dispatchOk({
+        stdout: '',
+        stderr: '',
+        exitCode: 0,
+        signal: null,
+        truncated: false,
+        timedOut: false,
+        streamDrainTimedOut: false,
+      });
+    });
+  }
+
+  /** Mock spawnIsolated to fail loudly if ever called — for refusal tests that must never reach the worker. */
+  function mockSpawnIsolatedMustNotRun(): ReturnType<typeof vi.spyOn> {
+    return vi.spyOn(spawnIsolatedModule, 'spawnIsolated').mockImplementation(async () => {
+      throw new Error('spawnIsolated must not be called for this scenario');
+    });
+  }
+
+  function promptPath(repoRoot: string, runId: string): string {
+    return join(repoRoot, '.agent-runs', 'runs', 'HO-TIMEOUT', runId, 'prompt.txt');
+  }
+
+  it('restores the newest matching salvage into the clone before spawn: added file present, deleted file absent, index clean, resume paragraph in the prompt', async () => {
+    const repoRoot = await setupTimeoutRepo({ extraFiles: { 'src/old.ts': 'export const old = 1;\n' } });
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    createSalvageBranch({
+      repoRoot,
+      runId: 'RUN-resume-basic',
+      committerDate: '1700000000 +0000',
+      files: { 'src/partial.ts': 'export const partial = 1;\n' },
+      deletePaths: ['src/old.ts'],
+    });
+
+    let seenPartial: string | undefined;
+    let oldExists = true;
+    let diffCachedEmpty = false;
+    mockSpawnIsolatedInspecting(async (clonePath) => {
+      seenPartial = await readFile(join(clonePath, 'src', 'partial.ts'), 'utf8').catch(() => undefined);
+      oldExists = await pathExists(join(clonePath, 'src', 'old.ts'));
+      const diff = execFileSync('git', ['diff', '--cached'], { cwd: clonePath }).toString();
+      diffCachedEmpty = diff.length === 0;
+    });
+
+    const runId = 'RUN-00000000-0000-4000-8000-00000000a001';
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId,
+      });
+      expect(result.ok).toBe(true);
+      expect(seenPartial).toBe('export const partial = 1;\n');
+      expect(oldExists).toBe(false);
+      expect(diffCachedEmpty).toBe(true);
+
+      const prompt = await readFile(promptPath(repoRoot, runId), 'utf8');
+      expect(prompt).toContain('### Resumed work');
+      expect(prompt).toContain('`git status` lists them');
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('an emptied write_scope directory is re-created so the mount guard still resolves it', async () => {
+    const repoRoot = await setupTimeoutRepo({
+      extraFiles: { 'src/old.ts': 'export const old = 1;\n' },
+      writeScope: ['src/'],
+    });
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    createSalvageBranch({
+      repoRoot,
+      runId: 'RUN-resume-emptied-dir',
+      committerDate: '1700000000 +0000',
+      deletePaths: ['src/old.ts'],
+    });
+
+    let srcIsDir = false;
+    let oldExists = true;
+    mockSpawnIsolatedInspecting(async (clonePath) => {
+      srcIsDir = (await stat(join(clonePath, 'src')).catch(() => undefined))?.isDirectory() ?? false;
+      oldExists = await pathExists(join(clonePath, 'src', 'old.ts'));
+    });
+
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId: 'RUN-00000000-0000-4000-8000-00000000a002',
+      });
+      expect(result.ok).toBe(true);
+      expect(srcIsDir).toBe(true);
+      expect(oldExists).toBe(false);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('a salvage branch parented on a different base is ignored: no restore, no resume paragraph', async () => {
+    const repoRoot = await setupTimeoutRepo({ extraFiles: { 'src/old.ts': 'export const old = 1;\n' } });
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    const initialSha = execFileSync('git', ['rev-list', '--max-parents=0', 'HEAD'], { cwd: repoRoot }).toString().trim();
+    createSalvageBranch({
+      repoRoot,
+      runId: 'RUN-resume-wrong-base',
+      committerDate: '1700000000 +0000',
+      parentSha: initialSha,
+      files: { 'src/partial.ts': 'export const partial = 1;\n' },
+    });
+
+    let sawPartial = true;
+    mockSpawnIsolatedInspecting(async (clonePath) => {
+      sawPartial = await pathExists(join(clonePath, 'src', 'partial.ts'));
+    });
+
+    const runId = 'RUN-00000000-0000-4000-8000-00000000a003';
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId,
+      });
+      expect(result.ok).toBe(true);
+      expect(sawPartial).toBe(false);
+      const prompt = await readFile(promptPath(repoRoot, runId), 'utf8');
+      expect(prompt).not.toContain('### Resumed work');
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('picks the newest committer date, even when its refname sorts lower', async () => {
+    const repoRoot = await setupTimeoutRepo();
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    createSalvageBranch({
+      repoRoot,
+      runId: 'RUN-00000000-older',
+      committerDate: '1700000000 +0000',
+      files: { 'src/older.ts': 'export const older = 1;\n' },
+    });
+    createSalvageBranch({
+      repoRoot,
+      runId: 'RUN-fffffffff-newer',
+      committerDate: '1700001000 +0000',
+      files: { 'src/newer.ts': 'export const newer = 1;\n' },
+    });
+
+    let sawNewer = false;
+    let sawOlder = false;
+    mockSpawnIsolatedInspecting(async (clonePath) => {
+      sawNewer = await pathExists(join(clonePath, 'src', 'newer.ts'));
+      sawOlder = await pathExists(join(clonePath, 'src', 'older.ts'));
+    });
+
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId: 'RUN-00000000-0000-4000-8000-00000000a004',
+      });
+      expect(result.ok).toBe(true);
+      expect(sawNewer).toBe(true);
+      expect(sawOlder).toBe(false);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('breaks a committer-date tie by the higher refname', async () => {
+    const repoRoot = await setupTimeoutRepo();
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    createSalvageBranch({
+      repoRoot,
+      runId: 'RUN-00000000-tie',
+      committerDate: '1700000000 +0000',
+      files: { 'src/lower-refname.ts': 'export const lowerRefname = 1;\n' },
+    });
+    createSalvageBranch({
+      repoRoot,
+      runId: 'RUN-fffffffff-tie',
+      committerDate: '1700000000 +0000',
+      files: { 'src/higher-refname.ts': 'export const higherRefname = 1;\n' },
+    });
+
+    let sawHigher = false;
+    let sawLower = false;
+    mockSpawnIsolatedInspecting(async (clonePath) => {
+      sawHigher = await pathExists(join(clonePath, 'src', 'higher-refname.ts'));
+      sawLower = await pathExists(join(clonePath, 'src', 'lower-refname.ts'));
+    });
+
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId: 'RUN-00000000-0000-4000-8000-00000000a005',
+      });
+      expect(result.ok).toBe(true);
+      expect(sawHigher).toBe(true);
+      expect(sawLower).toBe(false);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('host provisioning (pre-jail npm ci) never sees the resumed .npmrc; the worker spawn does', async () => {
+    const repoRoot = await setupTimeoutRepo({
+      extraFiles: { 'package-lock.json': '{}\n' },
+      writeScope: ['src/', '.npmrc'],
+    });
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    createSalvageBranch({
+      repoRoot,
+      runId: 'RUN-resume-npmrc',
+      committerDate: '1700000000 +0000',
+      files: { '.npmrc': '//registry.invalid/:_authToken=${KB_TEST_PLANTED_TOKEN}\n' },
+    });
+
+    const fakeNpmDir = await makeTempDir('kb-fake-npm-');
+    const recordFile = join(fakeNpmDir, 'record.log');
+    const npmPath = join(fakeNpmDir, 'npm');
+    await writeFile(
+      npmPath,
+      [
+        '#!/bin/sh',
+        'if [ -f "$PWD/.npmrc" ]; then cat "$PWD/.npmrc" >> ' + quotePosixArg(recordFile) + '; else echo "(absent)" >> ' + quotePosixArg(recordFile) + '; fi',
+        'exit 0',
+        '',
+      ].join('\n'),
+      'utf-8',
+    );
+    await chmod(npmPath, 0o755);
+    process.env.PATH = `${fakeNpmDir}:${savedPath ?? ''}`;
+    process.env.KB_TEST_PLANTED_TOKEN = 'planted-value-should-never-leak';
+
+    let seenAtSpawn: string | undefined;
+    mockSpawnIsolatedInspecting(async (clonePath) => {
+      seenAtSpawn = await readFile(join(clonePath, '.npmrc'), 'utf8').catch(() => undefined);
+    });
+
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId: 'RUN-00000000-0000-4000-8000-00000000a006',
+      });
+      expect(result.ok).toBe(true);
+      const record = await readFile(recordFile, 'utf8').catch(() => '');
+      expect(record).not.toContain('registry.invalid');
+      expect(record).not.toContain('KB_TEST_PLANTED_TOKEN');
+      expect(seenAtSpawn).toContain('registry.invalid');
+    } finally {
+      delete process.env.KB_TEST_PLANTED_TOKEN;
+      await rm(fakeNpmDir, { recursive: true, force: true });
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('attributes for a restored file come from the mother HEAD, not a restored .gitattributes', async () => {
+    const repoRoot = await setupTimeoutRepo({ writeScope: ['src/', '.gitattributes'] });
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    createSalvageBranch({
+      repoRoot,
+      runId: 'RUN-resume-attrs',
+      committerDate: '1700000000 +0000',
+      files: {
+        '.gitattributes': '* text eol=crlf\n',
+        'src/text.ts': 'export const x = 1;\n',
+      },
+    });
+
+    let seenBytes: Buffer | undefined;
+    mockSpawnIsolatedInspecting(async (clonePath) => {
+      seenBytes = await readFile(join(clonePath, 'src', 'text.ts'));
+    });
+
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId: 'RUN-00000000-0000-4000-8000-00000000a007',
+      });
+      expect(result.ok).toBe(true);
+      expect(seenBytes?.toString('utf8')).toBe('export const x = 1;\n');
+      expect(seenBytes?.includes(0x0d)).toBe(false);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('a restored symlinked mask path refuses CLONE_FAILED before spawn', async () => {
+    const repoRoot = await setupTimeoutRepo({
+      extraFiles: { 'src/keep.ts': 'export const keep = 1;\n' },
+      writeScope: ['src/', '.env'],
+    });
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    createSalvageBranch({
+      repoRoot,
+      runId: 'RUN-resume-env-symlink',
+      committerDate: '1700000000 +0000',
+      symlinks: { '.env': 'src/keep.ts' },
+    });
+
+    const spy = mockSpawnIsolatedMustNotRun();
+
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId: 'RUN-00000000-0000-4000-8000-00000000a008',
+      });
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('CLONE_FAILED');
+      expect(result.message).toContain('is a symlink');
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('a salvage that changes a path outside the current write_scope refuses before the clone, naming the branch and the path', async () => {
+    const repoRoot = await setupTimeoutRepo({ writeScope: ['src/a.ts'] });
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    const branch = createSalvageBranch({
+      repoRoot,
+      runId: 'RUN-resume-narrowed',
+      committerDate: '1700000000 +0000',
+      files: {
+        'src/a.ts': 'export const a = 1;\n',
+        'src/b.ts': 'export const b = 1;\n',
+      },
+    });
+
+    const spawnSpy = mockSpawnIsolatedMustNotRun();
+    const createCloneSpy = vi.spyOn(cloneModule, 'createClone');
+
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId: 'RUN-00000000-0000-4000-8000-00000000a009',
+      });
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('PIPELINE_FAILED');
+      expect(result.message).toContain(branch);
+      expect(result.message).toContain('src/b.ts');
+      expect(result.message).toContain('git branch -D');
+      expect(spawnSpy).not.toHaveBeenCalled();
+      expect(createCloneSpy).not.toHaveBeenCalled();
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('a salvage that deletes an exact-file write_scope entry refuses STALE_WRITE_SCOPE, naming the branch', async () => {
+    const repoRoot = await setupTimeoutRepo({
+      extraFiles: { 'src/a.ts': 'export const a = 1;\n', 'src/keep.ts': 'export const keep = 1;\n' },
+      writeScope: ['src/a.ts'],
+    });
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    const branch = createSalvageBranch({
+      repoRoot,
+      runId: 'RUN-resume-deleted-file',
+      committerDate: '1700000000 +0000',
+      deletePaths: ['src/a.ts'],
+    });
+
+    const spawnSpy = mockSpawnIsolatedMustNotRun();
+
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId: 'RUN-00000000-0000-4000-8000-00000000a010',
+      });
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('STALE_WRITE_SCOPE');
+      expect(result.message).toContain(branch);
+      expect(spawnSpy).not.toHaveBeenCalled();
     } finally {
       await rm(repoRoot, { recursive: true, force: true });
     }

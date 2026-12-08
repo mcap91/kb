@@ -122,7 +122,11 @@ function buildCloneScript(motherRepoPath: string, cloneRootShell: string, runId:
  * separate concern, handled by jail.ts's own mount recipe, not this check's.
  * A real `.env` file or `.claude/` directory (not a symlink) is untouched —
  * still masked by jail.ts, same as always.
- * @internal clone.ts internal — exported only for direct unit testing.
+ * @internal clone.ts internal — exported for direct unit testing, and called
+ * a second time by the pipeline right after it restores a salvage branch's
+ * working tree onto an existing clone, since that restore can itself lay
+ * down a symlink this module's own call already ran before the restore ever
+ * happened.
  */
 export async function checkMaskPathsNotSymlinks(clonePath: string): Promise<DispatchResult<null>> {
   for (const name of ['.env', '.claude']) {

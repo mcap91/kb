@@ -339,7 +339,18 @@ export interface AssembleOpts {
   family?: BackendFamily;
   /** Derived review only: the run-dir copies of the host evidence and implement response (WK-0294/WK-0295). */
   reviewEvidence?: StagedReviewEvidence;
+  /**
+   * The salvage branch pipeline.ts resumed this run's clone from, when one
+   * matched the admission base_sha. Set only for an implement handoff with a
+   * matching salvage; renders the "Resumed work" section right after Context.
+   */
+  resumedFrom?: string;
 }
+
+const RESUMED_WORK_TEXT =
+  'A previous run of this handoff was stopped before it finished. Its changes are already in your ' +
+  'working tree: `git status` lists them, and `git diff` shows the edits to tracked files. Check ' +
+  'them against the task, keep what is right, fix what is not, and finish the task.';
 
 /** Heading of the findings section an implement fix-up prompt renders; create-handoff's generated objective names it. */
 export const FIXUP_FINDINGS_HEADING = '### Findings to fix (the task of this handoff)';
@@ -367,6 +378,10 @@ export async function assemblePrompt(
     `## Task: ${handoff.title}`,
     `### Context\n${context}`,
   ];
+
+  if (opts.resumedFrom) {
+    sections.push(`### Resumed work\n${RESUMED_WORK_TEXT}`);
+  }
 
   const fixupContext = handoff.fixup_context?.trim();
   if (fixupContext) {

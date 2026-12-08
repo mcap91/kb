@@ -72,7 +72,7 @@ import {
 } from './secret-scrub.js';
 import { attachStreamErrorHandlers } from './stream-utils.js';
 import { buildWorkerEnv } from './env-policy.js';
-import { createClone, removeClone, sweepOrphanClones } from './clone.js';
+import { createClone, removeClone, sweepOrphanClones, checkMaskPathsNotSymlinks } from './clone.js';
 import { probeWikiSource } from './wiki-source.js';
 import {
   runStageScript,
@@ -80,6 +80,8 @@ import {
   buildLandScript,
   parseLandOutput,
   buildQuarantineScript,
+  checkWriteScope,
+  frozenGitArgs,
   DELIVERY_SCAN_CAP_BYTES,
   type DeliveryOutcome,
 } from './delivery.js';
@@ -830,6 +832,93 @@ export async function checkWriteScopeMountGuard(mounts: readonly string[], clone
   }
 
   return ok(null);
+}
+
+/**
+ * The match a same-base salvage resume selects, before the clone is
+ * created: the branch name under `refs/heads/salvage/<handoff id>/` and the
+ * commit it resolved to.
+ */
+export interface SalvageMatch {
+  branch: string;
+  commit: string;
+}
+
+/**
+ * Select the newest salvage branch parented on the admission `baseSha`, in
+ * the mother repo, before any clone exists. Lists `refs/heads/salvage/<handoff
+ * id>/` with `git for-each-ref --sort=-refname --sort=-committerdate` (git
+ * makes the LAST `--sort` flag the primary key, so this orders by committer
+ * date, newest first, breaking a tie by refname, descending), then takes the
+ * first branch in that order whose commit has exactly one parent equal to
+ * `baseSha` (`git rev-list --parents -n 1 <commit>` prints exactly two
+ * hashes, the second one the parent). A branch parented on a different base
+ * (main moved, the handoff was restamped, or it chains on a different
+ * `base_ref`) is skipped, not refused — `null` means no matching salvage was
+ * found and the run simply starts from its base. Only a failure to run git
+ * itself fails the dispatch.
+ * @internal pipeline.ts internal — exported only for direct unit testing.
+ */
+export async function findLatestMatchingSalvage(opts: {
+  dir: string;
+  handoffId: string;
+  baseSha: string;
+}): Promise<DispatchResult<SalvageMatch | null>> {
+  const prefix = `refs/heads/salvage/${opts.handoffId}/`;
+  const list = await spawnAndWait(
+    'git',
+    [...frozenGitArgs(), 'for-each-ref', '--sort=-refname', '--sort=-committerdate', '--format=%(refname)', prefix],
+    { cwd: opts.dir },
+  );
+  if (list.code !== 0) {
+    return fail('PIPELINE_FAILED', `Failed to list salvage branches for handoff ${opts.handoffId}.`, list);
+  }
+  const refs = list.stdout
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+
+  for (const ref of refs) {
+    const branch = ref.replace(/^refs\/heads\//, '');
+    const parents = await spawnAndWait(
+      'git',
+      [...frozenGitArgs(), 'rev-list', '--parents', '-n', '1', ref],
+      { cwd: opts.dir },
+    );
+    if (parents.code !== 0) continue;
+    const hashes = parents.stdout.trim().split(/\s+/).filter((hash) => hash.length > 0);
+    if (hashes.length === 2 && hashes[1] === opts.baseSha) {
+      return ok({ branch, commit: hashes[0]! });
+    }
+  }
+  return ok(null);
+}
+
+/**
+ * Diff a salvage commit against the admission `baseSha`, in the mother
+ * repo, and check the changed paths against the handoff's CURRENT
+ * `write_scope` — run before any clone exists, so a salvage whose scope was
+ * narrowed since the kill refuses the run before it costs a clone. Returns
+ * the offending paths (empty array = in scope).
+ * @internal pipeline.ts internal — exported only for direct unit testing.
+ */
+export async function checkSalvageAgainstWriteScope(opts: {
+  dir: string;
+  baseSha: string;
+  commit: string;
+  writeScope: string[];
+}): Promise<DispatchResult<string[]>> {
+  const diff = await spawnAndWait(
+    'git',
+    [...frozenGitArgs(), 'diff', '--name-only', '--no-renames', '-z', opts.baseSha, opts.commit],
+    { cwd: opts.dir },
+  );
+  if (diff.code !== 0) {
+    return fail('PIPELINE_FAILED', `Failed to diff salvage commit ${opts.commit} against base ${opts.baseSha}.`, diff);
+  }
+  const changedFiles = diff.stdout.split('\0').filter((path) => path.length > 0);
+  const scopeCheck = checkWriteScope(changedFiles, opts.writeScope);
+  return ok(scopeCheck.ok ? [] : scopeCheck.offendingPaths);
 }
 
 /**
@@ -1593,11 +1682,46 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
   const stagedEvidence = await stageReviewEvidence({ dir, handoff, runDir });
   if (!stagedEvidence.ok) return stagedEvidence;
 
+  // 6c. Salvage resume selection (implement only, same base_sha only) — runs
+  // in the mother repo, before step 7 (so a matched resume's prompt carries
+  // the paragraph below) and before the clone at step 9 (so an out-of-scope
+  // salvage refuses before it costs a clone). The actual working-tree
+  // restore happens later, after step 12e's pre-jail npm ci.
+  let resumedSalvage: SalvageMatch | null = null;
+  if (handoff.mode === 'implement') {
+    const salvageMatch = await findLatestMatchingSalvage({
+      dir,
+      handoffId: handoff.id,
+      baseSha: admission.data.baseSha,
+    });
+    if (!salvageMatch.ok) return salvageMatch;
+    if (salvageMatch.data !== null) {
+      const scopeCheck = await checkSalvageAgainstWriteScope({
+        dir,
+        baseSha: admission.data.baseSha,
+        commit: salvageMatch.data.commit,
+        writeScope: handoff.write_scope,
+      });
+      if (!scopeCheck.ok) return scopeCheck;
+      if (scopeCheck.data.length > 0) {
+        return fail(
+          'PIPELINE_FAILED',
+          `Salvage branch ${salvageMatch.data.branch} changes path(s) outside the current write_scope: ` +
+            `${scopeCheck.data.join(', ')}. Start fresh (git branch -D ${salvageMatch.data.branch}, then ` +
+            'dispatch again) or restore the write_scope the salvage was made under.',
+          { branch: salvageMatch.data.branch, offendingPaths: scopeCheck.data },
+        );
+      }
+      resumedSalvage = salvageMatch.data;
+    }
+  }
+
   // 7. Assemble prompt
   logVerbose(verbose, 'assembling worker prompt');
   const assembled = await assemblePrompt(handoff, dir, {
     family: model.family,
     ...(stagedEvidence.data !== null ? { reviewEvidence: stagedEvidence.data } : {}),
+    ...(resumedSalvage !== null ? { resumedFrom: resumedSalvage.branch } : {}),
   });
   if (!assembled.ok) return assembled;
 
@@ -2226,6 +2350,65 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       }
     }
 
+    // 12e-r. Restore the matched salvage's working tree onto the clone —
+    // AFTER every host-side setup step that reads the clone (the pre-jail
+    // npm ci just above) has already run against the trusted base tree, and
+    // BEFORE the worker ever starts. `--attr-source` pins attributes to the
+    // mother HEAD, never to a restored `.gitattributes`. The clone's index
+    // and HEAD stay at the base; only the worktree changes.
+    if (resumedSalvage !== null) {
+      logVerbose(verbose, `restoring salvage branch ${resumedSalvage.branch} into the clone`);
+      const restore = await spawnAndWait(
+        'git',
+        [...frozenGitArgs(admission.data.attrSha), 'restore', `--source=${resumedSalvage.commit}`, '--worktree', '--', '.'],
+        { cwd: clonePath },
+      );
+      if (restore.code !== 0) {
+        return fail(
+          'PIPELINE_FAILED',
+          `Failed to restore salvage branch ${resumedSalvage.branch} into the clone.`,
+          restore,
+        );
+      }
+
+      // `git restore` removes a directory once the salvage deleted its last
+      // tracked file under it — re-create every write_scope entry step 9b
+      // treats as a directory (never a file entry: a deleted exact-file
+      // entry must still refuse below) so the mount guard has something to
+      // resolve.
+      for (const rel of handoff.write_scope) {
+        const trimmed = rel.replace(/^\/+/, '').replace(/\/+$/, '');
+        if (!trimmed) continue;
+        const entryPath = join(clonePath, trimmed);
+        if (classifyEntry(entryPath, trimmed) !== 'file') {
+          try {
+            await mkdir(entryPath, { recursive: true });
+          } catch (err) {
+            return fail(
+              'PIPELINE_FAILED',
+              `Failed to re-create write_scope directory after salvage restore: ${entryPath}`,
+              err,
+            );
+          }
+        }
+      }
+
+      // Re-run both clone-time guards over the restored tree: the mount
+      // guard (step 9d ran it on the base tree only; bwrap resolves its
+      // binds at spawn) and the secret-mask symlink check (createClone ran
+      // it on the base tree only).
+      const resumeMountGuard = await checkWriteScopeMountGuard(scopedWriteScope, clonePath);
+      if (!resumeMountGuard.ok) {
+        return fail(
+          'STALE_WRITE_SCOPE',
+          `${resumeMountGuard.message} (restored from salvage branch ${resumedSalvage.branch}.)`,
+          resumeMountGuard.detail,
+        );
+      }
+      const resumeMaskCheck = await checkMaskPathsNotSymlinks(clonePath);
+      if (!resumeMaskCheck.ok) return resumeMaskCheck;
+    }
+
     // 12f. Pre-jail: start the host-side tunnel forwarder (T26/D21) — the
     // only process in the whole run that ever touches a real network
     // interface for egress. Runs for the worker's lifetime; killed below.
@@ -2786,6 +2969,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       inferenceProvider,
       mountWrites,
       hostValidation,
+      ...(resumedSalvage !== null ? { resumedFrom: resumedSalvage.branch } : {}),
     });
     if (!captureResult.ok) return captureResult;
 

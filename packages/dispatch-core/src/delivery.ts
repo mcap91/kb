@@ -104,8 +104,14 @@ function shQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
-/** The `spawn` argv for a frozen git invocation: `git`'s flags, attribute pin first when given. */
-function frozenGitArgs(attrSha?: string): string[] {
+/**
+ * The `spawn` argv for a frozen git invocation: `git`'s flags, attribute pin
+ * first when given. Exported so pipeline.ts's own mother-repo and clone-side
+ * git calls (the salvage-resume selection, scope check and restore) use the
+ * exact same frozen config this module's own scripts carry, rather than a
+ * second copy that could drift.
+ */
+export function frozenGitArgs(attrSha?: string): string[] {
   return [
     ...(attrSha === undefined ? [] : [`--attr-source=${attrSha}`]),
     ...FROZEN_GIT_CONFIG,

@@ -415,6 +415,12 @@ export interface CaptureOpts {
    * canonical `wiki/handoffs/` copy is written from it too.
    */
   secretValues?: ReadonlyArray<SecretValue>;
+  /**
+   * The salvage branch this run's clone was resumed from (pipeline.ts's own
+   * same-base selection before the clone was created), when one matched.
+   * Rendered as `resumed_from` in the frontmatter; omitted when absent.
+   */
+  resumedFrom?: string;
 }
 
 export interface CaptureResult {
@@ -853,6 +859,7 @@ export async function writeResponseDoc(opts: CaptureOpts): Promise<DispatchResul
   if (opts.backendFingerprint) frontmatterLines.push(`backend_fingerprint: ${formatBackendFingerprint(opts.backendFingerprint)}`);
   if (opts.wikiCommit) frontmatterLines.push(`wiki_commit: ${opts.wikiCommit}`);
   if (opts.inferenceProvider) frontmatterLines.push(`inference_provider: ${opts.inferenceProvider}`);
+  if (opts.resumedFrom) frontmatterLines.push(`resumed_from: ${opts.resumedFrom}`);
   // WK-0166: stamp the recovery evidence merge-delivery needs so it can read
   // frontmatter instead of re-parsing the rendered `## Worker Report` markdown
   // (the regex it used to run stopped at the FIRST `\n## `, which is the

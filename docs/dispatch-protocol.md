@@ -504,6 +504,29 @@ included. It is kept on the mother repo until an operator deletes it (`git branc
 salvage/<handoff id>/<run id>`); a later clone of the repo shows it as `origin/salvage/<handoff
 id>/<run id>`.
 
+Re-dispatching the same implement handoff resumes automatically from its newest salvage on the same
+base: before the clone is created, the pipeline lists `salvage/<handoff id>/*`, newest committer date
+first (ties broken by refname, descending), and takes the first branch whose commit has exactly one
+parent equal to the admission `base_sha`. A salvage parented on a different base — main moved, the
+handoff was restamped, or it chains on a different `base_ref` — is skipped, not refused: the run
+simply starts from its base, with no resume paragraph in the prompt and no `resumed_from` in the
+response doc. A matched salvage's changed paths are checked against the handoff's CURRENT
+`write_scope` before anything is cloned; a path outside that scope refuses the run (`PIPELINE_FAILED`,
+naming the branch and every offending path), with the remedy to start fresh (`git branch -D
+<branch>`, then dispatch again) or restore the write_scope the salvage was made under — a resume
+never widens scope and never drops part of the salvage. The matched salvage is untrusted worker
+output, so it is restored into the clone's working tree only after every host-side setup step has run
+against the trusted base tree (the pre-jail `npm ci --ignore-scripts` included) and before the worker
+starts; the worker's prompt then carries a short paragraph telling it the changes are already there.
+Both clone-time guards — the write_scope mount guard and the `.env`/`.claude` secret-mask symlink
+check — run again on the restored tree, so a restored symlink refuses the same way a cloned one
+would, and the message names the salvage branch. Two limits follow from this ordering: dependencies
+still come from the base lockfile, so a salvage that changed `package.json` or the lockfile resumes
+over stale `node_modules` until the worker installs inside the jail; and a file the repo ignores is
+never staged by a salvage any more than by delivery, so it is never carried into a resume. Salvage
+branches are never deleted automatically by a resume — delete one (`git branch -D
+salvage/<handoff id>/<run id>`) to force the next dispatch of that handoff to start fresh.
+
 `backends.json` never carries a secrets path: a `secrets_file` key there — any value, `null` too —
 refuses `BAD_RECORD`, naming the file, the backend and the field, and pointing at the host config
 instead. Likewise a `profiles.json` `inject` written as the old name → path object refuses `BAD_RECORD`

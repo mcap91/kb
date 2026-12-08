@@ -13,9 +13,14 @@
  * coverage (delivered/refused/secret/no-op outcomes) lives in
  * tests/dispatch-v2-delivery.test.ts and is not duplicated here.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, afterEach } from 'vitest';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import { mergeProvenanceFrontmatter } from '../packages/dispatch-core/src/pipeline.js';
+import { writeResponseDoc } from '../packages/dispatch-core/src/capture.js';
+import type { DeliveryOutcome } from '../packages/dispatch-core/src/delivery.js';
 
 // ---------------------------------------------------------------------------
 // pipeline.ts — mergeProvenanceFrontmatter
@@ -107,5 +112,50 @@ describe('pipeline.ts — mergeProvenanceFrontmatter', () => {
     const noFrontmatter = 'Just a plain markdown file, no frontmatter.\n';
     const result = mergeProvenanceFrontmatter(noFrontmatter, { run_id: 'RUN-x' });
     expect(result).toBe(noFrontmatter);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// capture.ts — writeResponseDoc's resumedFrom frontmatter field
+// ---------------------------------------------------------------------------
+
+describe('capture.ts — writeResponseDoc resumedFrom', () => {
+  let runDir: string | undefined;
+
+  afterEach(async () => {
+    if (runDir) await rm(runDir, { recursive: true, force: true });
+    runDir = undefined;
+  });
+
+  const delivery: DeliveryOutcome = {
+    status: 'delivered',
+    branch: 'dispatch/HO-0004',
+    commitSha: 'abc123',
+    changedFiles: ['src/a.ts'],
+  };
+
+  it('writes resumed_from into the frontmatter when set', async () => {
+    runDir = await mkdtemp(join(tmpdir(), 'kb-capture-resumed-'));
+    const result = await writeResponseDoc({
+      runDir,
+      handoff: { id: 'HO-0004', title: 'Resumed fixture', mode: 'implement' },
+      delivery,
+      resumedFrom: 'salvage/HO-0004/RUN-0000',
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data.responseContent).toContain('resumed_from: salvage/HO-0004/RUN-0000');
+  });
+
+  it('omits resumed_from entirely when not set', async () => {
+    runDir = await mkdtemp(join(tmpdir(), 'kb-capture-no-resumed-'));
+    const result = await writeResponseDoc({
+      runDir,
+      handoff: { id: 'HO-0004', title: 'Resumed fixture', mode: 'implement' },
+      delivery,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data.responseContent).not.toContain('resumed_from');
   });
 });
