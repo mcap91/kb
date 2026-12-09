@@ -8,13 +8,15 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
-import { getHostConfigPath, type HostConfig } from '../../packages/dispatch-core/src/host-config.js';
+import { getHostConfigPath, type HostConfig, type HostMountEntry } from '../../packages/dispatch-core/src/host-config.js';
 
 export interface HostConfigFixtureInput {
   /** backend name -> secrets_file path, or null for a keyless backend. */
   backends?: Record<string, string | null>;
   /** profile name -> variable name -> file path. */
   profiles?: Record<string, Record<string, string>>;
+  /** Mount name -> { path, access }; written into host.json only when given. */
+  mounts?: Record<string, HostMountEntry>;
 }
 
 /** Write `host.json` for this test, returning its resolved path. */
@@ -30,6 +32,9 @@ export async function writeHostConfig(input: HostConfigFixtureInput = {}): Promi
     ),
     profiles: input.profiles ?? {},
   };
+  // "mounts" appears in host.json only when the test asked for it: a config
+  // without the key must stay key-less so admission can tell absent from empty.
+  if (input.mounts !== undefined) hostConfig.mounts = input.mounts;
 
   await mkdir(dirname(path), { recursive: true });
   await writeFile(path, JSON.stringify(hostConfig, null, 2), 'utf8');

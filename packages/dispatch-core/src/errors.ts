@@ -93,7 +93,8 @@ export type DispatchErrorCode =
   // --- v2 host-local config file ---
   | 'HOST_CONFIG_NOT_FOUND'
   | 'BACKEND_NOT_CONFIGURED'
-  | 'PROFILE_NOT_CONFIGURED';
+  | 'PROFILE_NOT_CONFIGURED'
+  | 'MOUNT_NOT_CONFIGURED';
 
 /**
  * Discriminated union result type for dispatch-core operations.
@@ -146,6 +147,7 @@ export const V2_REFUSAL_CODES = [
   'HOST_CONFIG_NOT_FOUND',
   'BACKEND_NOT_CONFIGURED',
   'PROFILE_NOT_CONFIGURED',
+  'MOUNT_NOT_CONFIGURED',
 ] as const satisfies readonly DispatchErrorCode[];
 
 /**

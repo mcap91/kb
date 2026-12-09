@@ -79,6 +79,14 @@ repo that dispatches here. Every backend a repo's `backends.json` names must be 
 `secrets_file: null` when it needs no key -- a backend absent from `host.json` refuses
 `BACKEND_NOT_CONFIGURED`, even a keyless one, because presence IS the reachability fact.
 
+The optional `mounts` table declares data roots a handoff may name instead of writing an absolute host
+path (a committed handoff whose mounts live under the home folder then carries no machine-specific
+bytes): `{ "dataset": { "path": "~/data/dataset", "access": "ro" } }`. A handoff writes
+`host:<name>` or `host:<name>/<sub path>` in `data_mounts`/`export_mounts`; admission resolves the
+name against THIS host's table at dispatch time, so the same committed handoff works on every host
+that lists the name. An unconfigured name refuses `MOUNT_NOT_CONFIGURED`; see
+docs/dispatch-protocol.md "Host config".
+
 `check-environment --dir "$MY_REPO"` reports this file's path, whether it exists, and -- compared
 against that repo's own `wiki/.dispatch/` tables -- every backend and profile it does not yet cover, so
 you can see what to add before relying on it.

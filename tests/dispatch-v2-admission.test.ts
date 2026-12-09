@@ -23,6 +23,7 @@ import { parseHandoffContent, type Handoff } from '../packages/dispatch-core/src
 import { checkAdmission } from '../packages/dispatch-core/src/admission.js';
 import { assemblePrompt } from '../packages/dispatch-core/src/assemble.js';
 import { SLICE_ID, slicesSection } from './helpers/slice-fixture.js';
+import { writeHostConfig } from './helpers/host-config-fixture.js';
 
 /**
  * A deterministic snapshot of every path under `root` (relative path, kind,
@@ -654,5 +655,297 @@ describe('admission.ts — attrSha is admission-time mother HEAD', () => {
     expect(result.data.baseSha).toBe(branchSha);
     expect(result.data.attrSha).toBe(headSha);
     expect(result.data.attrSha).not.toBe(result.data.baseSha);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// admission.ts — `host:<name>[/<sub path>]` mount entries resolve
+// against the host-local host.json `mounts` table; absolute entries keep the
+// old rule verbatim. The committed handoff keeps the authored text (proven by
+// derive-review/e2e tests); this file proves the RESOLUTION and refusals.
+// ---------------------------------------------------------------------------
+
+describe('admission.ts — host:<name> mount resolution', () => {
+  let repoRoot: string;
+  let fakeHome: string;
+  let originalHome: string | undefined;
+
+  // A fully ADMITTED implement HO needs a work item + slice row, like the
+  // attrSha fixture above; base_sha/base_wiki_sha are stamped per test.
+  function makeMountHandoff(overrides: Partial<Handoff> = {}): Handoff {
+    return {
+      id: 'HO-MOUNT',
+      title: 'Host-mount fixture',
+      mode: 'implement',
+      write_scope: ['src/'],
+      base_ref: null,
+      web: false,
+      credentials: [],
+      data_mounts: [],
+      export_mounts: [],
+      runtime_envs: [],
+      read_first: ['README.md'],
+      vars: [],
+      acceptance: ['AC-1: example'],
+      validation: ['true'],
+      status: 'draft',
+      work_item: 'WK-9003',
+      slice: SLICE_ID,
+      ...overrides,
+    };
+  }
+
+  beforeEach(async () => {
+    originalHome = process.env.HOME;
+    fakeHome = await mkdtemp(join(tmpdir(), 'dispatch-hostmount-home-'));
+    process.env.HOME = fakeHome;
+
+    repoRoot = await mkdtemp(join(tmpdir(), 'kb-admission-hostmount-'));
+    execFileSync('git', ['init', '-q'], { cwd: repoRoot });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoRoot });
+    execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: repoRoot });
+    await writeFile(join(repoRoot, 'README.md'), 'test repo\n', 'utf8');
+    await mkdir(join(repoRoot, 'wiki', 'issues'), { recursive: true });
+    await writeFile(
+      join(repoRoot, 'wiki', 'issues', 'WK-9003.md'),
+      `---\nid: "WK-9003"\ntitle: "Fixture WK"\nstatus: todo\ninitiative: IN-9003\n---\n\n# WK-9003: Fixture\n\n${slicesSection()}`,
+      'utf8',
+    );
+    await mkdir(join(repoRoot, 'wiki', 'initiatives'), { recursive: true });
+    await writeFile(
+      join(repoRoot, 'wiki', 'initiatives', 'IN-9003.md'),
+      '---\nid: "IN-9003"\ntitle: "Fixture initiative"\nstatus: todo\n---\n\n# IN-9003: Fixture\n',
+      'utf8',
+    );
+    execFileSync('git', ['add', '-A'], { cwd: repoRoot });
+    execFileSync('git', ['commit', '-qm', 'initial commit'], { cwd: repoRoot });
+  });
+
+  afterEach(async () => {
+    if (originalHome === undefined) delete process.env.HOME;
+    else process.env.HOME = originalHome;
+    await rm(fakeHome, { recursive: true, force: true });
+    await rm(repoRoot, { recursive: true, force: true });
+  });
+
+  /** Head stamp so checkBaseDrift passes on a fresh-HEAD handoff. */
+  function headStamp(): Pick<Handoff, 'base_sha'> {
+    const headSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot }).toString().trim();
+    return { base_sha: headSha };
+  }
+
+  it('admits data_mounts ["host:data"] with dataMountPaths [A/in], resolved from host.json', async () => {
+    const rootA = await mkdtemp(join(tmpdir(), 'kb-hostmount-a-'));
+    await mkdir(join(rootA, 'in'), { recursive: true });
+    try {
+      await writeHostConfig({ mounts: { data: { path: rootA, access: 'ro' } } });
+
+      const result = await checkAdmission(makeMountHandoff({ data_mounts: ['host:data/in'], ...headStamp() }), repoRoot);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect([...result.data.dataMountPaths]).toEqual([join(rootA, 'in')]);
+      expect([...result.data.exportMountPaths]).toEqual([]);
+    } finally {
+      await rm(rootA, { recursive: true, force: true });
+    }
+  });
+
+  it('returns an ABSOLUTE entry as written, next to host: entries in order', async () => {
+    const rootA = await mkdtemp(join(tmpdir(), 'kb-hostmount-abs-'));
+    const absOutside = await mkdtemp(join(tmpdir(), 'kb-hostmount-outside-'));
+    await mkdir(join(rootA, 'in'), { recursive: true });
+    try {
+      await writeHostConfig({ mounts: { data: { path: rootA, access: 'ro' } } });
+
+      const result = await checkAdmission(
+        makeMountHandoff({ data_mounts: [absOutside, 'host:data/in'], ...headStamp() }),
+        repoRoot,
+      );
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect([...result.data.dataMountPaths]).toEqual([absOutside, join(rootA, 'in')]);
+    } finally {
+      await rm(rootA, { recursive: true, force: true });
+      await rm(absOutside, { recursive: true, force: true });
+    }
+  });
+
+  it('admits a handoff with only absolute entries without ever reading host.json', async () => {
+    const absOutside = await mkdtemp(join(tmpdir(), 'kb-hostmount-onlyabs-'));
+    try {
+      // No writeHostConfig call: no host.json exists at all under this test's
+      // isolated XDG config dir. An absolute-only handoff must still be admitted.
+      const result = await checkAdmission(
+        makeMountHandoff({ data_mounts: [absOutside], ...headStamp() }),
+        repoRoot,
+      );
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect([...result.data.dataMountPaths]).toEqual([absOutside]);
+    } finally {
+      await rm(absOutside, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses export_mounts naming an ro mount with BAD_DATA_MOUNT naming the read-only grant', async () => {
+    const rootA = await mkdtemp(join(tmpdir(), 'kb-hostmount-ro-'));
+    try {
+      await writeHostConfig({ mounts: { data: { path: rootA, access: 'ro' } } });
+
+      const result = await checkAdmission(makeMountHandoff({ export_mounts: ['host:data'], ...headStamp() }), repoRoot);
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('BAD_DATA_MOUNT');
+      expect(result.message).toContain('read-only');
+      expect(result.message).toContain('host:data');
+    } finally {
+      await rm(rootA, { recursive: true, force: true });
+    }
+  });
+
+  it('judges runtime_envs/export_mounts overlap on the RESOLVED paths (host:env -> envRoot)', async () => {
+    const envRoot = join(fakeHome, 'overlap-env');
+    await mkdir(join(envRoot, 'bin'), { recursive: true });
+    await writeHostConfig({ mounts: { env: { path: envRoot, access: 'rw' } } });
+
+    const result = await checkAdmission(
+      makeMountHandoff({ runtime_envs: [envRoot], export_mounts: ['host:env'], ...headStamp() }),
+      repoRoot,
+    );
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('RUNTIME_EXPORT_OVERLAP');
+  });
+
+  it('refuses an unconfigured name with MOUNT_NOT_CONFIGURED naming the entry and the host config path', async () => {
+    const hostConfigPath = await writeHostConfig({});
+
+    const result = await checkAdmission(makeMountHandoff({ data_mounts: ['host:nope'], ...headStamp() }), repoRoot);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('MOUNT_NOT_CONFIGURED');
+    expect(result.message).toContain('nope');
+    expect(result.message).toContain(hostConfigPath);
+    expect(result.message).toContain('HO-MOUNT');
+    expect(result.message).toContain('host:nope');
+  });
+
+  it.each(['constructor', 'toString'])('refuses host:%s with MOUNT_NOT_CONFIGURED, never an inherited value', async (name) => {
+    await writeHostConfig({});
+
+    const result = await checkAdmission(makeMountHandoff({ data_mounts: [`host:${name}`], ...headStamp() }), repoRoot);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('MOUNT_NOT_CONFIGURED');
+    expect(result.message).toContain(name);
+  });
+
+  it('admits host:constructor once host.json declares a mount named constructor', async () => {
+    const rootCtor = await mkdtemp(join(tmpdir(), 'kb-hostmount-ctor-'));
+    try {
+      // Annotated + `as const`: a literal key named `constructor` loses
+      // contextual literal narrowing (TS2322 on `access`) unless the literal
+      // carries its own type — the mount NAME itself stays ordinary text.
+      const ctorMounts: Record<string, { path: string; access: 'ro' | 'rw' }> = {
+        constructor: { path: rootCtor, access: 'ro' as const },
+      };
+      await writeHostConfig({ mounts: ctorMounts });
+
+      const result = await checkAdmission(makeMountHandoff({ data_mounts: ['host:constructor'], ...headStamp() }), repoRoot);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect([...result.data.dataMountPaths]).toEqual([rootCtor]);
+    } finally {
+      await rm(rootCtor, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['host:', 'host:a.b', 'host:-x', 'host:data/', 'host:data//in', 'host:data/./in', 'host:data/../x'])(
+    'refuses the malformed reference %s with BAD_DATA_MOUNT naming the valid forms',
+    async (entry) => {
+      await writeHostConfig({ mounts: { data: { path: tmpdir(), access: 'ro' } } });
+
+      const result = await checkAdmission(makeMountHandoff({ data_mounts: [entry], ...headStamp() }), repoRoot);
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('BAD_DATA_MOUNT');
+      expect(result.message).toContain('not a valid host mount reference');
+      expect(result.message).toContain('host:<name>');
+      expect(result.message).toContain(entry);
+    },
+  );
+
+  it('refuses a sub path that resolves outside its mount root (symlink escape)', async () => {
+    const rootA = await mkdtemp(join(tmpdir(), 'kb-hostmount-link-'));
+    const outside = await mkdtemp(join(tmpdir(), 'kb-hostmount-target-'));
+    try {
+      await symlink(outside, join(rootA, 'escape'));
+      await writeHostConfig({ mounts: { data: { path: rootA, access: 'ro' } } });
+
+      const result = await checkAdmission(
+        makeMountHandoff({ data_mounts: ['host:data/escape'], ...headStamp() }),
+        repoRoot,
+      );
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('BAD_DATA_MOUNT');
+      expect(result.message).toContain('resolves outside host mount');
+    } finally {
+      await rm(rootA, { recursive: true, force: true });
+      await rm(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a missing sub path with BAD_DATA_MOUNT naming it does not exist on disk', async () => {
+    const rootA = await mkdtemp(join(tmpdir(), 'kb-hostmount-missing-'));
+    try {
+      await writeHostConfig({ mounts: { data: { path: rootA, access: 'ro' } } });
+
+      const result = await checkAdmission(
+        makeMountHandoff({ data_mounts: ['host:data/missing'], ...headStamp() }),
+        repoRoot,
+      );
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('BAD_DATA_MOUNT');
+      expect(result.message).toContain('does not exist on disk');
+    } finally {
+      await rm(rootA, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a mount whose path is a subdirectory of the repo root with "inside the repo root"', async () => {
+    await mkdir(join(repoRoot, 'sub'), { recursive: true });
+    await writeHostConfig({ mounts: { inside: { path: join(repoRoot, 'sub'), access: 'ro' } } });
+
+    const result = await checkAdmission(makeMountHandoff({ data_mounts: ['host:inside'], ...headStamp() }), repoRoot);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('BAD_DATA_MOUNT');
+    expect(result.message).toContain('inside the repo root');
+  });
+
+  it('refuses a host: entry when no host.json exists with HOST_CONFIG_NOT_FOUND naming the handoff and entry', async () => {
+    // No writeHostConfig call: the isolated config dir has no host.json.
+    const result = await checkAdmission(makeMountHandoff({ data_mounts: ['host:x'], ...headStamp() }), repoRoot);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('HOST_CONFIG_NOT_FOUND');
+    expect(result.message).toContain('HO-MOUNT');
+    expect(result.message).toContain('host:x');
+  });
+
+  it('admits a data_mounts entry naming an rw mount (data mounts bind read-only regardless)', async () => {
+    const rootB = await mkdtemp(join(tmpdir(), 'kb-hostmount-rw-'));
+    try {
+      await writeHostConfig({ mounts: { out: { path: rootB, access: 'rw' } } });
+
+      const result = await checkAdmission(makeMountHandoff({ data_mounts: ['host:out'], ...headStamp() }), repoRoot);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect([...result.data.dataMountPaths]).toEqual([rootB]);
+    } finally {
+      await rm(rootB, { recursive: true, force: true });
+    }
   });
 });

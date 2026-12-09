@@ -67,6 +67,110 @@ describe('loadHostConfig', () => {
     void path;
   });
 
+  // --- The optional "mounts" table ---
+
+  it('loads a valid mounts table, expanding a leading ~/', async () => {
+    await writeHostConfigFile(
+      JSON.stringify({
+        schema_version: 1,
+        backends: {},
+        profiles: {},
+        mounts: {
+          dataset: { path: '~/data/dataset', access: 'ro' },
+          scratch: { path: '/mnt/scratch', access: 'rw' },
+        },
+      }),
+    );
+
+    const result = await loadHostConfig();
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data.mounts?.['dataset']).toEqual({ path: join(homedir(), 'data/dataset'), access: 'ro' });
+    expect(result.data.mounts?.['scratch']).toEqual({ path: '/mnt/scratch', access: 'rw' });
+  });
+
+  it('leaves the mounts key ABSENT (not empty) when the file has none', async () => {
+    await writeHostConfigFile(JSON.stringify({ schema_version: 1, backends: {}, profiles: {} }));
+
+    const result = await loadHostConfig();
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect('mounts' in result.data).toBe(false);
+  });
+
+  it('loads a mount named constructor as an OWN key of the mounts table', async () => {
+    await writeHostConfigFile(
+      JSON.stringify({
+        schema_version: 1,
+        backends: {},
+        profiles: {},
+        mounts: { constructor: { path: '/mnt/ctor', access: 'ro' } },
+      }),
+    );
+
+    const result = await loadHostConfig();
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const mounts = result.data.mounts;
+    expect(mounts).toBeDefined();
+    expect(Object.hasOwn(mounts ?? {}, 'constructor')).toBe(true);
+    expect(mounts?.['constructor']).toEqual({ path: '/mnt/ctor', access: 'ro' });
+  });
+
+  it.each([
+    ['an array instead of an object', [1, 2]],
+    ['a string value for the mount', 'nope'],
+  ])('refuses BAD_RECORD when mounts is %s', async (_label, value) => {
+    await writeHostConfigFile(
+      JSON.stringify({ schema_version: 1, backends: {}, profiles: {}, mounts: value }),
+    );
+
+    const result = await loadHostConfig();
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('BAD_RECORD');
+    expect(result.message).toContain('mounts');
+  });
+
+  it.each(['a.b', '-x', '_leading'])('refuses BAD_RECORD naming the invalid mount name %s', async (name) => {
+    const path = await writeHostConfigFile(
+      JSON.stringify({
+        schema_version: 1,
+        backends: {},
+        profiles: {},
+        mounts: { [name]: { path: '/mnt/x', access: 'ro' } },
+      }),
+    );
+
+    const result = await loadHostConfig();
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('BAD_RECORD');
+    expect(result.message).toContain(path);
+    expect(result.message).toContain(name);
+  });
+
+  it.each([
+    ['an unknown key', { path: '/mnt/x', access: 'ro', mode: 'ro' }],
+    ['a missing path', { access: 'ro' }],
+    ['a missing access', { path: '/mnt/x' }],
+    ['a non-string access', { path: '/mnt/x', access: true }],
+    ['an access outside ro/rw', { path: '/mnt/x', access: 'write' }],
+    ['a relative path', { path: 'rel/path', access: 'ro' }],
+    ['a non-string path', { path: 5, access: 'ro' }],
+  ])('refuses BAD_RECORD naming the mount and the key for %s', async (_label, entry) => {
+    const path = await writeHostConfigFile(
+      JSON.stringify({ schema_version: 1, backends: {}, profiles: {}, mounts: { data: entry } }),
+    );
+
+    const result = await loadHostConfig();
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('BAD_RECORD');
+    expect(result.message).toContain(path);
+    expect(result.message).toContain('data');
+  });
+
   it.each(['~other/x', '$HOME/x', 'rel/x'])('refuses BAD_RECORD naming the host config path and the entry for %s', async (value) => {
     const path = await writeHostConfigFile(
       JSON.stringify({

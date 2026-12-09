@@ -21,11 +21,28 @@ export interface HostBackendEntry {
   secrets_file: string | null;
 }
 
+/**
+ * A mount NAME is one path segment: it starts with a letter or digit, then
+ * letters, digits, `-` or `_`. The same rule authoring enforces; `__proto__`
+ * and other prototype-aliasing names pass the pattern (they are ordinary
+ * identifier shapes) — lookups against a validated mounts table go through
+ * `Object.hasOwn`, never `in`.
+ */
+export const MOUNT_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
+
+/** A host-local mount root: where it lives on THIS host, and the most access any handoff may ask for. */
+export interface HostMountEntry {
+  path: string;
+  access: 'ro' | 'rw';
+}
+
 /** `host.json` — presence of a backend/profile entry IS the reachability fact; there is no separate flag. */
 export interface HostConfig {
   schema_version: 1;
   backends: Record<string, HostBackendEntry>;
   profiles: Record<string, Record<string, string>>;
+  /** Mount name -> root + max access. Absent (not empty) when the file has no "mounts" key. */
+  mounts?: Record<string, HostMountEntry>;
 }
 
 /** Sorted gaps between a host config and a repo's `wiki/.dispatch/` tables. */
@@ -76,7 +93,7 @@ function validateHostPath(path: string, context: string, value: string): Dispatc
   return ok(expanded);
 }
 
-const HOST_CONFIG_TOP_KEYS = new Set(['schema_version', 'backends', 'profiles']);
+const HOST_CONFIG_TOP_KEYS = new Set(['schema_version', 'backends', 'profiles', 'mounts']);
 const HOST_BACKEND_KEYS = new Set(['secrets_file']);
 
 function validateHostConfig(path: string, raw: unknown): DispatchResult<HostConfig> {
@@ -158,7 +175,54 @@ function validateHostConfig(path: string, raw: unknown): DispatchResult<HostConf
     profiles[name] = vars;
   }
 
-  return ok({ schema_version: 1, backends, profiles });
+  // "mounts" is optional: absent (not empty) when the file has no key at all.
+  let mounts: Record<string, HostMountEntry> | undefined;
+  if ('mounts' in raw) {
+    if (!isPlainObject(raw.mounts)) {
+      return fail('BAD_RECORD', `Host config ${path}: "mounts" must be an object.`);
+    }
+    mounts = {};
+    for (const [name, rawEntry] of Object.entries(raw.mounts)) {
+      if (!MOUNT_NAME.test(name)) {
+        return fail(
+          'BAD_RECORD',
+          `Host config ${path}: mount name "${name}" is not a valid mount name (start with a letter or digit, then letters, digits, "-" or "_").`,
+        );
+      }
+      if (!isPlainObject(rawEntry)) {
+        return fail('BAD_RECORD', `Host config ${path}: mount "${name}" must be an object.`);
+      }
+      for (const key of Object.keys(rawEntry)) {
+        if (key !== 'path' && key !== 'access') {
+          return fail('BAD_RECORD', `Host config ${path}: mount "${name}" has unknown key "${key}".`);
+        }
+      }
+      if (!('path' in rawEntry)) {
+        return fail('BAD_RECORD', `Host config ${path}: mount "${name}" is missing "path".`);
+      }
+      if (!('access' in rawEntry)) {
+        return fail('BAD_RECORD', `Host config ${path}: mount "${name}" is missing "access".`);
+      }
+      const rawPath = rawEntry.path;
+      if (typeof rawPath !== 'string') {
+        return fail('BAD_RECORD', `Host config ${path}: mount "${name}" "path" must be a string.`);
+      }
+      const expanded = validateHostPath(path, `mount "${name}" "path"`, rawPath);
+      if (!expanded.ok) return expanded;
+      const rawAccess = rawEntry.access;
+      if (rawAccess !== 'ro' && rawAccess !== 'rw') {
+        return fail(
+          'BAD_RECORD',
+          `Host config ${path}: mount "${name}" "access" must be exactly "ro" or "rw"; got: ${JSON.stringify(rawAccess)}`,
+        );
+      }
+      mounts[name] = { path: expanded.data, access: rawAccess };
+    }
+  }
+
+  return mounts === undefined
+    ? ok({ schema_version: 1, backends, profiles })
+    : ok({ schema_version: 1, backends, profiles, mounts });
 }
 
 /**

@@ -110,7 +110,7 @@ say) is refused at dispatch, same as any other handoff.
 | `reviewed_sha` | string | Delivery-branch commit a derived `code_review` HO was derived for (full sha; anything else is `BAD_RECORD` at parse). Dispatch refuses unless `base_ref` resolves to it; `merge-delivery` accepts a head past it only when every later commit is a dispatch implement delivery |
 | `web` | boolean | Default `false`. Never allowed for `code_review`/`redteam` |
 | `credentials` | string[] | Names from `wiki/.dispatch/profiles.json`. Mutually exclusive with `web: true` |
-| `data_mounts` / `export_mounts` | string[] | Absolute host paths *outside* the repo root, bound `ro` / `rw` into the jail. Must already exist |
+| `data_mounts` / `export_mounts` | string[] | Absolute host paths *outside* the repo root, bound `ro` / `rw` into the jail. Must already exist. Or a host-config reference — `host:<name>` or `host:<name>/<sub path>` — naming a root declared in this host's `host.json` `mounts` table; admission resolves it to an absolute path before the same rules apply, and committed files keep the literal `host:` text (see "Host config") |
 | `runtime_envs` | string[] | Absolute paths to pre-installed runtime env roots (e.g. a conda/mamba env), implement-mode only — see "Runtime Env Projection" below |
 | `read_first` | string[] | Repo-relative paths; each must exist where the worker reads it at dispatch time (`MISSING_READ_FIRST`; see "Where read_first resolves") |
 | `vars` | string[] | `"KEY=value"` non-secret literal env for the worker |
@@ -158,10 +158,10 @@ here is a persisted review state — it all re-runs, every time, against the liv
 | Repo is clean (`git status --porcelain` over `write_scope` paths only; with an empty `write_scope` — every advisory mode — the scan is skipped and declared-path staleness is covered by the base-drift gate) | `DIRTY_REPO` |
 | Every `read_first` entry is committed — no modified, staged, or untracked file under it (wiki entries checked in the wiki repo when nested-private); checked before base drift | `UNCOMMITTED_READ_FIRST` (see below) |
 | `base_ref`, if set, starts with `dispatch/` and exists | `BAD_BASE_REF` |
-| Every `data_mounts`/`export_mounts` entry is absolute, exists, and is outside the repo root | `BAD_DATA_MOUNT` |
+| Every `data_mounts`/`export_mounts` entry is absolute, exists, and is outside the repo root — or a `host:<name>[/<sub path>]` reference resolved at admission against `host.json`'s `mounts`: the name is configured there, `export_mounts` does not name an `ro` mount, a `<sub path>` stays inside its mount root, and the resolved path passes the same absolute/exists/outside-the-repo rule | `BAD_DATA_MOUNT`, `MOUNT_NOT_CONFIGURED` |
 | `runtime_envs` only declared for `mode: implement` | `ENVELOPE_EXCEEDS_MODE` |
 | Every `runtime_envs` entry canonicalizes (realpath) to an absolute, existing, mountable path that is not `$HOME` itself and has a `bin/` dir | `BAD_RUNTIME_ENV` |
-| No `runtime_envs` entry overlaps a `export_mounts` entry in either direction | `RUNTIME_EXPORT_OVERLAP` |
+| No `runtime_envs` entry overlaps a `export_mounts` entry in either direction — for `host:` entries, overlap is judged on the RESOLVED paths | `RUNTIME_EXPORT_OVERLAP` |
 | `timeout_secs`, if declared, does not exceed the operator cap (`wiki/.dispatch/limits.json`'s `max_worker_timeout_secs`; absent = 3600s) | `WORKER_TIMEOUT_EXCEEDS_CAP` |
 | `implement` declares a `work_item` whose `wiki/issues/<id>.md` can be read (read from the working tree, in both wiki shapes) | `WORK_ITEM_NOT_FOUND` |
 | `implement` declares a `slice` that is a row of that work item's `## Slices` table | `BAD_RECORD` |
@@ -568,7 +568,34 @@ needs no key (`secrets_file: null` still counts as present and configured; absen
 backend a repo dispatches to must be listed here, with `secrets_file: null` when it needs no key. One
 name means one secrets file for every repo on the host.
 
-Three refusals gate this cutover:
+The optional `mounts` table declares the data roots a handoff may reference by NAME instead of absolute
+path — a handoff whose mounts live under the home folder then commits and moves without carrying any
+host path:
+
+```json
+{
+  "schema_version": 1,
+  "backends": {},
+  "profiles": {},
+  "mounts": {
+    "dataset": { "path": "~/data/dataset", "access": "ro" },
+    "scratch": { "path": "/mnt/scratch", "access": "rw" }
+  }
+}
+```
+
+A mount name matches `/^[A-Za-z0-9][A-Za-z0-9_-]*$/`; an entry carries exactly `path` (absolute, or
+`~/`-expanded like every other host-config path) and `access` (`"ro"` or `"rw"`). A handoff writes
+`host:<name>` (the whole root) or `host:<name>/<sub path>` (a sub path under it — never empty,
+`.` or `..` components, and it must resolve inside the mount root) in `data_mounts`/
+`export_mounts`. Admission resolves the reference to an absolute path on THIS host and everything
+downstream — the jail binds, the worker prompt, the export-mount scan — uses the resolved path; the
+committed handoff keeps the authored `host:` text, and the response doc's `## Mount Writes` headings are
+relabelled to the authored entries too. `data_mounts` entries bind read-only whatever access the host
+gives them; an `export_mounts` entry may not name an `ro` mount. Absolute entries keep working
+unchanged and are deprecated: new handoffs should prefer `host:`.
+
+Four refusals gate this cutover:
 
 - **`HOST_CONFIG_NOT_FOUND`** — `host.json` is absent (or its path cannot be resolved — no `HOME`, no
   `XDG_CONFIG_HOME`), naming the path dispatch looked for.
@@ -578,6 +605,9 @@ Three refusals gate this cutover:
 - **`PROFILE_NOT_CONFIGURED`** — a granted profile, or one of its `inject` variables, is absent from
   `host.json`'s `profiles`; naming the handoff, the profile, the variable when one is missing, and the
   host config path.
+- **`MOUNT_NOT_CONFIGURED`** — a `host:<name>` mount reference names a mount absent from `host.json`'s
+  `mounts` table (including prototype-aliasing names like `toString`, matched by own-key only); naming
+  the handoff, the entry, the mount name, and the host config path.
 
 `init-dispatch` writes an empty, valid skeleton (`{ "schema_version": 1, "backends": {}, "profiles": {}
 }`) once, if absent, and never touches an existing file. `check-environment` reports this file's path,
@@ -661,7 +691,10 @@ handoff's Context, and the merge-delivery judgments and override records. It rew
 also their real paths. Committed surfaces are also stripped of ANSI escape sequences before the
 rewrite, so a color code sitting directly before a path can never defeat the rewrite's segment
 boundary check. The run dir keeps the raw text, and the reviewer reads the raw evidence JSON
-there. Author-written handoff fields (`data_mounts`, `export_mounts`, free text) are not rewritten.
+there. Author-written handoff fields (`data_mounts`, `export_mounts`, free text) are not rewritten —
+a `host:<name>` entry commits as authored, and the response doc's `## Mount Writes` section is
+relabelled to the authored entries (resolved paths would be host-specific bytes in a committed file);
+only the run-dir prompt tells the worker the resolved paths.
 
 Every non-`research` mode's terminal output carries a `kb-dispatch-recovery.v1` fenced block —
 structured evidence (outcome, findings, kind) extracted from the worker's own last message.
@@ -1188,7 +1221,7 @@ is the source list; a test fails if this table and that list disagree:
 | Phase | Codes |
 |-------|-------|
 | Handoff shape | `BAD_RECORD` |
-| Admission (repo-local) | `MISSING_WRITE_SCOPE`, `ENVELOPE_EXCEEDS_MODE`, `STALE_WRITE_SCOPE`, `WRITE_SCOPE_UNCAPTURABLE`, `MISSING_READ_FIRST`, `DIRTY_REPO`, `UNCOMMITTED_READ_FIRST`, `BAD_BASE_REF`, `BAD_DATA_MOUNT`, `BAD_RUNTIME_ENV`, `RUNTIME_EXPORT_OVERLAP`, `WORKER_TIMEOUT_EXCEEDS_CAP`, `WORK_ITEM_NOT_FOUND`, `REVIEWED_SHA_MISMATCH`, `BASE_DRIFT`, `ADMISSION_FAILED` |
+| Admission (repo-local) | `MISSING_WRITE_SCOPE`, `ENVELOPE_EXCEEDS_MODE`, `STALE_WRITE_SCOPE`, `WRITE_SCOPE_UNCAPTURABLE`, `MISSING_READ_FIRST`, `DIRTY_REPO`, `UNCOMMITTED_READ_FIRST`, `BAD_BASE_REF`, `BAD_DATA_MOUNT`, `MOUNT_NOT_CONFIGURED`, `BAD_RUNTIME_ENV`, `RUNTIME_EXPORT_OVERLAP`, `WORKER_TIMEOUT_EXCEEDS_CAP`, `WORK_ITEM_NOT_FOUND`, `REVIEWED_SHA_MISMATCH`, `BASE_DRIFT`, `ADMISSION_FAILED` |
 | Model/backend resolution | `MODEL_NOT_FOUND`, `EFFORT_UNSUPPORTED`, `NO_MODEL_DEFAULT`, `AMBIGUOUS_MODEL_DEFAULT`, `AMBIGUOUS_BACKEND`, `HOST_CONFIG_NOT_FOUND`, `BACKEND_NOT_CONFIGURED` |
 | Credentials | `CREDENTIALS_WITH_WEB`, `UNKNOWN_PROFILE`, `CREDENTIAL_NOT_CONFIGURED`, `PROFILE_NOT_CONFIGURED` |
 | Host / prompt budget | `PREFLIGHT_FAILED`, `NO_ISOLATION_ROUTE`, `CLI_PATH_NOT_MOUNTABLE`, `CONTEXT_BUDGET_EXCEEDED` |

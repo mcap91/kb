@@ -80,6 +80,7 @@ describe('errors.ts — V2_REFUSAL_CODES', () => {
       'HOST_CONFIG_NOT_FOUND',
       'BACKEND_NOT_CONFIGURED',
       'PROFILE_NOT_CONFIGURED',
+      'MOUNT_NOT_CONFIGURED',
     ];
     expect([...V2_REFUSAL_CODES].sort()).toEqual([...expected].sort());
   });

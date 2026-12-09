@@ -29,6 +29,7 @@ import type { WikiShape } from './jail.js';
 import { probeWikiSource } from './wiki-source.js';
 import { validateWriteScopeChain } from './write-scope-chain.js';
 import { checkDataMountEntry, isMountableRoot, isWithinRoot } from './mountability.js';
+import { MOUNT_NAME, getHostConfigPath, loadHostConfig, type HostConfig } from './host-config.js';
 import { loadLimitsConfig } from './repo-config.js';
 
 const execFile = promisify(execFileCb);
@@ -47,6 +48,15 @@ export interface AdmissionResult {
   attrSha: string;
   /** Canonicalized (realpath'd) `runtime_envs` entries (WK-0201) — empty when none declared. */
   runtimeEnvPaths: readonly string[];
+  /**
+   * Accepted mount paths in handoff order, one list per field. A `host:<name>`
+   * entry carries the ABSOLUTE path resolved from host.json; an absolute
+   * entry carries the entry itself, unchanged. Pipeline binds these — never
+   * the authored strings — and capture labels the response doc by the AUTHORED
+   * entries.
+   */
+  dataMountPaths: readonly string[];
+  exportMountPaths: readonly string[];
 }
 
 const VALID_MODES: readonly HandoffMode[] = ['implement', 'code_review', 'redteam', 'research', 'explore_code'];
@@ -485,30 +495,173 @@ async function checkBaseRef(handoff: Handoff, repoRoot: string): Promise<Dispatc
 }
 
 /**
- * §7.14 `bad_data_mount` (2026-09-11 simplified ruling): a declared data mount
- * must be an absolute path, must exist on disk, and must resolve outside the
- * repo root. No rw policy surface. Delegates to `checkDataMountEntry`
- * (mountability.ts) — the one entry rule this check and the
- * validation registry's `data_mounts` check both apply.
+ * §7.14 `bad_data_mount` + the second mount entry form: resolve every declared
+ * mount
+ * entry to an absolute path on THIS host. An absolute entry keeps today's rule
+ * verbatim (`checkDataMountEntry`: absolute, exists, outside the repo root)
+ * and passes through unchanged. A `host:<name>[/<sub path>]` entry names a
+ * root declared in the git-ignored host-local `host.json` (`mounts` table):
+ * admission resolves the name to its absolute path here, everything
+ * downstream uses the resolved path, and the committed handoff keeps the
+ * literal `host:` text. Resolution order per host entry: shape of the
+ * reference -> own-key lookup in the mounts table -> access (`export_mounts`
+ * may not name an `ro` mount) -> candidate path -> containment of the sub
+ * path inside the mount root (realpath both, `isWithinRoot`) -> the shared
+ * `checkDataMountEntry` rule -> output path.
+ *
+ * The host config loads ONCE, only when some entry starts with `host:`; a
+ * failure of `getHostConfigPath` or `loadHostConfig` keeps that call's error
+ * code with a prefixed message naming the handoff and the first `host:`
+ * entry. Deliberately NOT named `resolveDataMounts`: host-validation.ts has a
+ * private function of that name.
  */
-async function checkDataMounts(handoff: Handoff, repoRootResolved: string): Promise<DispatchResult<null>> {
+const HOST_MOUNT_PREFIX = 'host:';
+
+/** Parse the part after `host:` into { name, sub }; null when the shape is invalid. */
+function parseHostMountRef(ref: string): { name: string; sub: string | null } | null {
+  const slash = ref.indexOf('/');
+  const name = slash === -1 ? ref : ref.slice(0, slash);
+  const sub = slash === -1 ? null : ref.slice(slash + 1);
+  if (!MOUNT_NAME.test(name)) return null;
+  if (sub !== null) {
+    // Backslashes and control characters are not path characters here.
+    if (sub.includes('\\') || /[\u0000-\u001F\u007F]/.test(sub)) return null;
+    for (const component of sub.split('/')) {
+      if (component === '' || component === '.' || component === '..') return null;
+    }
+  }
+  return { name, sub };
+}
+
+async function resolveHandoffMounts(
+  handoff: Handoff,
+  repoRootResolved: string,
+): Promise<DispatchResult<{ dataMountPaths: string[]; exportMountPaths: string[] }>> {
   const labeled: Array<[string, string]> = [
     ...handoff.data_mounts.map((e): [string, string] => [e, 'data_mounts']),
     ...handoff.export_mounts.map((e): [string, string] => [e, 'export_mounts']),
   ];
-  for (const [entry, field] of labeled) {
-    const check = await checkDataMountEntry(entry, repoRootResolved);
-    if (check.ok) continue;
 
-    const message =
-      check.violation === 'not_absolute'
-        ? `Handoff ${handoff.id} ${field} entry "${entry}" is not an absolute path.`
-        : check.violation === 'not_found'
-          ? `Handoff ${handoff.id} ${field} entry "${entry}" does not exist on disk.`
-          : `Handoff ${handoff.id} ${field} entry "${entry}" resolves inside the repo root; data mounts must be outside the repo.`;
-    return fail('BAD_DATA_MOUNT', message, { entry });
+  // Loaded once, lazily, only when some entry needs it.
+  let hostContext: { config: HostConfig; path: string } | null = null;
+  const ensureHostConfig = async (
+    field: string,
+    entry: string,
+  ): Promise<DispatchResult<{ config: HostConfig; path: string }>> => {
+    if (hostContext !== null) return ok(hostContext);
+    const pathResult = getHostConfigPath();
+    if (!pathResult.ok) {
+      return fail(
+        pathResult.error,
+        `Handoff ${handoff.id} ${field} entry "${entry}" needs the host config: ${pathResult.message}`,
+        pathResult.detail,
+      );
+    }
+    const loadResult = await loadHostConfig();
+    if (!loadResult.ok) {
+      return fail(
+        loadResult.error,
+        `Handoff ${handoff.id} ${field} entry "${entry}" needs the host config: ${loadResult.message}`,
+        loadResult.detail,
+      );
+    }
+    hostContext = { config: loadResult.data, path: pathResult.data };
+    return ok(hostContext);
+  };
+
+  const dataMountPaths: string[] = [];
+  const exportMountPaths: string[] = [];
+
+  for (const [entry, field] of labeled) {
+    if (!entry.startsWith(HOST_MOUNT_PREFIX)) {
+      const check = await checkDataMountEntry(entry, repoRootResolved);
+      if (!check.ok) {
+        const message =
+          check.violation === 'not_absolute'
+            ? `Handoff ${handoff.id} ${field} entry "${entry}" is not an absolute path.`
+            : check.violation === 'not_found'
+              ? `Handoff ${handoff.id} ${field} entry "${entry}" does not exist on disk.`
+              : `Handoff ${handoff.id} ${field} entry "${entry}" resolves inside the repo root; data mounts must be outside the repo.`;
+        return fail('BAD_DATA_MOUNT', message, { entry });
+      }
+      if (field === 'data_mounts') dataMountPaths.push(entry);
+      else exportMountPaths.push(entry);
+      continue;
+    }
+
+    const parsed = parseHostMountRef(entry.slice(HOST_MOUNT_PREFIX.length));
+    if (parsed === null) {
+      return fail(
+        'BAD_DATA_MOUNT',
+        `Handoff ${handoff.id} ${field} entry "${entry}" is not a valid host mount reference; use host:<name> or host:<name>/<sub path>.`,
+        { entry },
+      );
+    }
+
+    const hostReady = await ensureHostConfig(field, entry);
+    if (!hostReady.ok) return fail(hostReady.error, hostReady.message, hostReady.detail);
+    const { config: hostConfig, path: hostConfigPath } = hostReady.data;
+
+    // Own-key lookup: prototype-aliasing names (`toString`, ...) and absent
+    // mounts are MOUNT_NOT_CONFIGURED, never an inherited value.
+    const mounts = hostConfig.mounts ?? {};
+    if (!Object.hasOwn(mounts, parsed.name)) {
+      return fail(
+        'MOUNT_NOT_CONFIGURED',
+        `Handoff ${handoff.id} ${field} entry "${entry}" names host mount "${parsed.name}", which is not configured in the host config at ${hostConfigPath}.`,
+        { entry, name: parsed.name, hostConfigPath },
+      );
+    }
+    const mount = mounts[parsed.name];
+    if (field === 'export_mounts' && mount.access === 'ro') {
+      return fail(
+        'BAD_DATA_MOUNT',
+        `Handoff ${handoff.id} export_mounts entry "${entry}" names host mount "${parsed.name}", which the host config at ${hostConfigPath} grants read-only.`,
+        { entry, name: parsed.name },
+      );
+    }
+
+    const candidate = parsed.sub === null ? mount.path : join(mount.path, parsed.sub);
+    if (parsed.sub !== null) {
+      let realRoot: string;
+      let realCandidate: string;
+      try {
+        realRoot = await realpath(mount.path);
+        realCandidate = await realpath(candidate);
+      } catch {
+        return fail(
+          'BAD_DATA_MOUNT',
+          `Handoff ${handoff.id} ${field} entry "${entry}" (${candidate}) does not exist on disk.`,
+          { entry, candidate },
+        );
+      }
+      if (!isWithinRoot(realRoot, realCandidate)) {
+        return fail(
+          'BAD_DATA_MOUNT',
+          `Handoff ${handoff.id} ${field} entry "${entry}" (${candidate}) resolves outside host mount "${parsed.name}".`,
+          { entry, candidate, name: parsed.name },
+        );
+      }
+    }
+
+    // The absolute-entry rule applies to the RESOLVED path too: absolute,
+    // existing, outside the repo root — same messages, with the candidate
+    // appended so the operator sees what the name expanded to.
+    const today = await checkDataMountEntry(candidate, repoRootResolved);
+    if (!today.ok) {
+      const message =
+        today.violation === 'not_absolute'
+          ? `Handoff ${handoff.id} ${field} entry "${entry}" (${candidate}) is not an absolute path.`
+          : today.violation === 'not_found'
+            ? `Handoff ${handoff.id} ${field} entry "${entry}" (${candidate}) does not exist on disk.`
+            : `Handoff ${handoff.id} ${field} entry "${entry}" (${candidate}) resolves inside the repo root; data mounts must be outside the repo.`;
+      return fail('BAD_DATA_MOUNT', message, { entry, candidate });
+    }
+
+    if (field === 'data_mounts') dataMountPaths.push(candidate);
+    else exportMountPaths.push(candidate);
   }
-  return ok(null);
+  return ok({ dataMountPaths, exportMountPaths });
 }
 
 /**
@@ -525,7 +678,10 @@ async function checkDataMounts(handoff: Handoff, repoRootResolved: string): Prom
  * on success — pipeline.ts threads these into `buildBwrapPlan`'s
  * `runtimeEnvPaths` rather than re-resolving the raw HO strings.
  */
-async function checkRuntimeEnvs(handoff: Handoff): Promise<DispatchResult<readonly string[]>> {
+async function checkRuntimeEnvs(
+  handoff: Handoff,
+  exportMountPaths: readonly string[],
+): Promise<DispatchResult<readonly string[]>> {
   if (handoff.runtime_envs.length === 0) return ok([]);
 
   if (handoff.mode !== 'implement') {
@@ -590,20 +746,20 @@ async function checkRuntimeEnvs(handoff: Handoff): Promise<DispatchResult<readon
       );
     }
 
-    for (const exportEntry of handoff.export_mounts) {
+    for (const exportPath of exportMountPaths) {
       let exportResolved: string;
       try {
-        exportResolved = await realpath(exportEntry);
+        exportResolved = await realpath(exportPath);
       } catch {
-        // Doesn't exist on disk — data_mount validation already caught this,
+        // Doesn't exist on disk — mount resolution already caught this,
         // or the bind will fail later; either way there's nothing to overlap.
         continue;
       }
       if (isWithinRoot(canonical, exportResolved) || isWithinRoot(exportResolved, canonical)) {
         return fail(
           'RUNTIME_EXPORT_OVERLAP',
-          `Handoff ${handoff.id} runtime_envs entry "${entry}" (canonical "${canonical}") overlaps with export_mounts entry "${exportEntry}".`,
-          { entry, canonical, exportEntry },
+          `Handoff ${handoff.id} runtime_envs entry "${entry}" (canonical "${canonical}") overlaps with export_mounts entry "${exportPath}".`,
+          { entry, canonical, exportPath },
         );
       }
     }
@@ -881,10 +1037,10 @@ export async function checkAdmission(handoff: Handoff, repoRoot: string): Promis
   const baseRefCheck = await checkBaseRef(handoff, repoRoot);
   if (!baseRefCheck.ok) return baseRefCheck;
 
-  const dataMountCheck = await checkDataMounts(handoff, repoRootResolved);
-  if (!dataMountCheck.ok) return dataMountCheck;
+  const mountsCheck = await resolveHandoffMounts(handoff, repoRootResolved);
+  if (!mountsCheck.ok) return mountsCheck;
 
-  const runtimeEnvsCheck = await checkRuntimeEnvs(handoff);
+  const runtimeEnvsCheck = await checkRuntimeEnvs(handoff, mountsCheck.data.exportMountPaths);
   if (!runtimeEnvsCheck.ok) return runtimeEnvsCheck;
 
   const workerTimeoutCapCheck = await checkWorkerTimeoutCap(handoff, repoRoot);
@@ -933,5 +1089,13 @@ export async function checkAdmission(handoff: Handoff, repoRoot: string): Promis
   const baseDriftCheck = await checkBaseDrift(handoff, repoRoot, baseSha);
   if (!baseDriftCheck.ok) return baseDriftCheck;
 
-  return ok({ handoff, repoRoot, baseSha, attrSha, runtimeEnvPaths: runtimeEnvsCheck.data });
+  return ok({
+    handoff,
+    repoRoot,
+    baseSha,
+    attrSha,
+    runtimeEnvPaths: runtimeEnvsCheck.data,
+    dataMountPaths: mountsCheck.data.dataMountPaths,
+    exportMountPaths: mountsCheck.data.exportMountPaths,
+  });
 }

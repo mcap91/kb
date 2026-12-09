@@ -1716,9 +1716,14 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
     }
   }
 
-  // 7. Assemble prompt
+  // 7. Assemble prompt — the worker is told RESOLVED mount paths (a
+  // `host:<name>` entry expands here); the committed handoff keeps the
+  // authored text.
   logVerbose(verbose, 'assembling worker prompt');
-  const assembled = await assemblePrompt(handoff, dir, {
+  const assembled = await assemblePrompt(
+    { ...handoff, data_mounts: [...admission.data.dataMountPaths], export_mounts: [...admission.data.exportMountPaths] },
+    dir,
+    {
     family: model.family,
     ...(stagedEvidence.data !== null ? { reviewEvidence: stagedEvidence.data } : {}),
     ...(resumedSalvage !== null ? { resumedFrom: resumedSalvage.branch } : {}),
@@ -2325,8 +2330,8 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       mode: handoff.mode,
       motherWikiPath,
       dataMounts: [
-        ...handoff.data_mounts.map((path) => ({ path, access: 'ro' as const })),
-        ...handoff.export_mounts.map((path) => ({ path, access: 'rw' as const })),
+        ...admission.data.dataMountPaths.map((path) => ({ path, access: 'ro' as const })),
+        ...admission.data.exportMountPaths.map((path) => ({ path, access: 'rw' as const })),
       ],
       unshareNet: true,
       tunnelSocketPath,
@@ -2528,9 +2533,16 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
     // salvage helper below — it signals a leaked value or an over-cap
     // overflow, so nothing more is copied out of this run, salvage branch
     // included.
-    const mountScan = await collectMountWrites(handoff.export_mounts, runStartTime, ctx.secretValues);
+    const mountScan = await collectMountWrites([...admission.data.exportMountPaths], runStartTime, ctx.secretValues);
     if (!mountScan.ok) return mountScan;
-    const mountWrites = mountScan.data;
+    // One result per mount, in input order — relabel each with its AUTHORED
+    // entry, so the committed response's "## Mount Writes" headings carry
+    // `host:<name>` text and never the resolved host path. The capture
+    // formatter only prints these strings; nothing else changes.
+    const mountWrites = mountScan.data.map((entry, index) => ({
+      mountPath: handoff.export_mounts[index] ?? entry.mountPath,
+      files: entry.files,
+    }));
 
     // Exit/signal interpretation (D6 ruling 7 component 8; chassis
     // deriveTerminalStatus: `code === 0 && !signal` -> succeeded — native

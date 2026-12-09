@@ -768,13 +768,20 @@ interface S3RepoOpts {
   mode?: 'implement' | 'code_review' | 'redteam' | 'research';
   /** Host paths bound rw into the jail and scanned for granted values afterwards. */
   exportMounts?: string[];
+  /** Host paths bound ro into the jail (may hold `host:<name>` references). */
+  dataMounts?: string[];
   /**
    * Host config (host.json) override. Defaults to every
    * backend name in `backends` mapped to `secrets_file: null` and no
    * profiles -- the common no-key, no-credential fixture shape. Pass this
    * to cover a real backend key or a granted profile's variable.
    */
-  hostConfig?: { backends?: Record<string, string | null>; profiles?: Record<string, Record<string, string>> };
+  hostConfig?: {
+    backends?: Record<string, string | null>;
+    profiles?: Record<string, Record<string, string>>;
+    /** Host-local `mounts` table; written only when given. */
+    mounts?: Record<string, { path: string; access: 'ro' | 'rw' }>;
+  };
 }
 
 /** A clean, committed temp repo with an HO fixture + wiki/.dispatch/ tables (S3 ruling 1). */
@@ -784,7 +791,7 @@ async function setupS3Repo(opts: S3RepoOpts = {}): Promise<string> {
   execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoRoot });
   execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: repoRoot });
 
-  const { credentials = [], web = false, vars = [], mode = 'implement', exportMounts = [] } = opts;
+  const { credentials = [], web = false, vars = [], mode = 'implement', exportMounts = [], dataMounts = [] } = opts;
   const writeScope = mode === 'implement' ? ['src/'] : [];
   const hoContent = `---
 id: HO-S3TEST
@@ -794,7 +801,7 @@ write_scope: ${JSON.stringify(writeScope)}
 base_ref: null
 web: ${web}
 credentials: ${JSON.stringify(credentials)}
-data_mounts: []
+data_mounts: ${JSON.stringify(dataMounts)}
 export_mounts: ${JSON.stringify(exportMounts)}
 read_first: []
 vars: ${JSON.stringify(vars)}
@@ -846,6 +853,7 @@ clone/jail/worker step runs, so this body is never read by a worker.
   await writeHostConfig({
     backends: opts.hostConfig?.backends ?? defaultHostBackends,
     profiles: opts.hostConfig?.profiles ?? {},
+    ...(opts.hostConfig?.mounts !== undefined ? { mounts: opts.hostConfig.mounts } : {}),
   });
 
   execFileSync('git', ['add', '-A'], { cwd: repoRoot });
@@ -1139,9 +1147,15 @@ function mockSpawnIsolated(fixtureContent: string): { getInnerScript: () => stri
 /**
  * Mock spawnIsolated and capture the resolved `secretValues` list pipeline.ts
  * hands it. Same shape as mockSpawnIsolated above; used only by the
- * value-list wiring tests below.
+ * value-list wiring tests below. `onMock` runs inside the mocked spawn — a
+ * test that models a worker writing into an export mount uses
+ * it so the write lands after the run start stamp and before the post-run
+ * mount scan.
  */
-function mockSpawnIsolatedCaptureSecrets(fixtureContent: string): {
+function mockSpawnIsolatedCaptureSecrets(
+  fixtureContent: string,
+  onMock?: () => void | Promise<void>,
+): {
   getSecretValues: () => ReadonlyArray<{ name: string; value: string }> | undefined;
   getBwrapArgs: () => readonly string[] | undefined;
   getInjectedFiles: () => ReadonlyArray<{ content: string; dest: string; readOnly: boolean }> | undefined;
@@ -1156,6 +1170,7 @@ function mockSpawnIsolatedCaptureSecrets(fixtureContent: string): {
     if (opts?.stdoutLogPath) {
       await writeFile(opts.stdoutLogPath, fixtureContent, 'utf8');
     }
+    if (onMock !== undefined) await onMock();
     return {
       ok: true,
       data: {
@@ -2281,6 +2296,123 @@ describe('dispatch v2 e2e (fake-tier) — value-list secret scrubber wiring (moc
       }
     } finally {
       await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  // --- `host:<name>` mount entries through the full pipeline.
+  // The committed handoff and response keep the authored text; only the
+  // jail plan and the run-dir prompt ever see the resolved host path.
+
+  it('claude: a host: data_mount binds the resolved path ro, tells the worker it, and commits no host path', async () => {
+    const mountA = await createTempDir('kb-e2e-hostmount-a-');
+    await mkdir(join(mountA, 'in'), { recursive: true });
+    const repoRoot = await setupS3Repo({
+      backends: {
+        'claude-saas': { family: 'claude', base_url: null, api_key_env: null },
+      },
+      models: {
+        'claude-sonnet-5': { available_on: ['claude-saas'], model_id: 'claude-sonnet-5' },
+      },
+      dataMounts: ['host:fixture-data/in'],
+      hostConfig: { mounts: { 'fixture-data': { path: mountA, access: 'ro' } } },
+    });
+    const { getBwrapArgs } = mockSpawnIsolatedCaptureSecrets(readFixtureFile('claude-p-output.txt'));
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-S3TEST.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+      });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+
+      // bwrap binds the RESOLVED root+sub path, read-only.
+      const args = getBwrapArgs() ?? [];
+      const bound = join(mountA, 'in');
+      let boundRo = false;
+      for (let i = 0; i + 2 < args.length; i += 1) {
+        if (args[i] === '--ro-bind' && args[i + 1] === bound && args[i + 2] === bound) boundRo = true;
+      }
+      expect(boundRo).toBe(true);
+
+      // The worker prompt carries the resolved path (run dir is not committed).
+      const prompt = await readFile(join(result.data.runDir, 'prompt.txt'), 'utf8');
+      expect(prompt).toContain(bound);
+
+      // Committed surfaces keep the authored text; neither carries the host path.
+      const hoCommitted = execFileSync('git', ['show', 'HEAD:wiki/handoffs/HO-S3TEST.md'], { cwd: repoRoot }).toString();
+      expect(hoCommitted).toContain('host:fixture-data/in');
+      expect(hoCommitted).not.toContain(mountA);
+      const responseCommitted = execFileSync(
+        'git',
+        ['show', 'HEAD:wiki/handoffs/HO-S3TEST.response.md'],
+        { cwd: repoRoot },
+      ).toString();
+      expect(responseCommitted).not.toContain(mountA);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+      await rm(mountA, { recursive: true, force: true });
+    }
+  });
+
+  it('claude: a host: export_mount scans the resolved dir, labels Mount Writes by the authored entry, and commits no host path', async () => {
+    const mountB = await createTempDir('kb-e2e-hostmount-b-');
+    const repoRoot = await setupS3Repo({
+      backends: {
+        'claude-saas': { family: 'claude', base_url: null, api_key_env: null },
+      },
+      models: {
+        'claude-sonnet-5': { available_on: ['claude-saas'], model_id: 'claude-sonnet-5' },
+      },
+      mode: 'implement',
+      exportMounts: ['host:fixture-out'],
+      hostConfig: { mounts: { 'fixture-out': { path: mountB, access: 'rw' } } },
+    });
+    const { getBwrapArgs } = mockSpawnIsolatedCaptureSecrets(readFixtureFile('claude-p-output.txt'), async () => {
+      // Model the worker writing into the export mount DURING the run — after
+      // the run start stamp, so collectMountWrites picks it up.
+      await writeFile(join(mountB, 'out.txt'), 'mounted artifact\n', 'utf8');
+    });
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-S3TEST.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+      });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+
+      // bwrap binds the resolved root writable.
+      const args = getBwrapArgs() ?? [];
+      let boundRw = false;
+      for (let i = 0; i + 2 < args.length; i += 1) {
+        if (args[i] === '--bind' && args[i + 1] === mountB && args[i + 2] === mountB) boundRw = true;
+      }
+      expect(boundRw).toBe(true);
+
+      // The committed response relabels the scan to the AUTHORED entry.
+      const responseCommitted = execFileSync(
+        'git',
+        ['show', 'HEAD:wiki/handoffs/HO-S3TEST.response.md'],
+        { cwd: repoRoot },
+      ).toString();
+      expect(responseCommitted).toContain('## Mount Writes');
+      expect(responseCommitted).toContain('### host:fixture-out');
+      expect(responseCommitted).toContain('- out.txt');
+      expect(responseCommitted).not.toContain(mountB);
+
+      const hoCommitted = execFileSync('git', ['show', 'HEAD:wiki/handoffs/HO-S3TEST.md'], { cwd: repoRoot }).toString();
+      expect(hoCommitted).toContain('host:fixture-out');
+      expect(hoCommitted).not.toContain(mountB);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+      await rm(mountB, { recursive: true, force: true });
     }
   });
 

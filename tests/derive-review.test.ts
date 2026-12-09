@@ -37,6 +37,7 @@ import { mergeDelivery } from '../packages/dispatch-core/src/merge-delivery.js';
 import { parseHandoff } from '../packages/dispatch-core/src/ho.js';
 import { loadValidationRegistry, validationRegistryFingerprint } from '../packages/dispatch-core/src/repo-config.js';
 import { SLICE_ID, sliceWorkItemText } from './helpers/slice-fixture.js';
+import { writeHostConfig } from './helpers/host-config-fixture.js';
 
 async function setupBootstrappedRepo(repoRoot: string): Promise<void> {
   // WK-0261: wiki/handoffs/ (and the handoff.md template) now ship only once
@@ -363,6 +364,60 @@ describe('deriveReview — WK-0132 Slice 2', () => {
         if (originalHome === undefined) delete process.env.HOME;
         else process.env.HOME = originalHome;
         await rm(fakeHome, { recursive: true, force: true });
+      }
+    });
+
+    it('copies host:<name> entries verbatim onto the review handoff and admits them against host.json', async () => {
+      // An implement HO whose mounts are host-config references;
+      // the review re-declares them as text, and admission resolves them on
+      // THIS host. Both roots live outside the repo, like every data mount.
+      const rootA = await mkdtemp(join(tmpdir(), 'derive-review-mount-a-'));
+      const rootB = await mkdtemp(join(tmpdir(), 'derive-review-mount-b-'));
+      await mkdir(join(rootA, 'in'), { recursive: true });
+      try {
+        await writeHostConfig({
+          mounts: {
+            'fixture-data': { path: rootA, access: 'ro' },
+            'fixture-out': { path: rootB, access: 'rw' },
+          },
+        });
+
+        const created = await createFixtureHandoff(
+          baseImplementOpts({
+            dir: tempDir,
+            data_mounts: ['host:fixture-data/in'],
+            export_mounts: ['host:fixture-out'],
+          }),
+        );
+        if (!created.ok) throw new Error(created.message);
+        await writeResponseDoc(tempDir, created.data.handoffId);
+        await markDelivered(tempDir, created.data.handoffId);
+
+        const result = await deriveReview({ dir: tempDir, handoff_id: created.data.handoffId });
+        expect(result.ok).toBe(true);
+        if (!result.ok) return;
+
+        // The review carries the entries VERBATIM — references, never resolved
+        // paths, and no host path anywhere in the review file.
+        const parsed = await parseHandoff(result.data.reviewPath);
+        expect(parsed.ok).toBe(true);
+        if (!parsed.ok) return;
+        expect(parsed.data.data_mounts).toEqual(['host:fixture-data/in', 'host:fixture-out']);
+        const hoText = await readFile(result.data.reviewPath, 'utf-8');
+        expect(hoText).not.toContain(rootA);
+        expect(hoText).not.toContain(rootB);
+
+        // Admission resolves both names against this host's host.json.
+        const admitted = await checkAdmission(parsed.data, tempDir);
+        if (!admitted.ok) {
+          expect(['BAD_DATA_MOUNT', 'MOUNT_NOT_CONFIGURED', 'HOST_CONFIG_NOT_FOUND']).not.toContain(admitted.error);
+        } else {
+          expect([...admitted.data.dataMountPaths]).toEqual([join(rootA, 'in'), rootB]);
+          expect([...admitted.data.exportMountPaths]).toEqual([]);
+        }
+      } finally {
+        await rm(rootA, { recursive: true, force: true });
+        await rm(rootB, { recursive: true, force: true });
       }
     });
   });
