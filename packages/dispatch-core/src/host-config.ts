@@ -23,10 +23,9 @@ export interface HostBackendEntry {
 
 /**
  * A mount NAME is one path segment: it starts with a letter or digit, then
- * letters, digits, `-` or `_`. The same rule authoring enforces; `__proto__`
- * and other prototype-aliasing names pass the pattern (they are ordinary
- * identifier shapes) — lookups against a validated mounts table go through
- * `Object.hasOwn`, never `in`.
+ * letters, digits, `-` or `_`. `__proto__` cannot match (it starts with `_`);
+ * lookups still go through `Object.hasOwn`, so a name such as `constructor`
+ * or `toString` never reaches an inherited value.
  */
 export const MOUNT_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 

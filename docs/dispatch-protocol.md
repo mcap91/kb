@@ -110,7 +110,7 @@ say) is refused at dispatch, same as any other handoff.
 | `reviewed_sha` | string | Delivery-branch commit a derived `code_review` HO was derived for (full sha; anything else is `BAD_RECORD` at parse). Dispatch refuses unless `base_ref` resolves to it; `merge-delivery` accepts a head past it only when every later commit is a dispatch implement delivery |
 | `web` | boolean | Default `false`. Never allowed for `code_review`/`redteam` |
 | `credentials` | string[] | Names from `wiki/.dispatch/profiles.json`. Mutually exclusive with `web: true` |
-| `data_mounts` / `export_mounts` | string[] | Absolute host paths *outside* the repo root, bound `ro` / `rw` into the jail. Must already exist. Or a host-config reference — `host:<name>` or `host:<name>/<sub path>` — naming a root declared in this host's `host.json` `mounts` table; admission resolves it to an absolute path before the same rules apply, and committed files keep the literal `host:` text (see "Host config") |
+| `data_mounts` / `export_mounts` | string[] | Absolute host paths *outside* the repo root, bound `ro` / `rw` into the jail. Must already exist. Or a host-config reference — `host:<name>` or `host:<name>/<sub path>` — naming a root declared in this host's `host.json` `mounts` table; admission resolves it to an absolute path before the same rules apply, and committed files keep the literal `host:` text (see "Host config"). Absolute entries are deprecated: a later change refuses them, so write new handoffs in the `host:` form |
 | `runtime_envs` | string[] | Absolute paths to pre-installed runtime env roots (e.g. a conda/mamba env), implement-mode only — see "Runtime Env Projection" below |
 | `read_first` | string[] | Repo-relative paths; each must exist where the worker reads it at dispatch time (`MISSING_READ_FIRST`; see "Where read_first resolves") |
 | `vars` | string[] | `"KEY=value"` non-secret literal env for the worker |
@@ -158,7 +158,8 @@ here is a persisted review state — it all re-runs, every time, against the liv
 | Repo is clean (`git status --porcelain` over `write_scope` paths only; with an empty `write_scope` — every advisory mode — the scan is skipped and declared-path staleness is covered by the base-drift gate) | `DIRTY_REPO` |
 | Every `read_first` entry is committed — no modified, staged, or untracked file under it (wiki entries checked in the wiki repo when nested-private); checked before base drift | `UNCOMMITTED_READ_FIRST` (see below) |
 | `base_ref`, if set, starts with `dispatch/` and exists | `BAD_BASE_REF` |
-| Every `data_mounts`/`export_mounts` entry is absolute, exists, and is outside the repo root — or a `host:<name>[/<sub path>]` reference resolved at admission against `host.json`'s `mounts`: the name is configured there, `export_mounts` does not name an `ro` mount, a `<sub path>` stays inside its mount root, and the resolved path passes the same absolute/exists/outside-the-repo rule | `BAD_DATA_MOUNT`, `MOUNT_NOT_CONFIGURED` |
+| Every `data_mounts`/`export_mounts` entry is absolute, exists, and is outside the repo root — or a `host:<name>[/<sub path>]` reference resolved at admission against `host.json`'s `mounts`: the name is configured there, `export_mounts` does not name an `ro` mount, a `<sub path>` stays inside its mount root, and the resolved path passes the same absolute/exists/outside-the-repo rule | `BAD_DATA_MOUNT` |
+| A `host:<name>` entry names a mount configured in this host's `host.json` `mounts` table (own key only) | `MOUNT_NOT_CONFIGURED` |
 | `runtime_envs` only declared for `mode: implement` | `ENVELOPE_EXCEEDS_MODE` |
 | Every `runtime_envs` entry canonicalizes (realpath) to an absolute, existing, mountable path that is not `$HOME` itself and has a `bin/` dir | `BAD_RUNTIME_ENV` |
 | No `runtime_envs` entry overlaps a `export_mounts` entry in either direction — for `host:` entries, overlap is judged on the RESOLVED paths | `RUNTIME_EXPORT_OVERLAP` |
@@ -593,7 +594,11 @@ downstream — the jail binds, the worker prompt, the export-mount scan — uses
 committed handoff keeps the authored `host:` text, and the response doc's `## Mount Writes` headings are
 relabelled to the authored entries too. `data_mounts` entries bind read-only whatever access the host
 gives them; an `export_mounts` entry may not name an `ro` mount. Absolute entries keep working
-unchanged and are deprecated: new handoffs should prefer `host:`.
+unchanged and are deprecated; a later change refuses them, so move handoffs to the `host:` form.
+One name means one root for every repo on the host. A malformed `mounts` entry
+fails `host.json` as a whole, so every dispatch on the host refuses until it is fixed, as for
+`backends` and `profiles`. A kb checkout older than this change refuses a `host.json` that has a
+`mounts` key (unknown key), so update kb on every host before adding one.
 
 Four refusals gate this cutover:
 

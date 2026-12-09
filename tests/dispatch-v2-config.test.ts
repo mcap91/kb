@@ -7,7 +7,7 @@
  * conventions — temp dirs only, no personal/absolute paths in fixtures (WK-0043).
  */
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -21,6 +21,7 @@ import {
   DEFAULT_WORKER_TIMEOUT_SECS,
 } from '../packages/dispatch-core/src/repo-config.js';
 import { parseHandoffContent } from '../packages/dispatch-core/src/ho.js';
+import { REFERENCE } from '../packages/dispatch-mcp/src/create-server.js';
 
 async function createTempDir(prefix: string): Promise<string> {
   return mkdtemp(join(tmpdir(), prefix));
@@ -1194,5 +1195,33 @@ describe('ho.ts — timeout_secs frontmatter field (WK-0244)', () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.data.timeout_secs).toBe(60);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// host mount docs — the slice's doc surface (protocol, install, MCP reference)
+// ---------------------------------------------------------------------------
+
+describe('host mount docs', () => {
+  it('REFERENCE marks absolute paths as working-but-deprecated', () => {
+    expect(REFERENCE).toContain('an absolute path still works and is deprecated');
+  });
+
+  it('dispatch-protocol.md covers both entry forms and the mount rules', async () => {
+    const doc = await readFile(join(process.cwd(), 'docs', 'dispatch-protocol.md'), 'utf8');
+    const lines = doc.split('\n');
+    const row = lines.find((line) => line.startsWith('| `data_mounts` / `export_mounts` |'));
+    expect(row).toBeDefined();
+    expect(row).toContain('deprecated');
+    expect(lines.some((line) => line.startsWith('| ') && line.endsWith('| `MOUNT_NOT_CONFIGURED` |'))).toBe(true);
+    expect(doc).toContain('One name means one root for every repo on the host');
+    expect(doc).toContain('fails `host.json` as a whole');
+    expect(doc).toContain('update kb on every host before adding one');
+  });
+
+  it('install-dispatch.md carries the update-kb warning and deprecation note', async () => {
+    const doc = await readFile(join(process.cwd(), 'docs', 'install-dispatch.md'), 'utf8');
+    expect(doc).toContain('Update kb on every host before adding a `mounts` key');
+    expect(doc).toContain('deprecated');
   });
 });

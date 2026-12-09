@@ -85,7 +85,9 @@ bytes): `{ "dataset": { "path": "~/data/dataset", "access": "ro" } }`. A handoff
 `host:<name>` or `host:<name>/<sub path>` in `data_mounts`/`export_mounts`; admission resolves the
 name against THIS host's table at dispatch time, so the same committed handoff works on every host
 that lists the name. An unconfigured name refuses `MOUNT_NOT_CONFIGURED`; see
-docs/dispatch-protocol.md "Host config".
+docs/dispatch-protocol.md "Host config". Update kb on every host before adding a `mounts` key: an
+older kb refuses it as an unknown key. Absolute mount entries still work and are deprecated; a later
+change refuses them.
 
 `check-environment --dir "$MY_REPO"` reports this file's path, whether it exists, and -- compared
 against that repo's own `wiki/.dispatch/` tables -- every backend and profile it does not yet cover, so
