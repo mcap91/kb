@@ -193,7 +193,8 @@ const ANSI_CSI_JSON_ESCAPED = new RegExp(`\\\\u001b\\[${ANSI_CSI_TAIL}`, 'g');
  * first, bounded so a root only matches whole path segments (never a substring inside a longer
  * segment — see `isSegmentChar`/`matchesAt`). ANSI CSI escape sequences (raw and JSON-escaped) are
  * stripped first, so a color code directly before a path never defeats the segment boundary check.
- * Replacement text is never re-scanned. Never throws; text with no match is returned unchanged.
+ * Replacement text is never re-scanned. Never throws; text with no root match is returned with only
+ * the CSI sequences removed.
  */
 export function redactHostPaths(text: string, roots: ReadonlyArray<HostPathRoot>): string {
   try {

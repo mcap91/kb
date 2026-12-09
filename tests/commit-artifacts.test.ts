@@ -206,7 +206,7 @@ describe('redactHostPaths', () => {
     expect(redactHostPaths('', [])).toBe('');
   });
 
-  describe('ANSI CSI stripping (WK-0368 s3)', () => {
+  describe('ANSI CSI stripping', () => {
     const HOME_ROOT = [{ from: '/h/u', to: '~' }];
 
     it('strips a raw ANSI SGR sequence immediately before a path, so the boundary check still matches', () => {
