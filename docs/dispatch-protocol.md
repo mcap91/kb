@@ -658,7 +658,9 @@ After delivery (or the advisory no-op), the pipeline writes the canonical respon
 Dispatch writes no host path into a file it commits: the canonical response doc, a derived review
 handoff's Context, and the merge-delivery judgments and override records. It rewrites the repo root to
 `.`, the dispatch clone root to `~/.kb-dispatch/clones` and the home folder to `~`, longest first, and
-also their real paths. The run dir keeps the raw text, and the reviewer reads the raw evidence JSON
+also their real paths. Committed surfaces are also stripped of ANSI escape sequences before the
+rewrite, so a color code sitting directly before a path can never defeat the rewrite's segment
+boundary check. The run dir keeps the raw text, and the reviewer reads the raw evidence JSON
 there. Author-written handoff fields (`data_mounts`, `export_mounts`, free text) are not rewritten.
 
 Every non-`research` mode's terminal output carries a `kb-dispatch-recovery.v1` fenced block —

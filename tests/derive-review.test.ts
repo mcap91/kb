@@ -1013,6 +1013,10 @@ describe('deriveReview — WK-0132 Slice 2', () => {
         const runUuid = 'RUN-00000000-0000-4000-8000-0000000000ab';
         const clonePathInStderr = `file://${CANONICAL_CLONE_ROOT}/${runUuid}/src`;
         const pythonPath = `${homedir()}/miniforge3/bin/python3`;
+        // ANSI-wrapped home-path line (WK-0368 s3): a color code directly before the path must
+        // still redact, not just defeat the boundary check.
+        const ansiWrappedPythonLine = `Using CPython 3.13.12 interpreter at: \x1b[36m${pythonPath}\x1b[39m`;
+        const stderrTailWithAnsi = `${clonePathInStderr}\n${ansiWrappedPythonLine}`;
 
         await writeFile(
           pathCheck.data,
@@ -1048,7 +1052,7 @@ describe('deriveReview — WK-0132 Slice 2', () => {
                 timed_out: false,
                 duration_ms: 1,
                 stdout_tail: '',
-                stderr_tail: clonePathInStderr,
+                stderr_tail: stderrTailWithAnsi,
                 output_truncated: false,
                 result: 'pass',
               },
@@ -1069,6 +1073,8 @@ describe('deriveReview — WK-0132 Slice 2', () => {
         // homedir() substring anywhere in the file".
         expect(reviewContent).not.toContain(pythonPath);
         expect(reviewContent).not.toContain(CANONICAL_CLONE_ROOT);
+        expect(reviewContent).not.toContain(ansiWrappedPythonLine);
+        expect(reviewContent).not.toContain('\x1b[');
         expect(reviewContent).toContain('~/miniforge3/bin/python3');
         expect(reviewContent).toContain(`file://~/.kb-dispatch/clones/${runUuid}/src`);
 

@@ -205,6 +205,35 @@ describe('redactHostPaths', () => {
     expect(() => redactHostPaths('', [])).not.toThrow();
     expect(redactHostPaths('', [])).toBe('');
   });
+
+  describe('ANSI CSI stripping (WK-0368 s3)', () => {
+    const HOME_ROOT = [{ from: '/h/u', to: '~' }];
+
+    it('strips a raw ANSI SGR sequence immediately before a path, so the boundary check still matches', () => {
+      expect(
+        redactHostPaths(
+          'Using CPython 3.13.12 interpreter at: \x1b[36m/h/u/miniforge3/bin/python3.13\x1b[39m',
+          HOME_ROOT,
+        ),
+      ).toBe('Using CPython 3.13.12 interpreter at: ~/miniforge3/bin/python3.13');
+    });
+
+    it('strips a multi-parameter raw ANSI sequence', () => {
+      expect(redactHostPaths('\x1b[1;36m/h/u/x\x1b[0m', HOME_ROOT)).toBe('~/x');
+    });
+
+    it('strips the JSON-escaped form (literal six-character \\u001b text, not a real ESC byte)', () => {
+      expect(redactHostPaths('"reason": "\\u001b[36m/h/u/x\\u001b[39m"', HOME_ROOT)).toBe('"reason": "~/x"');
+    });
+
+    it('leaves a bare ESC with no following "[" unchanged, aside from path rewriting', () => {
+      expect(redactHostPaths('has \x1bnoBracket /h/u/x', HOME_ROOT)).toBe('has \x1bnoBracket ~/x');
+    });
+
+    it('still strips ANSI sequences with no roots to rewrite', () => {
+      expect(redactHostPaths('plain \x1b[36mtext\x1b[39m', [])).toBe('plain text');
+    });
+  });
 });
 
 describe('hostPathRoots', () => {

@@ -177,13 +177,28 @@ function matchesAt(text: string, pos: number, from: string): boolean {
 }
 
 /**
+ * An ANSI CSI escape sequence's tail after `ESC [`: parameter bytes (`0`-`?`), then intermediate
+ * bytes (space-`/`), then exactly one final byte (`@`-`~`). Matches both forms a committed surface
+ * sees: the raw two-byte introducer `ESC [`, and the six-character JSON-escaped text `\u001b[`
+ * that a raw ESC has already become once a caller runs `JSON.stringify` on it (`commitRecord` in
+ * merge-delivery.ts redacts stringified JSON). A bare `ESC` not followed by `[`, and OSC sequences,
+ * are left as they are (not observed on these surfaces; widen only on evidence).
+ */
+const ANSI_CSI_TAIL = '[0-?]*[ -/]*[@-~]';
+const ANSI_CSI_RAW = new RegExp(`\x1b\\[${ANSI_CSI_TAIL}`, 'g');
+const ANSI_CSI_JSON_ESCAPED = new RegExp(`\\\\u001b\\[${ANSI_CSI_TAIL}`, 'g');
+
+/**
  * Rewrite every occurrence of a `from` root in `text` to its `to` replacement, longest `from`
  * first, bounded so a root only matches whole path segments (never a substring inside a longer
- * segment — see `isSegmentChar`/`matchesAt`). Replacement text is never re-scanned. Never throws;
- * text with no match is returned unchanged.
+ * segment — see `isSegmentChar`/`matchesAt`). ANSI CSI escape sequences (raw and JSON-escaped) are
+ * stripped first, so a color code directly before a path never defeats the segment boundary check.
+ * Replacement text is never re-scanned. Never throws; text with no match is returned unchanged.
  */
 export function redactHostPaths(text: string, roots: ReadonlyArray<HostPathRoot>): string {
   try {
+    const stripped = text.replace(ANSI_CSI_RAW, '').replace(ANSI_CSI_JSON_ESCAPED, '');
+
     const candidates = roots
       .map((root) => ({ from: root.from.replace(/\/+$/, ''), to: root.to }))
       .filter((root) => root.from !== '' && root.from !== '/' && isAbsolute(root.from))
@@ -191,13 +206,13 @@ export function redactHostPaths(text: string, roots: ReadonlyArray<HostPathRoot>
 
     let result = '';
     let i = 0;
-    while (i < text.length) {
-      const match = candidates.find((root) => matchesAt(text, i, root.from));
+    while (i < stripped.length) {
+      const match = candidates.find((root) => matchesAt(stripped, i, root.from));
       if (match) {
         result += match.to;
         i += match.from.length;
       } else {
-        result += text[i];
+        result += stripped[i];
         i += 1;
       }
     }
