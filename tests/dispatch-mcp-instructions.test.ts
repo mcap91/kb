@@ -92,6 +92,12 @@ describe('kb-dispatch MCP instructions', () => {
     expect(REFERENCE).toContain('`derive-review` covers only the commits it did not see');
   });
 
+  // Why: WK-0402 s1 — merge-delivery now refuses a slice delivered after the governing review.
+  it('says only a fix-up may follow the review', () => {
+    expect(REFERENCE).toContain('Only a fix-up may follow the review');
+    expect(REFERENCE).toContain('follows the review,');
+  });
+
   // Why: the review advises; the merge gate is test evidence plus judgments, never the review outcome.
   it('never claims a review outcome blocks the merge', () => {
     for (const text of [INSTRUCTIONS, REFERENCE]) {

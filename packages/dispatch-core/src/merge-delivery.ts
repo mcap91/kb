@@ -40,7 +40,9 @@
  *   3. Commits after the review: its `reviewed_sha` is the head or an ancestor of
  *      it, and every later commit is a dispatch delivery (a hand edit refuses, no
  *      override).
- *   4. Chain walk: every commit in the range is a chain member (`walkChain`).
+ *   4. Chain walk: every commit in the range is a chain member (`walkChain`). Every chain member
+ *      after the governing review's `reviewed_sha` must be a fix-up (its handoff carries
+ *      `fixup_context`); a new slice after the review refuses, and no override applies.
  *   5. Judgments: every finding of every finished `code_review` on the chain that
  *      has a valid structured block (stamped in the response doc's
  *      `recovery_findings` frontmatter) needs exactly one judgment — `fix`,
@@ -93,7 +95,7 @@ import { promisify } from 'node:util';
 
 import { porcelainPaths } from './admission.js';
 import { commitPaths, hostPathRoots, redactHostPaths } from './commit-artifacts.js';
-import { DISPATCH_COMMIT_SUBJECT, latestDeliveredRun, walkChain } from './derive-review.js';
+import { DISPATCH_COMMIT_SUBJECT, latestDeliveredRun, walkChain, type ChainMember } from './derive-review.js';
 import { type Handoff } from './ho.js';
 import { commitExists, parseResponseDocFrontmatter, readChainReviews } from './chain-reviews.js';
 import type { DispatchResult } from './errors.js';
@@ -366,6 +368,43 @@ async function checkCommitsAfterReview(
   const offender = after.data.find((c) => !DISPATCH_COMMIT_SUBJECT.test(c.subject));
   if (offender !== undefined) {
     return moved(`commit ${offender.sha} "${offender.subject}" is not a dispatch implement delivery`);
+  }
+  return ok(null);
+}
+
+/**
+ * Only a fix-up may follow the governing review: every chain member whose commit comes after
+ * `review.sha` (neither `review.sha` itself nor an ancestor of it) must carry a non-blank
+ * `fixup_context` — `create-handoff` writes that field only for a fix-up. `membersNewestFirst` is
+ * `walkChain`'s order, so the first offender named is the newest one. A new slice after the review
+ * refuses; a review derived for the head handoff sits at the head and becomes the governing review,
+ * which clears the refusal, so the message names that as the next step. No override applies.
+ */
+async function checkMembersAfterReviewAreFixups(
+  dir: string,
+  handoffId: string,
+  review: { id: string; sha: string },
+  membersNewestFirst: readonly ChainMember[],
+): Promise<DispatchResult<null>> {
+  for (const member of membersNewestFirst) {
+    let afterReview: boolean;
+    try {
+      await execFile('git', ['merge-base', '--is-ancestor', member.commitSha, review.sha], { cwd: dir });
+      afterReview = false; // at or before the review
+    } catch (err) {
+      // `merge-base --is-ancestor` exits 1 for "not an ancestor" (i.e. after the review); any other failure is a git error.
+      if ((err as { code?: unknown }).code !== 1) {
+        return fail('ADMISSION_FAILED', `Failed to compare ${member.commitSha} with ${review.sha} in ${dir}.`, err);
+      }
+      afterReview = true;
+    }
+    if (!afterReview) continue;
+    if ((member.handoff.fixup_context ?? '').trim() !== '') continue;
+    return fail(
+      'ADMISSION_FAILED',
+      `${member.commitSha} (${member.hoId}) is a new slice, not a fix-up — it carries no fixup_context, so review ${review.id} (reviewed_sha ${review.sha}) never saw this delivery. Run derive-review for ${handoffId} and dispatch the review — a review derived for the head handoff becomes the governing review. An override cannot merge it.`,
+      { commitSha: member.commitSha, hoId: member.hoId, reviewId: review.id, reviewedSha: review.sha },
+    );
   }
   return ok(null);
 }
@@ -804,6 +843,12 @@ export async function mergeDelivery(opts: MergeDeliveryOpts): Promise<DispatchRe
   if (!chain.ok) return chain;
   const members = chain.data.membersNewestFirst;
   const reviewCount = finishedReviews.filter((r) => members.some((m) => r.handoff.base_ref === `dispatch/${m.hoId}`)).length;
+
+  // 4a. Only a fix-up may follow the governing review — a new slice after it refuses, no override applies.
+  if (reviewedSha !== undefined) {
+    const fixupCheck = await checkMembersAfterReviewAreFixups(dir, handoff_id, { id: reviewId, sha: reviewedSha }, members);
+    if (!fixupCheck.ok) return fixupCheck;
+  }
 
   // 4b. One judgment per review finding on the chain — nothing is written yet. An unfinished review
   // has no findings to judge, and a finished one is never skipped, so deriving another review hides nothing.

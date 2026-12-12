@@ -202,7 +202,7 @@ async function branchExists(dir: string, branchName: string): Promise<boolean> {
   return stdout.trim() !== '';
 }
 
-function makeImplementHO(id: string, title: string, workItem: string): string {
+function makeImplementHO(id: string, title: string, workItem: string, fixupContext?: string): string {
   return [
     '---',
     'schema_version: 1',
@@ -218,6 +218,7 @@ function makeImplementHO(id: string, title: string, workItem: string): string {
     'status: draft',
     `work_item: "${workItem}"`,
     'base_ref:',
+    ...(fixupContext !== undefined ? [`fixup_context: ${JSON.stringify(fixupContext)}`] : []),
     '---',
     '',
     `# ${id}: ${title}`,
@@ -1691,7 +1692,7 @@ describe('mergeDelivery over a fix-up chain', () => {
       repoDir,
       {
         'wiki/handoffs/HO-0001.md': makeImplementHO('HO-0001', 'Implement thing', 'WK-0001'),
-        'wiki/handoffs/HO-0002.md': makeImplementHO('HO-0002', 'Fix thing', 'WK-0001'),
+        'wiki/handoffs/HO-0002.md': makeImplementHO('HO-0002', 'Fix thing', 'WK-0001', 'fix the review finding'),
         'wiki/handoffs/HO-0003.md': makeReviewHO('HO-0003', 'Code review: the first delivery', 'dispatch/HO-0001', 'WK-0001'),
         'wiki/handoffs/HO-0003.response.md': makeReviewResponse('no_findings', 'HO-0001', false),
         ...(opts.headReview === true
@@ -1818,6 +1819,58 @@ describe('mergeDelivery over a fix-up chain', () => {
     expect(await branchExists(repoDir, 'dispatch/HO-0001')).toBe(true);
     expect(await branchExists(repoDir, 'dispatch/HO-0002')).toBe(false);
   });
+
+  it('refuses a slice delivered after the governing review (no fixup_context), with or without an override', async () => {
+    await writeAndCommit(
+      repoDir,
+      {
+        'wiki/handoffs/HO-0001.md': makeImplementHO('HO-0001', 'Implement thing', 'WK-0001'),
+        'wiki/handoffs/HO-0002.md': makeImplementHO('HO-0002', 'Another slice', 'WK-0001'),
+        'wiki/handoffs/HO-0003.md': makeReviewHO('HO-0003', 'Code review: the first delivery', 'dispatch/HO-0001', 'WK-0001'),
+        'wiki/handoffs/HO-0003.response.md': makeReviewResponse('no_findings', 'HO-0001', false),
+      },
+      'add implement + review HOs',
+    );
+    await createDeliveryBranch(repoDir, 'HO-0001');
+    await createDeliveryBranch(repoDir, 'HO-0002', { 'slice.ts': 'export const slice = 1;\n' }, 'dispatch/HO-0001');
+    const sliceSha = (await execFile('git', ['rev-parse', 'dispatch/HO-0002'], { cwd: repoDir })).stdout.trim();
+    const before = await headSha(repoDir);
+    for (const override of [undefined, { reason: 'please', actor: 'operator', surface: 'api' as const }]) {
+      const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0002', ...(override ? { override } : {}) });
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('ADMISSION_FAILED');
+      expect(result.message).toContain(sliceSha);
+      expect(result.message).toContain('HO-0002');
+      expect(result.message).toContain('HO-0003');
+      expect(result.message).toContain('derive-review');
+    }
+    expect(await headSha(repoDir)).toBe(before);
+    expect(await branchExists(repoDir, 'dispatch/HO-0002')).toBe(true);
+  });
+
+  it('merges a slice delivered after the governing review once a review derived for the head covers it', async () => {
+    await writeAndCommit(
+      repoDir,
+      {
+        'wiki/handoffs/HO-0001.md': makeImplementHO('HO-0001', 'Implement thing', 'WK-0001'),
+        'wiki/handoffs/HO-0002.md': makeImplementHO('HO-0002', 'Another slice', 'WK-0001'),
+        'wiki/handoffs/HO-0003.md': makeReviewHO('HO-0003', 'Code review: the first delivery', 'dispatch/HO-0001', 'WK-0001'),
+        'wiki/handoffs/HO-0003.response.md': makeReviewResponse('no_findings', 'HO-0001', false),
+        'wiki/handoffs/HO-0004.md': makeReviewHO('HO-0004', 'Code review: the second slice', 'dispatch/HO-0002', 'WK-0001'),
+        'wiki/handoffs/HO-0004.response.md': makeReviewResponse('no_findings', 'HO-0002', false),
+      },
+      'add implement + review HOs',
+    );
+    await createDeliveryBranch(repoDir, 'HO-0001');
+    await createDeliveryBranch(repoDir, 'HO-0002', { 'slice.ts': 'export const slice = 1;\n' }, 'dispatch/HO-0001');
+    const sliceSha = (await execFile('git', ['rev-parse', 'dispatch/HO-0002'], { cwd: repoDir })).stdout.trim();
+    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0002' });
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
+    expect(result.data).toMatchObject({ mergedBranch: 'dispatch/HO-0002', reviewId: 'HO-0004', mergedSha: sliceSha });
+    await execFile('git', ['cat-file', '-e', 'HEAD:slice.ts'], { cwd: repoDir });
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -1922,7 +1975,7 @@ describe('mergeDelivery judgments', () => {
 
   it('merges a finding judged fix when a fix-up delivery follows the review', async () => {
     await setupReviewed(makeReviewResponse('changes_requested', 'HO-0001', true));
-    await writeAndCommit(repoDir, { 'wiki/handoffs/HO-0003.md': makeImplementHO('HO-0003', 'Fix thing', 'WK-0001') }, 'add fix-up HO');
+    await writeAndCommit(repoDir, { 'wiki/handoffs/HO-0003.md': makeImplementHO('HO-0003', 'Fix thing', 'WK-0001', 'fix the review finding') }, 'add fix-up HO');
     await createDeliveryBranch(repoDir, 'HO-0003', { 'fix.ts': 'export const fix = 1;\n' }, 'dispatch/HO-0001');
     const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0003', judgments: [{ finding: 'F1', judgment: 'fix' }] });
     expect(result.ok).toBe(true);
@@ -2016,7 +2069,7 @@ describe('mergeDelivery judgments', () => {
       repoDir,
       {
         'wiki/handoffs/HO-0001.md': makeImplementHO('HO-0001', 'Implement thing', 'WK-0001'),
-        'wiki/handoffs/HO-0002.md': makeImplementHO('HO-0002', 'Fix thing', 'WK-0001'),
+        'wiki/handoffs/HO-0002.md': makeImplementHO('HO-0002', 'Fix thing', 'WK-0001', 'fix the review finding'),
         'wiki/handoffs/HO-0003.md': makeReviewHO('HO-0003', 'Code review: first', 'dispatch/HO-0001', 'WK-0001'),
         'wiki/handoffs/HO-0003.response.md': makeReviewResponse('changes_requested', 'HO-0001', true),
         'wiki/handoffs/HO-0004.md': makeReviewHO('HO-0004', 'Code review: fix-up', 'dispatch/HO-0002', 'WK-0001'),

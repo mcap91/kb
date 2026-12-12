@@ -107,7 +107,7 @@ say) is refused at dispatch, same as any other handoff.
 | `base_sha` / `base_wiki_sha` | string | Authoring-time commit stamps — see "Base Drift Gate" |
 | `slice` | string | Slice row id (e.g. `s1`) of the work item's `## Slices` table this HO was generated from; set by `create-handoff --wk --slice`; required for `mode: implement`, and admission refuses an `implement` HO whose `slice` is not a row of its work item |
 | `reviewed_run` | string | Run id a `code_review` HO targets. Must be a dispatch run id (`RUN-<uuid>`); anything else is `BAD_RECORD` at parse |
-| `reviewed_sha` | string | Delivery-branch commit a derived `code_review` HO was derived for (full sha; anything else is `BAD_RECORD` at parse). Dispatch refuses unless `base_ref` resolves to it; `merge-delivery` accepts a head past it only when every later commit is a dispatch implement delivery |
+| `reviewed_sha` | string | Delivery-branch commit a derived `code_review` HO was derived for (full sha; anything else is `BAD_RECORD` at parse). Dispatch refuses unless `base_ref` resolves to it; `merge-delivery` accepts a head past it only when every later commit is a fix-up delivery |
 | `web` | boolean | Default `false`. Never allowed for `code_review`/`redteam` |
 | `credentials` | string[] | Names from `wiki/.dispatch/profiles.json`. Mutually exclusive with `web: true` |
 | `data_mounts` / `export_mounts` | string[] | Absolute host paths *outside* the repo root, bound `ro` / `rw` into the jail. Must already exist. Or a host-config reference — `host:<name>` or `host:<name>/<sub path>` — naming a root declared in this host's `host.json` `mounts` table; admission resolves it to an absolute path before the same rules apply, and committed files keep the literal `host:` text (see "Host config"). Absolute entries are deprecated: a later change refuses them, so write new handoffs in the `host:` form |
@@ -1051,7 +1051,8 @@ Preconditions (checked in order, fail-closed):
    it.
 2. Review evidence: the governing review is the newest finished `code_review` HO whose `base_ref` is
    `dispatch/<id>` for any member of the chain, the head included. A fix-up delivery on top of a
-   reviewed delivery needs no new review. A review is finished when its response doc exists, records a run
+   reviewed delivery needs no new review. A new slice on top of a reviewed delivery does (precondition 4).
+   A review is finished when its response doc exists, records a run
    that completed (`outcome: delivered`), and holds a valid block or a non-empty report. A review that
    was derived and never finished (no response doc, a run that did not complete, a response doc with none
    of the evidence stamps, or an empty report) is ignored for governing and judging, so it never forces
@@ -1073,6 +1074,12 @@ Preconditions (checked in order, fail-closed):
    naming the commit sha and subject; derive a review for the new head. No override applies, because
    that code was never reviewed. A review with no `reviewed_sha` skips this check and refuses at step 7.
 4. Chain walk: every commit in `HEAD..dispatch/<handoff_id>` is a delivery of an implement handoff.
+   Only a fix-up may follow the governing review: once the review carries a `reviewed_sha`, every
+   chain member after it must carry a non-blank `fixup_context` — `create-handoff` writes that field
+   only for a fix-up. A new slice after the review refuses `ADMISSION_FAILED`, naming the commit, its
+   handoff, the review and its `reviewed_sha`, and names the next step: run `derive-review` for the
+   head handoff and dispatch the review — a review derived for the head handoff becomes the governing
+   review. No override applies.
 5. Judgments (see below). Checked after the chain is walked and before anything is committed.
 6. Working tree clean within the merge's change set — not repo-wide. Any staged path
    (the index differs from HEAD) refuses outright, listing the staged paths: git aborts any merge
@@ -1207,8 +1214,8 @@ orchestrator merges the chain    → merge-delivery on the last HO, with a judgm
 
 The review audits the delivered code. Its findings advise the orchestrator; the review outcome does not
 block a merge by itself. The merge is refused while a finding has no judgment, while a `fix` judgment has
-no implement delivery after the review, while the chain has no finished review, or while the host
-validation of the last delivery is not green.
+no implement delivery after the review, while the chain has no finished review, while a slice was
+delivered after the review, or while the host validation of the last delivery is not green.
 Each fix adds a test that fails before the fix and passes after it. `derive-review` on the fix-up HO then
 reviews only the fix-up; skip it only for a trivial fix-up. One budget covers every fix-up on a chain,
 review-driven or not: at most two; past that, the orchestrator stops and reports to the operator,
