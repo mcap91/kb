@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 
@@ -183,8 +182,7 @@ describe('kb-dispatch MCP instructions', () => {
 
   // Why: wiki record ids and slice references belong in the wiki, never in code, comments, docs or tests.
   it('contains no wiki record id and no slice reference in its own source', () => {
-    const selfPath = fileURLToPath(import.meta.url);
-    const selfSource = fs.readFileSync(selfPath, 'utf-8');
+    const selfSource = fs.readFileSync(__filename, 'utf-8');
     expect(selfSource).not.toMatch(/\b(WK|IN|DEC|SRC|PLN|VAL|AREA|HO)-\d{4}\b|\bslice s\d/);
   });
 });
