@@ -1,0 +1,304 @@
+/**
+ * A work item's unmerged dispatch chain: the commits the chain walk sees, which of the
+ * work item's slice rows they deliver, and the branch that holds every other unmerged
+ * branch of the same work item. Moved out of derive-review.ts (whose chain-walk and
+ * delivered-run lookups this module also carries) so create-handoff.ts can find a work
+ * item's chain head without importing derive-review.ts, which itself imports
+ * create-handoff.ts.
+ */
+import { execFile as execFileCb } from 'node:child_process';
+import { readFile, readdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+
+import { buildDependencyProjection, TERMINAL_PREDECESSOR_STATUSES, type DependencyProjection, type SliceRow } from '@kb/wiki-core';
+
+import type { DispatchResult } from './errors.js';
+import { ok, fail } from './errors.js';
+import { parseHandoff, type Handoff } from './ho.js';
+import { isRunId } from './paths.js';
+
+const execFile = promisify(execFileCb);
+
+/** The only commit subject a chain member may carry. */
+export const DISPATCH_COMMIT_SUBJECT = /^dispatch: (HO-\d{4})$/;
+
+/** One commit in the reviewed chain, and the implement HO its subject names. */
+export interface ChainMember {
+  hoId: string;
+  commitSha: string;
+  parentSha: string;
+  handoff: Handoff;
+}
+
+/**
+ * Walk `HEAD..deliveryBranch` in the mother checkout — exactly the range `merge-delivery`
+ * merges (`mergeDelivery`'s `git merge <sha>` onto the current branch). Every commit must
+ * be linear (one parent — a merge commit refuses) with subject `dispatch: HO-XXXX`, whose
+ * named HO parses from disk with `mode: implement` (the wiki layer is read live, never from
+ * the commit's own git tree: a chained HO's own `.md` file is authored on the mother's
+ * current branch, never on the dispatch/ branches themselves). The newest commit must name
+ * `handoffId` itself. An empty range (already merged) refuses. Returns members newest-first
+ * (head first, then older) plus `rangeBase`, the parent of the oldest member's commit.
+ */
+export async function walkChain(
+  targetDir: string,
+  deliveryBranch: string,
+  handoffId: string,
+): Promise<DispatchResult<{ membersNewestFirst: ChainMember[]; rangeBase: string }>> {
+  let rangeOut: string;
+  try {
+    const { stdout } = await execFile('git', ['rev-list', '--topo-order', `HEAD..${deliveryBranch}`], { cwd: targetDir });
+    rangeOut = stdout;
+  } catch (err) {
+    return fail('BAD_RECORD', `Failed to compute the review chain range HEAD..${deliveryBranch} in ${targetDir}.`, err);
+  }
+  const shas = rangeOut
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  if (shas.length === 0) {
+    return fail(
+      'BAD_RECORD',
+      `Range HEAD..${deliveryBranch} is empty; ${deliveryBranch} carries no commit that is not already reachable from HEAD.`,
+    );
+  }
+
+  const members: ChainMember[] = [];
+  for (const commitSha of shas) {
+    let parentsLine: string;
+    let subject: string;
+    try {
+      const parentsOut = await execFile('git', ['log', '-1', '--format=%P', commitSha], { cwd: targetDir });
+      parentsLine = parentsOut.stdout.trim();
+      const subjectOut = await execFile('git', ['log', '-1', '--format=%s', commitSha], { cwd: targetDir });
+      subject = subjectOut.stdout.trim();
+    } catch (err) {
+      return fail('BAD_RECORD', `Failed to inspect commit ${commitSha} in range HEAD..${deliveryBranch}.`, err);
+    }
+
+    const parentShas = parentsLine.split(/\s+/).filter((p) => p.length > 0);
+    if (parentShas.length !== 1) {
+      return fail(
+        'BAD_RECORD',
+        `Commit ${commitSha} in range HEAD..${deliveryBranch} has ${parentShas.length} parents; the chain must be a linear sequence of dispatch deliveries, not a merge commit.`,
+      );
+    }
+
+    const subjectMatch = DISPATCH_COMMIT_SUBJECT.exec(subject);
+    if (!subjectMatch) {
+      return fail(
+        'BAD_RECORD',
+        `Commit ${commitSha} in range HEAD..${deliveryBranch} has subject "${subject}"; every commit in the chain must have the subject "dispatch: HO-XXXX".`,
+      );
+    }
+    const hoId = subjectMatch[1]!;
+
+    const memberPath = join(targetDir, 'wiki', 'handoffs', `${hoId}.md`);
+    const memberParsed = await parseHandoff(memberPath);
+    if (!memberParsed.ok) {
+      return fail(
+        'BAD_RECORD',
+        `Commit ${commitSha} in range HEAD..${deliveryBranch} names ${hoId}, whose handoff could not be parsed: ${memberParsed.message}`,
+      );
+    }
+    if (memberParsed.data.mode !== 'implement') {
+      return fail(
+        'BAD_RECORD',
+        `Commit ${commitSha} in range HEAD..${deliveryBranch} names ${hoId} (mode=${memberParsed.data.mode}); every member of the chain must be mode=implement.`,
+      );
+    }
+
+    members.push({ hoId, commitSha, parentSha: parentShas[0]!, handoff: memberParsed.data });
+  }
+
+  const newest = members[0]!;
+  if (newest.hoId !== handoffId) {
+    return fail(
+      'BAD_RECORD',
+      `The newest commit in range HEAD..${deliveryBranch} (${newest.commitSha}, ${newest.hoId}) is not ${handoffId}'s own delivery commit.`,
+    );
+  }
+
+  const rangeBase = members[members.length - 1]!.parentSha;
+  return ok({ membersNewestFirst: members, rangeBase });
+}
+
+/**
+ * The handoff's latest delivered run: the newest `completed_at` among its
+ * dispatch-minted run dirs whose state is schema 2, `outcome: delivered`, with
+ * a delivery branch. Unreadable run state is skipped. `undefined` when none.
+ */
+export async function latestDeliveredRun(targetDir: string, handoffId: string): Promise<string | undefined> {
+  let latestRunId: string | undefined;
+  const runsDir = join(targetDir, '.agent-runs', 'runs', handoffId);
+  let runIds: string[] = [];
+  try {
+    runIds = await readdir(runsDir);
+  } catch {
+    // No runs dir — no delivered run.
+  }
+  let latestCompletedAt = '';
+  for (const runId of runIds) {
+    if (!isRunId(runId)) continue; // not a dispatch-minted run dir; never stamped
+    try {
+      const stateRaw = await readFile(join(runsDir, runId, 'state.json'), 'utf-8');
+      const state = JSON.parse(stateRaw) as Record<string, unknown>;
+      if (state.schema_version !== 2) continue;
+      if (state.outcome !== 'delivered' || typeof state.branch !== 'string') continue;
+      const completedAt = typeof state.completed_at === 'string' ? state.completed_at : '';
+      if (completedAt > latestCompletedAt) {
+        latestCompletedAt = completedAt;
+        latestRunId = runId;
+      }
+    } catch {
+      // Skip unreadable run state
+    }
+  }
+  return latestRunId;
+}
+
+/** A branch name a chain head may carry: `dispatch/HO-NNNN`. */
+const DISPATCH_BRANCH = /^dispatch\/(HO-\d{4})$/;
+
+/** The work item's chain head: the unmerged `dispatch/` branch that contains every other one. */
+export interface WorkItemChainHead {
+  hoId: string;
+  branch: string;
+  sha: string;
+}
+
+/**
+ * The branches a work item's chain can be built on: every local `dispatch/HO-NNNN` branch
+ * not merged into `HEAD`, whose handoff (read live from `wiki/handoffs/<id>.md`, never from
+ * the branch's own tree) parses, is `mode: implement` and carries `work_item: wk`. A branch
+ * that fails any of those is skipped, never refused — it may belong to another work item, an
+ * abandoned attempt, or no handoff at all.
+ *
+ * No branch kept: `ok(null)`. One kept branch whose commit is a descendant of every other
+ * kept branch's commit is the head: `ok` with its id, branch and sha. Otherwise the work
+ * item has two unmerged attempts that do not contain each other: `fail('SLICE_NOT_READY', ...)`
+ * naming them, with `detail.reason` `two_chain_heads`.
+ */
+export async function findWorkItemChainHead(dir: string, wk: string): Promise<DispatchResult<WorkItemChainHead | null>> {
+  let listed: string;
+  try {
+    const { stdout } = await execFile(
+      'git',
+      ['for-each-ref', '--format=%(refname:short) %(objectname)', '--no-merged=HEAD', 'refs/heads/dispatch/'],
+      { cwd: dir },
+    );
+    listed = stdout;
+  } catch (err) {
+    return fail('LOOKUP_FAILED', `Failed to list unmerged dispatch/ branches in ${dir}.`, err);
+  }
+
+  const candidates: { branch: string; hoId: string; sha: string }[] = [];
+  for (const line of listed.split('\n').map((l) => l.trim()).filter((l) => l.length > 0)) {
+    const [branch, sha] = line.split(' ');
+    if (branch === undefined || sha === undefined) continue;
+    const match = DISPATCH_BRANCH.exec(branch);
+    if (!match) continue;
+    candidates.push({ branch, hoId: match[1]!, sha });
+  }
+
+  const kept: { branch: string; hoId: string; sha: string }[] = [];
+  for (const candidate of candidates) {
+    const parsed = await parseHandoff(join(dir, 'wiki', 'handoffs', `${candidate.hoId}.md`));
+    if (!parsed.ok) continue;
+    if (parsed.data.mode !== 'implement') continue;
+    if (parsed.data.work_item !== wk) continue;
+    kept.push(candidate);
+  }
+
+  if (kept.length === 0) return ok(null);
+  if (kept.length === 1) return ok({ hoId: kept[0]!.hoId, branch: kept[0]!.branch, sha: kept[0]!.sha });
+
+  let head: { branch: string; hoId: string; sha: string } | undefined;
+  for (const candidate of kept) {
+    let containsAllOthers = true;
+    for (const other of kept) {
+      if (other === candidate) continue;
+      try {
+        await execFile('git', ['merge-base', '--is-ancestor', other.sha, candidate.sha], { cwd: dir });
+      } catch (err) {
+        if ((err as { code?: unknown }).code === 1) {
+          containsAllOthers = false;
+          break;
+        }
+        return fail('LOOKUP_FAILED', `Failed to compare ${other.branch} (${other.sha}) with ${candidate.branch} (${candidate.sha}) in ${dir}.`, err);
+      }
+    }
+    if (containsAllOthers) {
+      head = candidate;
+      break;
+    }
+  }
+
+  if (head !== undefined) return ok({ hoId: head.hoId, branch: head.branch, sha: head.sha });
+
+  return fail(
+    'SLICE_NOT_READY',
+    `${wk} has two unmerged dispatch/ branches that do not contain each other: ${kept.map((c) => c.branch).join(', ')}. ` +
+      `A work item has one chain. Next step: delete the branch of the abandoned attempt (git branch -D <branch>) and retry.`,
+    { reason: 'two_chain_heads', branches: kept.map((c) => c.branch) },
+  );
+}
+
+/** The chain-member fields `sliceChainState` needs: a work-item id, a slice row id, and whether it is a fix-up. */
+export interface SliceDeliveryMember {
+  hoId: string;
+  handoff: Pick<Handoff, 'work_item' | 'slice' | 'fixup_context'>;
+}
+
+export interface SliceChainState {
+  /** The delivering handoff id per row id, for rows a member delivered. */
+  deliveredBy: Map<string, string>;
+  /** Ids of required rows (not done, not terminal) that are not delivered, in table order. */
+  undelivered: string[];
+  /** Rows that are not required and that no member delivered — the rows this chain does not ship. */
+  notRequired: { id: string; status: string }[];
+  /** The dependency-readiness projection over the work item's rows, with a delivered row's status read as `done`. */
+  projection: DependencyProjection;
+}
+
+/**
+ * Pure (no I/O): which of a work item's slice rows a chain of members has delivered. A row is
+ * delivered when a member's handoff names it (`work_item` equal to `wk`, `slice` equal to the
+ * row id, blank `fixup_context`), or when the row's own status is `done`. A row is not required
+ * when its status is `done` or a `TERMINAL_PREDECESSOR_STATUSES` value. Does not depend on the
+ * order of `members`.
+ */
+export function sliceChainState(
+  rows: readonly SliceRow[],
+  members: readonly SliceDeliveryMember[],
+  wk: string,
+): SliceChainState {
+  const deliveredBy = new Map<string, string>();
+  for (const member of members) {
+    if (member.handoff.work_item !== wk) continue;
+    if (member.handoff.slice === undefined) continue;
+    if ((member.handoff.fixup_context ?? '').trim() !== '') continue;
+    if (!deliveredBy.has(member.handoff.slice)) deliveredBy.set(member.handoff.slice, member.hoId);
+  }
+
+  const undelivered: string[] = [];
+  const notRequired: { id: string; status: string }[] = [];
+  for (const row of rows) {
+    const delivered = deliveredBy.has(row.id) || row.status === 'done';
+    const required = row.status !== 'done' && !TERMINAL_PREDECESSOR_STATUSES.has(row.status);
+    if (required && !delivered) undelivered.push(row.id);
+    if (!required && !deliveredBy.has(row.id)) notRequired.push({ id: row.id, status: row.status });
+  }
+
+  const projection = buildDependencyProjection(
+    rows.map((row) => ({
+      id: row.id,
+      depends_on: row.depends_on,
+      blocks: [],
+      status: deliveredBy.has(row.id) || row.status === 'done' ? 'done' : row.status,
+    })),
+  );
+
+  return { deliveredBy, undelivered, notRequired, projection };
+}

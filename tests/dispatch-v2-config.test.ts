@@ -70,6 +70,7 @@ describe('errors.ts — V2_REFUSAL_CODES', () => {
       'WORK_ITEM_NOT_FOUND',
       'CLAUDE_PERMISSION_PROBE_FAILED',
       'BASE_DRIFT',
+      'SLICE_NOT_READY',
       'UNCOMMITTED_READ_FIRST',
       'REVIEWED_SHA_MISMATCH',
       'NO_MODEL_DEFAULT',

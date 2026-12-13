@@ -24,6 +24,7 @@ import type { CreateHandoffInput } from '../packages/dispatch-core/src/types.js'
 import { probeWikiSource } from '../packages/dispatch-core/src/wiki-source.js';
 import { SLICE_ID, sliceWorkItemText, writeSliceWorkItem } from './helpers/slice-fixture.js';
 import { writeHostConfig } from './helpers/host-config-fixture.js';
+import { makeDeliveredHead } from './helpers/delivered-head.js';
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', args, { cwd }).toString().trim();
@@ -381,15 +382,19 @@ describe('createHandoff stamping (WK-0152)', () => {
   });
 
   // Why: chained HOs are exempt from the gate, so they carry no stamp.
+  // A slice chains on the work item's last unmerged delivery; code sets base_ref now,
+  // so the caller no longer passes it — give the work item a real delivered head instead.
   it('writes no stamp for a chained HO', async () => {
     initRepo(repo);
     commitAll(repo, 'init');
-    const created = await createHandoff(handoffOpts(repo, { base_ref: 'dispatch/HO-0001' }));
+    const head = await makeDeliveredHead({ dir: repo, hoId: 'HO-0001', workItem: 'WK-9152', slice: SLICE_ID });
+    const created = await createHandoff(handoffOpts(repo));
     expect(created.ok).toBe(true);
     if (!created.ok) return;
     const parsed = await parseHandoff(created.data.handoffPath);
     expect(parsed.ok).toBe(true);
     if (!parsed.ok) return;
+    expect(parsed.data.base_ref).toBe(head.branch);
     expect(parsed.data.base_sha).toBeUndefined();
   });
 

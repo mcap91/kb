@@ -365,6 +365,9 @@ describe('dispatch', () => {
         validation: 'npm run typecheck && npm test',
         write_scope: ['packages/dispatch-core/src/'],
       });
+      // With no base_ref, the row's files are looked up in the working tree.
+      await mkdir(join(repoRoot, 'packages', 'dispatch-core', 'src'), { recursive: true });
+      await writeFile(join(repoRoot, 'packages', 'dispatch-core', 'src', 'placeholder.ts'), 'export {};\n');
 
       const result = await createHandoff({
         dir: repoRoot,
@@ -375,7 +378,6 @@ describe('dispatch', () => {
         web: true,
         credentials: ['GITHUB_TOKEN'],
         data_mounts: ['/data/models'],
-        base_ref: 'main',
         vars: ['DEBUG=1'],
       });
 
@@ -397,7 +399,6 @@ describe('dispatch', () => {
       expect(parsed.data.web).toBe(true);
       expect(parsed.data.credentials).toEqual(['GITHUB_TOKEN']);
       expect(parsed.data.data_mounts).toEqual(['/data/models']);
-      expect(parsed.data.base_ref).toBe('main');
       expect(parsed.data.read_first).toEqual(['packages/dispatch-core/src/', 'wiki/issues/WK-0003.md']);
       expect(parsed.data.vars).toEqual(['DEBUG=1']);
       expect(parsed.data.work_item).toBe('WK-0003');

@@ -12,6 +12,9 @@ import { ok, fail } from './errors.js';
 import { FIXUP_FINDINGS_HEADING } from './assemble.js';
 import { checkWriteScopeEntryShape, readFirstEntryExists } from './admission.js';
 import { parseHandoff } from './ho.js';
+import { evidenceForDelivery, readValidationEvidence, validationEvidencePath, type ValidationEvidence } from './host-validation.js';
+import { loadValidationRegistry } from './repo-config.js';
+import { findWorkItemChainHead, latestDeliveredRun, sliceChainState, walkChain } from './work-item-chain.js';
 import { probeWikiSource } from './wiki-source.js';
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
@@ -239,6 +242,23 @@ const FIXUP_ACCEPTANCE_ITEM =
 
 const SLICE_DERIVED_FIELDS = ['write_scope', 'read_first', 'objective', 'acceptance', 'validation'] as const;
 
+/** Message fragments for a blocked slice row: a `blocked_by` reason per entry, or its depends_on cycle. */
+function describeBlockedRow(
+  node: { id: string; blocked_by: { id: string; reason: string }[] },
+  diagnostics: readonly { code: string; ids: string[] }[],
+): string[] {
+  if (node.blocked_by.length > 0) {
+    return node.blocked_by.map((b) => {
+      if (b.reason === 'unsatisfied') return `${b.id} has no delivery in the work item's chain`;
+      if (b.reason === 'terminal_predecessor') return `${b.id}'s status is closed, so it will never be delivered`;
+      return `${b.id}: no such row`;
+    });
+  }
+  const cycle = diagnostics.find((d) => d.code === 'cycle' && d.ids.includes(node.id));
+  if (cycle) return [`a depends_on cycle: ${cycle.ids.join(' -> ')}`];
+  return [];
+}
+
 /**
  * Resolves `wk` + `slice` into full explicit options: `write_scope` and
  * `validation` from the slice row, `read_first` = the row's files that exist
@@ -325,6 +345,87 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
     return fail('MISSING_FIELD', `${wk} has no slice "${slice}"; its slices are: ${slices.data.map((candidate) => candidate.id).join(', ')}.`);
   }
 
+  let codeBaseRef: string | undefined;
+  if (!isFixup) {
+    const head = await findWorkItemChainHead(targetDir, wk);
+    if (!head.ok) return head;
+    codeBaseRef = head.data ? `dispatch/${head.data.hoId}` : undefined;
+
+    const callerBaseRef = input.base_ref && input.base_ref !== '' ? input.base_ref : undefined;
+    if (callerBaseRef !== undefined && callerBaseRef !== codeBaseRef) {
+      return fail(
+        'INVALID_HANDOFF',
+        `code sets the base of a slice: ${
+          codeBaseRef !== undefined
+            ? `base_ref would be ${codeBaseRef}`
+            : `${wk} has no unmerged delivery, so the slice is built from HEAD and takes no base_ref`
+        }. Only a fix-up names a base_ref; got base_ref: ${callerBaseRef}.`,
+      );
+    }
+
+    const chainResult = head.data ? await walkChain(targetDir, head.data.branch, head.data.hoId) : null;
+    if (chainResult !== null && !chainResult.ok) return chainResult;
+    const membersNewestFirst = chainResult !== null ? chainResult.data.membersNewestFirst : [];
+
+    const chainState = sliceChainState(slices.data, membersNewestFirst, wk);
+    const node = chainState.projection.nodes.find((candidate) => candidate.id === slice);
+    if (node !== undefined && node.state === 'blocked') {
+      const reasons = describeBlockedRow(node, chainState.projection.diagnostics);
+      return fail(
+        'SLICE_NOT_READY',
+        `Slice ${slice} of ${wk} is not ready: ${reasons.join('; ')}. Next step: build ${node.blocked_by[0]?.id ?? 'the blocking row'} first; for a cycle, correct depends_on in the record.`,
+        { reason: 'dependency_undelivered', blocked_by: node.blocked_by },
+      );
+    }
+
+    if (head.data !== null) {
+      const headHoId = head.data.hoId;
+      const headSha = head.data.sha;
+      const headBranch = head.data.branch;
+      const runId = await latestDeliveredRun(targetDir, headHoId);
+      if (runId === undefined) {
+        return fail(
+          'SLICE_NOT_READY',
+          `Slice ${slice} of ${wk} chains on ${headHoId}'s last delivery, but this machine holds no delivered run of ${headHoId}, so its host validation can be neither read nor produced. This needs the operator.`,
+          { reason: 'no_head_evidence' },
+        );
+      }
+      const pathCheck = validationEvidencePath(targetDir, headHoId, runId);
+      if (!pathCheck.ok) return pathCheck;
+      const stored = await readValidationEvidence(pathCheck.data);
+      let evidence: ValidationEvidence;
+      if (stored.ok && stored.data !== null && stored.data.delivery_sha === headSha) {
+        evidence = stored.data;
+      } else {
+        const registry = await loadValidationRegistry(targetDir);
+        if (!registry.ok) return registry;
+        const produced = await evidenceForDelivery({
+          dir: targetDir,
+          handoffId: headHoId,
+          runId,
+          deliveryBranch: headBranch,
+          deliverySha: headSha,
+          registry: registry.data,
+        });
+        if (!produced.ok) {
+          return fail(
+            'SLICE_NOT_READY',
+            `Slice ${slice} of ${wk} chains on ${headHoId}, but its host validation evidence could not be produced: ${produced.message}`,
+            { reason: 'no_head_evidence' },
+          );
+        }
+        evidence = produced.data;
+      }
+      if (evidence.outcome !== 'pass') {
+        return fail(
+          'SLICE_NOT_READY',
+          `Slice ${slice} of ${wk} chains on ${headHoId}, whose last delivery's host validation failed. Next step: dispatch a fix-up of it (base_ref: dispatch/${headHoId} with fixup_context).`,
+          { reason: 'head_not_green' },
+        );
+      }
+    }
+  }
+
   const objective = readSection(wkText, 'Objective');
   if (!objective) {
     return fail('MISSING_FIELD', `${wkRelativePath} has no "## Objective" text to derive the objective from.`);
@@ -379,9 +480,10 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
     return fail('MISSING_FIELD', `Slice ${slice} of ${wk} has an empty validation cell.`);
   }
 
+  const effectiveBaseRef = isFixup ? (input.base_ref ?? null) : (codeBaseRef ?? null);
   const existing: string[] = [];
   for (const file of row.write_scope) {
-    if (await readFirstEntryExists(file, input.base_ref ?? null, targetDir)) existing.push(file);
+    if (await readFirstEntryExists(file, effectiveBaseRef, targetDir)) existing.push(file);
   }
 
   return ok({
@@ -396,6 +498,7 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
     acceptance,
     validation: [row.validation],
     ...fixupGrants,
+    base_ref: isFixup ? input.base_ref : codeBaseRef,
   });
 }
 

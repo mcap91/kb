@@ -123,7 +123,8 @@ Command Options:
     --data-mounts <csv>      Optional data mount paths, comma-separated
     --export-mounts <csv>    Optional export mount paths, comma-separated
     --runtime-envs <csv>     Optional runtime env root paths, comma-separated (implement-mode only)
-    --base-ref <ref>         Optional base ref (branch/commit) for the worker
+    --base-ref <ref>         Base ref: a fix-up's dispatch/<id>, or the base of a handoff with explicit
+                             fields; code sets the base of a slice
     --fixup-context <text>   Optional review findings (or red-test failure) a fix-up handoff repairs, any length; needs --base-ref dispatch/<id>.
                              On an implement handoff they are the task of the fix-up; they grant no write scope or other authority.
                              ${FIXUP_AUTHORING_RULES}

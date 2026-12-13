@@ -16,7 +16,9 @@ import { FIXUP_FINDINGS_HEADING } from '../packages/dispatch-core/src/assemble.j
 import { createHandoff } from '../packages/dispatch-core/src/create-handoff.js';
 import { parseHandoff } from '../packages/dispatch-core/src/ho.js';
 import type { CreateHandoffInput } from '../packages/dispatch-core/src/types.js';
+import { readValidationEvidence, validationEvidencePath } from '../packages/dispatch-core/src/host-validation.js';
 import { tools } from '../packages/dispatch-mcp/src/tools.js';
+import { makeDeliveredHead } from './helpers/delivered-head.js';
 
 const ROOT = resolve(process.cwd());
 const TSX = resolve(ROOT, 'node_modules/.bin/tsx');
@@ -62,7 +64,7 @@ const TWO_SLICE_TABLE = [
   '| id | title | write_scope | depends_on | validation | status |',
   '|----|-------|-------------|------------|------------|--------|',
   '| s1 | First slice | src/existing.ts, src/brand-new.ts | | npm test | todo |',
-  '| s2 | Second slice | src/other.ts | s1 | npm run typecheck | todo |',
+  '| s2 | Second slice | src/other.ts | | npm run typecheck | todo |',
   '',
 ].join('\n');
 
@@ -602,25 +604,28 @@ describe('createHandoff from a slice row', () => {
   });
 
   // Why: a chained clone is cut from base_ref, so a row file only on main is invisible to the worker.
+  // A slice chains on the work item's last unmerged delivery; code sets base_ref, the
+  // caller no longer passes it, so HO-0001 must be a real delivered head (not a bare branch ref).
   it('leaves a row file that exists only on main out of read_first of a chained slice handoff', async () => {
     await setup(wkText(TWO_SLICES));
-    git(repo, 'branch', 'dispatch/HO-0001');
-    git(repo, 'checkout', '-q', 'dispatch/HO-0001');
-    await writeRepoFile('src/on-branch.ts', 'export {};\n');
-    git(repo, 'add', '-A');
-    git(repo, 'commit', '-m', 'branch file');
-    git(repo, 'checkout', '-q', '-');
-    git(repo, 'branch', '-f', 'dispatch/HO-0001', 'dispatch/HO-0001');
+    await makeDeliveredHead({
+      dir: repo,
+      hoId: 'HO-0001',
+      workItem: WK_ID,
+      slice: 's1',
+      files: { 'src/on-branch.ts': 'export {};\n' },
+    });
     await writeRepoFile('src/main-only.ts', 'export {};\n');
     git(repo, 'add', '-A');
     git(repo, 'commit', '-m', 'main file');
     await writeRepoFile(`wiki/issues/${WK_ID}.md`, wkText(TWO_SLICES.replace('src/other.ts |', 'src/other.ts, src/main-only.ts, src/on-branch.ts |')));
     git(repo, 'add', '-A');
     git(repo, 'commit', '-m', 'row');
-    const created = await createHandoff(input({ slice: 's2', base_ref: 'dispatch/HO-0001' }));
+    const created = await createHandoff(input({ slice: 's2' }));
     if (!created.ok) throw new Error(created.message);
     const parsed = await parseHandoff(created.data.handoffPath);
     if (!parsed.ok) throw new Error(parsed.message);
+    expect(parsed.data.base_ref).toBe('dispatch/HO-0001');
     expect(parsed.data.read_first).toEqual(['src/other.ts', 'src/on-branch.ts', `wiki/issues/${WK_ID}.md`]);
   });
 });
@@ -705,9 +710,10 @@ describe('createHandoff from a slice row — fix-up and drift', () => {
     ]);
   });
 
+  // A bare `dispatch/HO-0001` branch with no handoff file is no longer a valid
+  // base_ref for a non-fixup slice call; drop base_ref so both calls build the first slice fresh.
   it('writes the same objective and acceptance as a first build when fixup_context is blank', async () => {
-    git(repo, 'branch', 'dispatch/HO-0001');
-    const base = { dir: repo, subject: 'kb:dispatch', allowed_agents: ['claude'], wk: WK_ID, slice: 's1', base_ref: 'dispatch/HO-0001' };
+    const base = { dir: repo, subject: 'kb:dispatch', allowed_agents: ['claude'], wk: WK_ID, slice: 's1' };
     const plain = await createHandoff(base);
     const blank = await createHandoff({ ...base, fixup_context: ' \n ' });
     if (!plain.ok || !blank.ok) throw new Error('create failed');
@@ -958,4 +964,277 @@ describe('createHandoff from a slice row — fix-up and drift', () => {
       timeout_secs: 900,
     });
   });
+});
+
+describe('createHandoff chains a slice on the work item\'s last delivery', () => {
+  let repo: string;
+
+  const CHAIN_WK = 'WK-9301';
+  const CHAIN_SLICES = [
+    '## Slices',
+    '',
+    '| id | title | write_scope | depends_on | validation | status |',
+    '|----|-------|-------------|------------|------------|--------|',
+    '| s1 | First slice | src/one.ts | | npm test | todo |',
+    '| s2 | Second slice | src/two.ts | s1 | npm test | todo |',
+    '',
+    '### Slice s1',
+    '',
+    'Build the first slice.',
+    '',
+    '#### Acceptance',
+    '',
+    '- [ ] The first slice is done',
+    '',
+    '### Slice s2',
+    '',
+    'Build the second slice.',
+    '',
+    '#### Acceptance',
+    '',
+    '- [ ] The second slice is done',
+    '',
+  ].join('\n');
+
+  const CYCLE_WK = 'WK-9302';
+  const CYCLE_SLICES = [
+    '## Slices',
+    '',
+    '| id | title | write_scope | depends_on | validation | status |',
+    '|----|-------|-------------|------------|------------|--------|',
+    '| s1 | First slice | src/one.ts | s2 | npm test | todo |',
+    '| s2 | Second slice | src/two.ts | s1 | npm test | todo |',
+    '',
+    '### Slice s1',
+    '',
+    'Build the first slice.',
+    '',
+    '#### Acceptance',
+    '',
+    '- [ ] The first slice is done',
+    '',
+    '### Slice s2',
+    '',
+    'Build the second slice.',
+    '',
+    '#### Acceptance',
+    '',
+    '- [ ] The second slice is done',
+    '',
+  ].join('\n');
+
+  function chainWkText(id: string, slicesSection: string): string {
+    return [
+      '---',
+      `id: "${id}"`,
+      'title: "Chain fixture work item"',
+      'type: feature',
+      'status: todo',
+      '---',
+      '',
+      `# ${id}: Chain fixture work item`,
+      '',
+      '## Objective',
+      '',
+      'Make the fixture do the thing.',
+      '',
+      '## Acceptance criteria',
+      '',
+      '- [ ] The thing is done',
+      '',
+      slicesSection,
+    ].join('\n');
+  }
+
+  async function setupChainRepo(id: string, slicesSection: string): Promise<void> {
+    await mkdir(join(repo, 'wiki', '.dispatch'), { recursive: true });
+    const boot = await bootstrap({ dir: repo, repo: 'test/repo' });
+    if (!boot.ok) throw new Error(boot.message);
+    await mkdir(join(repo, 'wiki', 'issues'), { recursive: true });
+    await writeFile(join(repo, 'wiki', 'issues', `${id}.md`), chainWkText(id, slicesSection));
+    await mkdir(join(repo, 'src'), { recursive: true });
+    await writeFile(join(repo, 'src', 'one.ts'), 'export {};\n');
+    await writeFile(join(repo, 'src', 'two.ts'), 'export {};\n');
+    for (const args of [['init'], ['config', 'user.email', 't@example.com'], ['config', 'user.name', 'T'], ['add', '-A'], ['commit', '-m', 'init']]) {
+      git(repo, ...args);
+    }
+  }
+
+  async function registerValidationCommand(token: string): Promise<void> {
+    await mkdir(join(repo, 'wiki', '.dispatch'), { recursive: true });
+    await writeFile(
+      join(repo, 'wiki', '.dispatch', 'validation.json'),
+      JSON.stringify({
+        schema_version: 1,
+        setup: null,
+        commands: [{ name: 'check', argv: ['sh', '-c', `echo ${token}`], timeout_ms: 30_000 }],
+      }),
+    );
+  }
+
+  beforeEach(async () => {
+    repo = await mkdtemp(join(tmpdir(), 'kb-slice-chain-'));
+  });
+
+  afterEach(async () => {
+    await rm(repo, { recursive: true, force: true });
+  });
+
+  function chainInput(overrides: Partial<CreateHandoffInput> = {}): CreateHandoffInput {
+    return { dir: repo, subject: 'kb:dispatch', allowed_agents: ['claude'], wk: CHAIN_WK, slice: 's1', ...overrides };
+  }
+
+  it('the first slice gets no base_ref', async () => {
+    await setupChainRepo(CHAIN_WK, CHAIN_SLICES);
+    const created = await createHandoff(chainInput({ slice: 's1' }));
+    if (!created.ok) throw new Error(created.message);
+    const parsed = await parseHandoff(created.data.handoffPath);
+    if (!parsed.ok) throw new Error(parsed.message);
+    expect(parsed.data.base_ref).toBeNull();
+  });
+
+  it('a later slice gets dispatch/<head> with no base_ref passed, a passed base_ref equal to that value is accepted, and a different one refuses INVALID_HANDOFF naming it', async () => {
+    await setupChainRepo(CHAIN_WK, CHAIN_SLICES);
+    const head = await makeDeliveredHead({ dir: repo, hoId: 'HO-0001', workItem: CHAIN_WK, slice: 's1' });
+
+    const chained = await createHandoff(chainInput({ slice: 's2' }));
+    if (!chained.ok) throw new Error(chained.message);
+    const parsedChained = await parseHandoff(chained.data.handoffPath);
+    if (!parsedChained.ok) throw new Error(parsedChained.message);
+    expect(parsedChained.data.base_ref).toBe(head.branch);
+
+    const equal = await createHandoff(chainInput({ slice: 's2', base_ref: head.branch }));
+    expect(equal.ok).toBe(true);
+
+    const different = await createHandoff(chainInput({ slice: 's2', base_ref: 'dispatch/HO-9999' }));
+    expect(different.ok).toBe(false);
+    if (different.ok) return;
+    expect(different.error).toBe('INVALID_HANDOFF');
+    expect(different.message).toContain(head.branch);
+  });
+
+  it('a slice whose depends_on row is undelivered refuses SLICE_NOT_READY and names the row', async () => {
+    await setupChainRepo(CHAIN_WK, CHAIN_SLICES);
+    const created = await createHandoff(chainInput({ slice: 's2' }));
+    expect(created.ok).toBe(false);
+    if (created.ok) return;
+    expect(created.error).toBe('SLICE_NOT_READY');
+    expect(created.message).toContain('s1');
+  });
+
+  it('a depends_on cycle refuses SLICE_NOT_READY', async () => {
+    await setupChainRepo(CYCLE_WK, CYCLE_SLICES);
+    const created = await createHandoff({ dir: repo, subject: 'kb:dispatch', allowed_agents: ['claude'], wk: CYCLE_WK, slice: 's1' });
+    expect(created.ok).toBe(false);
+    if (created.ok) return;
+    expect(created.error).toBe('SLICE_NOT_READY');
+  });
+
+  it('a head whose stored evidence says fail refuses SLICE_NOT_READY with reason head_not_green and no handoff file is written', async () => {
+    await setupChainRepo(CHAIN_WK, CHAIN_SLICES);
+    await makeDeliveredHead({ dir: repo, hoId: 'HO-0001', workItem: CHAIN_WK, slice: 's1', storedEvidence: 'fail' });
+    const before = await readdir(join(repo, 'wiki', 'handoffs'));
+    const created = await createHandoff(chainInput({ slice: 's2' }));
+    expect(created.ok).toBe(false);
+    if (created.ok) return;
+    expect(created.error).toBe('SLICE_NOT_READY');
+    expect((created.detail as { reason: string }).reason).toBe('head_not_green');
+    expect(await readdir(join(repo, 'wiki', 'handoffs'))).toEqual(before);
+  });
+
+  it('a head with no delivered run refuses SLICE_NOT_READY with reason no_head_evidence', async () => {
+    await setupChainRepo(CHAIN_WK, CHAIN_SLICES);
+    await makeDeliveredHead({ dir: repo, hoId: 'HO-0001', workItem: CHAIN_WK, slice: 's1', hasDeliveredRun: false, storedEvidence: 'none' });
+    const created = await createHandoff(chainInput({ slice: 's2' }));
+    expect(created.ok).toBe(false);
+    if (created.ok) return;
+    expect(created.error).toBe('SLICE_NOT_READY');
+    expect((created.detail as { reason: string }).reason).toBe('no_head_evidence');
+  });
+
+  it('a fix-up call on a red head is created as before', async () => {
+    await setupChainRepo(CHAIN_WK, CHAIN_SLICES);
+    const head = await makeDeliveredHead({ dir: repo, hoId: 'HO-0001', workItem: CHAIN_WK, slice: 's1', storedEvidence: 'fail' });
+    const fixup = await createHandoff({
+      dir: repo, subject: 'kb:dispatch', allowed_agents: ['claude'], wk: CHAIN_WK, slice: 's1',
+      base_ref: head.branch, fixup_context: 'F1: fix the red test',
+    });
+    expect(fixup.ok).toBe(true);
+    if (!fixup.ok) return;
+    const parsed = await parseHandoff(fixup.data.handoffPath);
+    if (!parsed.ok) throw new Error(parsed.message);
+    expect(parsed.data.base_ref).toBe(head.branch);
+    expect(parsed.data.fixup_context).toBe('F1: fix the red test');
+  });
+
+  it('a call outside a git repository still refuses LOOKUP_FAILED', async () => {
+    await mkdir(join(repo, 'wiki', '.dispatch'), { recursive: true });
+    const boot = await bootstrap({ dir: repo, repo: 'test/repo' });
+    if (!boot.ok) throw new Error(boot.message);
+    await mkdir(join(repo, 'wiki', 'issues'), { recursive: true });
+    await writeFile(join(repo, 'wiki', 'issues', `${CHAIN_WK}.md`), chainWkText(CHAIN_WK, CHAIN_SLICES));
+    await mkdir(join(repo, 'src'), { recursive: true });
+    await writeFile(join(repo, 'src', 'one.ts'), 'export {};\n');
+    const created = await createHandoff(chainInput({ slice: 's1' }));
+    expect(created.ok).toBe(false);
+    if (created.ok) return;
+    expect(created.error).toBe('LOOKUP_FAILED');
+  });
+
+  // The following three tests pin when a validation command runs: a stored result for the
+  // head commit is read and never run again (pass or fail), and a head with no stored result
+  // is validated once. The command runs inside the host jail, so its output is only visible
+  // through the committed evidence file, read back with readValidationEvidence.
+  const TOKEN = 'KB_SLICE_CHAIN_VALIDATION_TOKEN';
+
+  it('a stored passing evidence for the head is read, never re-run: the evidence file is byte-identical and the slice is created', async () => {
+    await setupChainRepo(CHAIN_WK, CHAIN_SLICES);
+    await registerValidationCommand(TOKEN);
+    const head = await makeDeliveredHead({ dir: repo, hoId: 'HO-0001', workItem: CHAIN_WK, slice: 's1', storedEvidence: 'pass' });
+    const evidencePath = validationEvidencePath(repo, head.hoId, head.runId);
+    if (!evidencePath.ok) throw new Error(evidencePath.message);
+    const before = await readFile(evidencePath.data, 'utf-8');
+    expect(before).not.toContain(TOKEN);
+
+    const created = await createHandoff(chainInput({ slice: 's2' }));
+    expect(created.ok).toBe(true);
+
+    const after = await readFile(evidencePath.data, 'utf-8');
+    expect(after).toBe(before);
+  }, 30_000);
+
+  it('a stored failing evidence for the head is read, never re-run: the call refuses head_not_green and the evidence file is byte-identical', async () => {
+    await setupChainRepo(CHAIN_WK, CHAIN_SLICES);
+    await registerValidationCommand(TOKEN);
+    const head = await makeDeliveredHead({ dir: repo, hoId: 'HO-0001', workItem: CHAIN_WK, slice: 's1', storedEvidence: 'fail' });
+    const evidencePath = validationEvidencePath(repo, head.hoId, head.runId);
+    if (!evidencePath.ok) throw new Error(evidencePath.message);
+    const before = await readFile(evidencePath.data, 'utf-8');
+    expect(before).not.toContain(TOKEN);
+
+    const created = await createHandoff(chainInput({ slice: 's2' }));
+    expect(created.ok).toBe(false);
+    if (created.ok) return;
+    expect(created.error).toBe('SLICE_NOT_READY');
+    expect((created.detail as { reason: string }).reason).toBe('head_not_green');
+
+    const after = await readFile(evidencePath.data, 'utf-8');
+    expect(after).toBe(before);
+  }, 30_000);
+
+  it('no stored evidence for the head produces it once: the file holds the token and the slice is created', async () => {
+    await setupChainRepo(CHAIN_WK, CHAIN_SLICES);
+    await registerValidationCommand(TOKEN);
+    const head = await makeDeliveredHead({ dir: repo, hoId: 'HO-0001', workItem: CHAIN_WK, slice: 's1', storedEvidence: 'none' });
+
+    const created = await createHandoff(chainInput({ slice: 's2' }));
+    expect(created.ok).toBe(true);
+
+    const evidencePath = validationEvidencePath(repo, head.hoId, head.runId);
+    if (!evidencePath.ok) throw new Error(evidencePath.message);
+    const evidence = await readValidationEvidence(evidencePath.data);
+    if (!evidence.ok) throw new Error(evidence.message);
+    if (evidence.data === null) throw new Error('expected evidence to be produced');
+    expect(evidence.data.commands[0]?.stdout_tail).toContain(TOKEN);
+  }, 30_000);
 });

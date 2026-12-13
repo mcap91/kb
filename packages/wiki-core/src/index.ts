@@ -206,7 +206,8 @@ export {
 export type { BodyTableRow, SliceSection } from './body-table.js';
 
 // Dependency readiness projection (WK-0115: ready/blocked/done + cycle detection)
-export { buildDependencyProjection } from './deps.js';
+export { buildDependencyProjection, TERMINAL_PREDECESSOR_STATUSES } from './deps.js';
+export type { DependencyNode, DependencyProjection } from './deps.js';
 
 // View generation
 export { generate } from './generate.js';

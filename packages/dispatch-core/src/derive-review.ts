@@ -36,7 +36,7 @@
  * from Slice 1.
  */
 import { execFile as execFileCb } from 'node:child_process';
-import { readFile, readdir, writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 
@@ -45,122 +45,16 @@ import { allocate } from '@kb/wiki-core';
 import { readFirstEntryExists } from './admission.js';
 import { hostPathRoots, redactHostPaths } from './commit-artifacts.js';
 import { commitExists, readFinishedChainReviews } from './chain-reviews.js';
-import { parseHandoff, type Handoff } from './ho.js';
+import { parseHandoff } from './ho.js';
 import { renderHandoff } from './create-handoff.js';
 import type { CreateHandoffOpts } from './types.js';
 import type { DispatchResult } from './errors.js';
 import { ok, fail } from './errors.js';
 import { evidenceForDelivery, renderValidationEvidence, type ValidationEvidence } from './host-validation.js';
-import { isRunId } from './paths.js';
 import { loadValidationRegistry } from './repo-config.js';
+import { DISPATCH_COMMIT_SUBJECT, latestDeliveredRun, walkChain, type ChainMember } from './work-item-chain.js';
 
 const execFile = promisify(execFileCb);
-
-/** WK-0270 Specification 1: the only commit subject a chain member may carry. */
-export const DISPATCH_COMMIT_SUBJECT = /^dispatch: (HO-\d{4})$/;
-
-/** One commit in the reviewed chain, and the implement HO its subject names. */
-export interface ChainMember {
-  hoId: string;
-  commitSha: string;
-  parentSha: string;
-  handoff: Handoff;
-}
-
-/**
- * WK-0270 Specification 1: walk `HEAD..deliveryBranch` in the mother checkout —
- * exactly the range `merge-delivery` merges (`mergeDelivery`'s `git merge <sha>`
- * onto the current branch). Every commit must be linear (one parent — a merge
- * commit refuses) with subject `dispatch: HO-XXXX`, whose named HO parses from
- * disk with `mode: implement` (the wiki layer is read live, never from the
- * commit's own git tree: a chained HO's own `.md` file is authored on the
- * mother's current branch, never on the dispatch/ branches themselves). The
- * newest commit must name `handoffId` itself. An empty range (already merged)
- * refuses. Returns members newest-first (head first, then older) plus
- * `rangeBase`, the parent of the oldest member's commit.
- */
-export async function walkChain(
-  targetDir: string,
-  deliveryBranch: string,
-  handoffId: string,
-): Promise<DispatchResult<{ membersNewestFirst: ChainMember[]; rangeBase: string }>> {
-  let rangeOut: string;
-  try {
-    const { stdout } = await execFile('git', ['rev-list', '--topo-order', `HEAD..${deliveryBranch}`], { cwd: targetDir });
-    rangeOut = stdout;
-  } catch (err) {
-    return fail('BAD_RECORD', `Failed to compute the review chain range HEAD..${deliveryBranch} in ${targetDir}.`, err);
-  }
-  const shas = rangeOut
-    .split('\n')
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0);
-  if (shas.length === 0) {
-    return fail(
-      'BAD_RECORD',
-      `Range HEAD..${deliveryBranch} is empty; ${deliveryBranch} carries no commit that is not already reachable from HEAD.`,
-    );
-  }
-
-  const members: ChainMember[] = [];
-  for (const commitSha of shas) {
-    let parentsLine: string;
-    let subject: string;
-    try {
-      const parentsOut = await execFile('git', ['log', '-1', '--format=%P', commitSha], { cwd: targetDir });
-      parentsLine = parentsOut.stdout.trim();
-      const subjectOut = await execFile('git', ['log', '-1', '--format=%s', commitSha], { cwd: targetDir });
-      subject = subjectOut.stdout.trim();
-    } catch (err) {
-      return fail('BAD_RECORD', `Failed to inspect commit ${commitSha} in range HEAD..${deliveryBranch}.`, err);
-    }
-
-    const parentShas = parentsLine.split(/\s+/).filter((p) => p.length > 0);
-    if (parentShas.length !== 1) {
-      return fail(
-        'BAD_RECORD',
-        `Commit ${commitSha} in range HEAD..${deliveryBranch} has ${parentShas.length} parents; the chain must be a linear sequence of dispatch deliveries, not a merge commit.`,
-      );
-    }
-
-    const subjectMatch = DISPATCH_COMMIT_SUBJECT.exec(subject);
-    if (!subjectMatch) {
-      return fail(
-        'BAD_RECORD',
-        `Commit ${commitSha} in range HEAD..${deliveryBranch} has subject "${subject}"; every commit in the chain must have the subject "dispatch: HO-XXXX".`,
-      );
-    }
-    const hoId = subjectMatch[1]!;
-
-    const memberPath = join(targetDir, 'wiki', 'handoffs', `${hoId}.md`);
-    const memberParsed = await parseHandoff(memberPath);
-    if (!memberParsed.ok) {
-      return fail(
-        'BAD_RECORD',
-        `Commit ${commitSha} in range HEAD..${deliveryBranch} names ${hoId}, whose handoff could not be parsed: ${memberParsed.message}`,
-      );
-    }
-    if (memberParsed.data.mode !== 'implement') {
-      return fail(
-        'BAD_RECORD',
-        `Commit ${commitSha} in range HEAD..${deliveryBranch} names ${hoId} (mode=${memberParsed.data.mode}); every member of the chain must be mode=implement.`,
-      );
-    }
-
-    members.push({ hoId, commitSha, parentSha: parentShas[0]!, handoff: memberParsed.data });
-  }
-
-  const newest = members[0]!;
-  if (newest.hoId !== handoffId) {
-    return fail(
-      'BAD_RECORD',
-      `The newest commit in range HEAD..${deliveryBranch} (${newest.commitSha}, ${newest.hoId}) is not ${handoffId}'s own delivery commit.`,
-    );
-  }
-
-  const rangeBase = members[members.length - 1]!.parentSha;
-  return ok({ membersNewestFirst: members, rangeBase });
-}
 
 /**
  * WK-0270 Specification 2: the Objective, built only from identifiers (head
@@ -335,41 +229,6 @@ async function buildFilteredReadFirst(
   }
   return { readFirst, dropped };
 }
-
-/**
- * The handoff's latest delivered run: the newest `completed_at` among its
- * dispatch-minted run dirs whose state is schema 2, `outcome: delivered`, with
- * a delivery branch. Unreadable run state is skipped. `undefined` when none.
- */
-export async function latestDeliveredRun(targetDir: string, handoffId: string): Promise<string | undefined> {
-  let latestRunId: string | undefined;
-  const runsDir = join(targetDir, '.agent-runs', 'runs', handoffId);
-  let runIds: string[] = [];
-  try {
-    runIds = await readdir(runsDir);
-  } catch {
-    // No runs dir — no delivered run.
-  }
-  let latestCompletedAt = '';
-  for (const runId of runIds) {
-    if (!isRunId(runId)) continue; // not a dispatch-minted run dir; never stamped
-    try {
-      const stateRaw = await readFile(join(runsDir, runId, 'state.json'), 'utf-8');
-      const state = JSON.parse(stateRaw) as Record<string, unknown>;
-      if (state.schema_version !== 2) continue;
-      if (state.outcome !== 'delivered' || typeof state.branch !== 'string') continue;
-      const completedAt = typeof state.completed_at === 'string' ? state.completed_at : '';
-      if (completedAt > latestCompletedAt) {
-        latestCompletedAt = completedAt;
-        latestRunId = runId;
-      }
-    } catch {
-      // Skip unreadable run state
-    }
-  }
-  return latestRunId;
-}
-
 export interface DeriveReviewOpts {
   dir: string;
   handoff_id: string;

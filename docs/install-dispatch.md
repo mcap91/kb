@@ -274,7 +274,7 @@ for the full orchestration recipe):
 1. Create or reuse a `wiki/handoffs/HO-*.md` with `create-handoff`.
 2. Dispatch it; background mode returns `runId` and a `watch` command.
 3. Poll or wait for terminal status, then read `wiki/handoffs/HO-XXXX.response.md`.
-4. Repeat steps 1 to 3 for each slice of the work item; each later slice takes `base_ref: dispatch/<last HO of the chain>`.
+4. Repeat steps 1 to 3 for each slice of the work item; `create-handoff` chains each later slice on the last delivery.
 5. After the last slice, derive one `code_review` HO for the whole chain with `derive-review` on the last HO, dispatch it the same way, and read its response doc.
 6. Judge every finding, then merge the chain once with `merge-delivery` on the last HO.
 

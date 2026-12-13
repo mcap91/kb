@@ -39,6 +39,22 @@ exist at generation time (a new slice's files do not exist yet, and admission re
 `implement`; `work_item` and `slice` are recorded. `--subject` and `--allowed-agents` are still
 required.
 
+For a slice that is not a fix-up, `create-handoff` finds the work item's chain head itself: among
+unmerged `dispatch/` branches whose handoff is `mode: implement` and whose `work_item` matches, the one
+branch that contains every other such branch's commit. It sets `base_ref` to `dispatch/<that head's id>`
+when one exists, or no `base_ref` when the work item has no unmerged delivery; a caller-given `base_ref`
+is accepted only when it equals that value, and refused `INVALID_HANDOFF` otherwise. It then refuses
+`SLICE_NOT_READY` in four cases: `dependency_undelivered`, when a `depends_on` row of the slice has no
+delivery in the chain (or a `depends_on` cycle); `head_not_green`, when the chain head's last delivery's
+host validation did not pass; `no_head_evidence`, when this machine holds no delivered run of the head
+or its evidence cannot be produced; and `two_chain_heads`, when two unmerged branches of the work item do
+not contain each other (delete the abandoned attempt's branch and retry). A chain-head lookup outside a
+git repository, or one that otherwise cannot run, refuses `LOOKUP_FAILED`. The head's host validation
+evidence is read once from its stored file when that file is for the head's own commit — pass or fail, it
+is never run again — and produced once, the same way, when no such stored result exists. A fix-up call
+(`fixup_context` given) is unchanged by any of this: it keeps the caller's `base_ref` and runs none of
+these checks.
+
 `objective` and `acceptance` come from the slice's own section in the work item, a `### Slice <id>`
 heading that ends at the next heading of level 3 or higher. The text before its `#### Acceptance`
 heading is the task; the list items under it are the acceptance. The objective starts with one
@@ -1200,7 +1216,7 @@ client's resource-read tool (Claude Code: ReadMcpResourceTool; Codex: `read_mcp_
 first `create-handoff`.
 
 ```
-orchestrator authors HO          → create-handoff (--wk --slice; every implement handoff comes from a slice; each later slice adds base_ref: dispatch/<last HO of the chain>)
+orchestrator authors HO          → create-handoff (--wk --slice; every implement handoff comes from a slice; code chains each later slice on the last delivery)
 orchestrator dispatches          → dispatch + watch
 pipeline executes + delivers     → automatic
 pipeline validates the delivery  → host runs the repo's test suite, writes the `Host validation:` line (automatic, every implement delivery)
@@ -1242,6 +1258,7 @@ is the source list; a test fails if this table and that list disagree:
 | Host / prompt budget | `PREFLIGHT_FAILED`, `NO_ISOLATION_ROUTE`, `CLI_PATH_NOT_MOUNTABLE`, `CONTEXT_BUDGET_EXCEEDED` |
 | Worker-specific | `CLAUDE_PERMISSION_PROBE_FAILED` |
 | Concurrency | `ACTIVE_RUN_EXISTS` |
+| Slice chain (`create-handoff`) | `SLICE_NOT_READY` |
 | MCP server | `SERVER_STALE` |
 | Merge (`merge-delivery`) | `NO_VALIDATION_REGISTRY` |
 

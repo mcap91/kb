@@ -59,6 +59,8 @@ export type DispatchErrorCode =
   | 'MISSING_READ_FIRST'
   | 'BAD_BASE_REF'
   | 'BASE_DRIFT'
+  // --- v2 slice chain readiness (create-handoff) ---
+  | 'SLICE_NOT_READY'
   // --- v2 uncommitted declared inputs (WK-0272, DEC-0047 A2 R9) ---
   | 'UNCOMMITTED_READ_FIRST'
   // --- v2 derived review bound to its head (WK-0294, HO-0220 F2) ---
@@ -137,6 +139,7 @@ export const V2_REFUSAL_CODES = [
   'WORKER_TIMEOUT_EXCEEDS_CAP',
   'CLAUDE_PERMISSION_PROBE_FAILED',
   'BASE_DRIFT',
+  'SLICE_NOT_READY',
   'UNCOMMITTED_READ_FIRST',
   'REVIEWED_SHA_MISMATCH',
   'NO_MODEL_DEFAULT',

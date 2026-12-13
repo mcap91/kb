@@ -95,7 +95,7 @@ import { promisify } from 'node:util';
 
 import { porcelainPaths } from './admission.js';
 import { commitPaths, hostPathRoots, redactHostPaths } from './commit-artifacts.js';
-import { DISPATCH_COMMIT_SUBJECT, latestDeliveredRun, walkChain, type ChainMember } from './derive-review.js';
+import { DISPATCH_COMMIT_SUBJECT, latestDeliveredRun, walkChain, type ChainMember } from './work-item-chain.js';
 import { type Handoff } from './ho.js';
 import { commitExists, parseResponseDocFrontmatter, readChainReviews } from './chain-reviews.js';
 import type { DispatchResult } from './errors.js';

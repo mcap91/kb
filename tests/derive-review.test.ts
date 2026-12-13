@@ -31,7 +31,8 @@ import { checkAdmission } from '../packages/dispatch-core/src/admission.js';
 import { CANONICAL_CLONE_ROOT } from '../packages/dispatch-core/src/clone.js';
 import { createHandoff } from '../packages/dispatch-core/src/create-handoff.js';
 import type { CreateHandoffOpts } from '../packages/dispatch-core/src/types.js';
-import { deriveReview, walkChain } from '../packages/dispatch-core/src/derive-review.js';
+import { deriveReview } from '../packages/dispatch-core/src/derive-review.js';
+import { walkChain } from '../packages/dispatch-core/src/work-item-chain.js';
 import { validationEvidencePath } from '../packages/dispatch-core/src/host-validation.js';
 import { mergeDelivery } from '../packages/dispatch-core/src/merge-delivery.js';
 import { parseHandoff } from '../packages/dispatch-core/src/ho.js';
@@ -177,6 +178,16 @@ async function writeResponseDoc(tempDir: string, handoffId: string): Promise<voi
 
 function writeJson(path: string, value: unknown): Promise<void> {
   return writeFile(path, `${JSON.stringify(value, null, 2)}\n`, 'utf-8');
+}
+
+/**
+ * Such a chain (one HO's base_ref naming another work item's delivery branch) can no longer be
+ * authored through createHandoff: a slice's base_ref is code-derived from its own work item's
+ * chain. Fixtures that need one made before this rule write it into the file directly.
+ */
+async function patchBaseRef(handoffPath: string, baseRef: string): Promise<void> {
+  const text = await readFile(handoffPath, 'utf-8');
+  await writeFile(handoffPath, text.replace(/^base_ref:.*$/m, `base_ref: "${baseRef}"`), 'utf-8');
 }
 
 // Mirrors dispatch-surface.test.ts's writeV2State fixture (same v2 state.json shape).
@@ -523,8 +534,9 @@ describe('deriveReview — WK-0132 Slice 2', () => {
       execFileSync('git', ['commit', '-q', '-m', 'author A'], { cwd: tempDir });
       await deliverChainCommit(tempDir, a.data.handoffId, 'HEAD');
 
-      const b = await createFixtureHandoff({ ...bOpts, base_ref: `dispatch/${a.data.handoffId}` });
+      const b = await createFixtureHandoff(bOpts);
       if (!b.ok) throw new Error(b.message);
+      await patchBaseRef(b.data.handoffPath, `dispatch/${a.data.handoffId}`);
       await writeResponseDoc(tempDir, b.data.handoffId);
       execFileSync('git', ['add', '-A'], { cwd: tempDir });
       execFileSync('git', ['commit', '-q', '-m', 'author B'], { cwd: tempDir });
@@ -595,10 +607,10 @@ describe('deriveReview — WK-0132 Slice 2', () => {
           dir: tempDir,
           work_item: 'WK-0002',
           acceptance: ['AC-B1: b does y'],
-          base_ref: `dispatch/${a.data.handoffId}`,
         }),
       );
       if (!b.ok) throw new Error(b.message);
+      await patchBaseRef(b.data.handoffPath, `dispatch/${a.data.handoffId}`);
       await writeResponseDoc(tempDir, b.data.handoffId);
       execFileSync('git', ['add', '-A'], { cwd: tempDir });
       execFileSync('git', ['commit', '-q', '-m', 'author B'], { cwd: tempDir });
@@ -653,10 +665,10 @@ describe('deriveReview — WK-0132 Slice 2', () => {
           dir: tempDir,
           work_item: 'WK-0002',
           acceptance: ['AC-B1: b does y'],
-          base_ref: `dispatch/${a.data.handoffId}`,
         }),
       );
       if (!b.ok) throw new Error(b.message);
+      await patchBaseRef(b.data.handoffPath, `dispatch/${a.data.handoffId}`);
       await writeResponseDoc(tempDir, b.data.handoffId);
       execFileSync('git', ['add', '-A'], { cwd: tempDir });
       execFileSync('git', ['commit', '-q', '-m', 'author B'], { cwd: tempDir });

@@ -94,7 +94,8 @@ describe('kb-dispatch MCP instructions', () => {
 
   // Why: the loop must order the slices as one chain and one review after the last slice, not a review per slice.
   it('orders chained slices and one review after the last slice', () => {
-    expect(INSTRUCTIONS).toContain('each later slice adds `base_ref: dispatch/<last HO>`');
+    expect(INSTRUCTIONS).toContain('code chains each later slice on the last delivery');
+    expect(REFERENCE).toContain('do not pass `base_ref` for a slice (only a fix-up names one)');
     expect(INSTRUCTIONS).toContain('Chain the next slice only on green.');
     expect(INSTRUCTIONS).toContain('After the last slice: `derive-review` on the last HO');
     expect(INSTRUCTIONS).toContain('no review before that');
