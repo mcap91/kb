@@ -10,11 +10,11 @@ const orchestratorText = fs.readFileSync(path.join(repoRoot, 'contract/roles/orc
 const SLICES_RULE_PHRASE =
   'in a repo where dispatch is set up, every work item that will be built declares it, one row included; in a wiki-only repo it is optional';
 const SLICE_STATUS_SENTENCE =
-  '`status` reuses the WK status enum; the orchestrator sets a row to `done` after its slice merges (no tool writes it).';
+  '`status` reuses the WK status enum; the orchestrator sets each row to `done` after the chain merges (no tool writes it).';
 const PLANNER_SLICE_SIZE_SENTENCE =
-  'Keep each slice small enough that one code review covers it thoroughly; split a slice that is not.';
+  'Keep each work item small enough that one code review covers all its slices thoroughly; split a work item that is not into several work items.';
 const ORCHESTRATOR_SLICE_SIZE_SENTENCE =
-  'A slice is small enough for one code review to cover thoroughly; a slice that is not goes back to planning, it is not split by you.';
+  'A work item is small enough for one code review to cover all its slices thoroughly; a work item that is not goes back to planning, it is not split by you.';
 
 function countOccurrences(haystack: string, needle: string): number {
   return haystack.split(needle).length - 1;
@@ -33,17 +33,24 @@ describe('slices contract text', () => {
   });
 
   // Why: no tool writes a slice row's status, so the template must say the orchestrator sets it after the merge.
-  it('says the orchestrator sets a row status after its slice merges', () => {
+  it('says the orchestrator sets each row status after the chain merges', () => {
     expect(templateText).toContain(SLICE_STATUS_SENTENCE);
   });
 
   // Why: the planner must state the slice-size rule so a slice too big for one review is split before handoff.
   it('carries the slice-size rule in the planner role', () => {
     expect(plannerText).toContain(PLANNER_SLICE_SIZE_SENTENCE);
+    expect(plannerText).not.toContain('Keep each slice small enough that one code review covers it thoroughly; split a slice that is not.');
   });
 
   // Why: the orchestrator must send an over-large slice back to planning rather than split it itself.
   it('carries the slice-size rule in the orchestrator role', () => {
     expect(orchestratorText).toContain(ORCHESTRATOR_SLICE_SIZE_SENTENCE);
+    expect(orchestratorText).not.toContain('A slice is small enough for one code review to cover thoroughly; a slice that is not goes back to planning, it is not split by you.');
+  });
+
+  // Why: the slices are one build chain with one review, so the template must not call a slice a merge unit.
+  it('no longer calls a slice a merge unit', () => {
+    expect(templateText).not.toContain('merge units');
   });
 });

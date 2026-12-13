@@ -140,7 +140,7 @@ Five mode ceilings (DEC-0007 D4); a handoff may narrow a ceiling, never widen it
 regardless of what it attempts, and any stray mutation is discarded with a warning rather than fed
 into delivery.
 
-A work item's build chain is implement, code_review, merge. A redteam runs against a plan or spec
+A work item's build chain is implement (each slice in turn, chained on the last), one code_review of the whole chain, merge. A redteam runs against a plan or spec
 before the build, or on the operator's order; it is not a step of a build chain.
 
 ## Admission Gate
@@ -1187,7 +1187,9 @@ reported while the sweep goes on to the rest. The `cleanup` tool itself does not
 
 ### Orchestration Recipe
 
-The full dispatch loop with lifecycle tools. One slice of a work item is one handoff. Code runs the
+The full dispatch loop with lifecycle tools. One slice of a work item is one handoff. The slices of a
+work item form one chain of dispatch branches; one code review covers the whole chain after the last
+slice delivers, and the chain merges once. Code runs the
 gates; the orchestrator decides what is next.
 
 The kb-dispatch MCP server instructions carry only the loop. A client may deliver only the first 2,048
@@ -1198,18 +1200,19 @@ client's resource-read tool (Claude Code: ReadMcpResourceTool; Codex: `read_mcp_
 first `create-handoff`.
 
 ```
-orchestrator authors HO          → create-handoff (--wk --slice; every implement handoff comes from a slice)
+orchestrator authors HO          → create-handoff (--wk --slice; every implement handoff comes from a slice; each later slice adds base_ref: dispatch/<last HO of the chain>)
 orchestrator dispatches          → dispatch + watch
 pipeline executes + delivers     → automatic
 pipeline validates the delivery  → host runs the repo's test suite, writes the `Host validation:` line (automatic, every implement delivery)
 pipeline auto-commits artifacts  → automatic
 orchestrator reads result        → HO-XXXX.response.md (the orchestrator never runs tests)
-orchestrator derives review      → derive-review (reuses the delivery's evidence)
+orchestrator chains next slice   → back to the first line, on a green delivery; a red one gets a fix-up first
+orchestrator derives review      → derive-review on the last HO, once, after the last slice (reuses the delivery's evidence)
 orchestrator dispatches review   → dispatch + watch (same cycle)
 orchestrator judges each finding → fix | dismiss | defer (reason required for dismiss and defer)
 orchestrator sends one fix-up    → create-handoff (--wk --slice, base_ref: dispatch/<reviewed HO>, fixup_context = the findings to fix) + dispatch
 orchestrator reviews the fix-up  → derive-review on the fix-up HO (covers only the fix-up) + dispatch
-orchestrator merges the chain    → merge-delivery on the last HO, with a judgment for every finding of every review on the chain
+orchestrator merges the chain    → merge-delivery on the last HO, once, with a judgment for every finding of every review on the chain
 ```
 
 The review audits the delivered code. Its findings advise the orchestrator; the review outcome does not

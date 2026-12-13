@@ -92,6 +92,20 @@ describe('kb-dispatch MCP instructions', () => {
     expect(REFERENCE).toContain('`derive-review` covers only the commits it did not see');
   });
 
+  // Why: the loop must order the slices as one chain and one review after the last slice, not a review per slice.
+  it('orders chained slices and one review after the last slice', () => {
+    expect(INSTRUCTIONS).toContain('each later slice adds `base_ref: dispatch/<last HO>`');
+    expect(INSTRUCTIONS).toContain('Chain the next slice only on green.');
+    expect(INSTRUCTIONS).toContain('After the last slice: `derive-review` on the last HO');
+    expect(INSTRUCTIONS).toContain('no review before that');
+    expect(INSTRUCTIONS).not.toContain('3. `derive-review`, then `dispatch` the review HO.');
+    expect(REFERENCE).toContain('No slice is reviewed on its own before the last one delivers.');
+    expect(REFERENCE).toContain(
+      'Write each `### Slice` section as close to mechanical as possible: the functions to change and their exact new behavior, one test per acceptance item, every file the worker must read.',
+    );
+    expect(REFERENCE).not.toContain('independently reviewable');
+  });
+
   // Why: merge-delivery refuses a slice delivered after the governing review, so the reference must say only a fix-up may follow it.
   it('says only a fix-up may follow the review', () => {
     expect(REFERENCE).toContain('Only a fix-up may follow the review');
