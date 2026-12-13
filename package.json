@@ -13,7 +13,6 @@
     "dispatch:mcp": "node --import tsx packages/dispatch-mcp/src/server.ts",
     "graph": "node --import tsx packages/graph-explore/src/extract.ts",
     "setup:test-kb": "node scripts/setup-test-kb.mjs",
-    "eval": "node --import tsx eval/cli.ts",
     "check:lockfile": "node scripts/check-lockfile.mjs",
     "test": "vitest run",
     "typecheck": "tsc --build"
