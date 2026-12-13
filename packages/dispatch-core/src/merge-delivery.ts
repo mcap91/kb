@@ -43,6 +43,11 @@
  *   4. Chain walk: every commit in the range is a chain member (`walkChain`). Every chain member
  *      after the governing review's `reviewed_sha` must be a fix-up (its handoff carries
  *      `fixup_context`); a new slice after the review refuses, and no override applies.
+ *      Unconditionally (not only when the review carries a `reviewed_sha`): every slice row of the
+ *      chain members' work item(s) must have a delivery in the chain (`undeliveredSlices`); a
+ *      required row (not `done`, not a closed status) with no delivery refuses `SLICES_UNDELIVERED`,
+ *      naming each work item and its undelivered rows, and no override clears it. The result reports
+ *      `slicesNotRequired`, one entry per row the chain did not require, with that row's status.
  *   5. Judgments: every finding of every finished `code_review` on the chain that
  *      has a valid structured block (stamped in the response doc's
  *      `recovery_findings` frontmatter) needs exactly one judgment — `fix`,
@@ -95,7 +100,7 @@ import { promisify } from 'node:util';
 
 import { porcelainPaths } from './admission.js';
 import { commitPaths, hostPathRoots, redactHostPaths } from './commit-artifacts.js';
-import { DISPATCH_COMMIT_SUBJECT, latestDeliveredRun, walkChain, type ChainMember } from './work-item-chain.js';
+import { DISPATCH_COMMIT_SUBJECT, latestDeliveredRun, undeliveredSlices, walkChain, type ChainMember } from './work-item-chain.js';
 import { type Handoff } from './ho.js';
 import { commitExists, parseResponseDocFrontmatter, readChainReviews } from './chain-reviews.js';
 import type { DispatchResult } from './errors.js';
@@ -169,6 +174,8 @@ export interface MergeDeliveryResult {
   keptBranches: { branch: string; reason: string }[];
   /** Validation steps (setup included) the gating evidence holds; 0 now means no evidence gated the merge, which only happens under an override. */
   validationSteps: number;
+  /** Slice rows the chain did not require (status `done` or a closed status), with that row's status; empty when there is none. */
+  slicesNotRequired: { work_item: string; slice: string; status: string }[];
 }
 
 /** One finding of a review, as capture.ts stamps it into the response doc's `recovery_findings` frontmatter. */
@@ -850,7 +857,25 @@ export async function mergeDelivery(opts: MergeDeliveryOpts): Promise<DispatchRe
     if (!fixupCheck.ok) return fixupCheck;
   }
 
-  // 4b. One judgment per review finding on the chain — nothing is written yet. An unfinished review
+  // 4b. The chain merges once, with every slice row of its work item in it — unconditional, not
+  // only when the review carries a reviewed_sha. No override clears this; nothing is committed yet.
+  const undelivered = await undeliveredSlices(dir, members);
+  if (!undelivered.ok) return undelivered;
+  const stillUndelivered = undelivered.data.filter((entry) => entry.undelivered.length > 0);
+  if (stillUndelivered.length > 0) {
+    return fail(
+      'SLICES_UNDELIVERED',
+      `${stillUndelivered
+        .map((entry) => `${entry.work_item} has slice row(s) not yet delivered: ${entry.undelivered.join(', ')}`)
+        .join('; ')}. A chain merges once with every slice of its work item in it. Next step: build the row with create-handoff, or, when it will not be built, set its status in the record to done or a closed status.`,
+      undelivered.data,
+    );
+  }
+  const slicesNotRequired = undelivered.data.flatMap((entry) =>
+    entry.notRequired.map((row) => ({ work_item: entry.work_item, slice: row.slice, status: row.status })),
+  );
+
+  // 4c. One judgment per review finding on the chain — nothing is written yet. An unfinished review
   // has no findings to judge, and a finished one is never skipped, so deriving another review hides nothing.
   const chainFindings: { id: string; sha: string | undefined; outcome: string; findings: ReviewFinding[] }[] = [];
   for (const review of finishedReviews) {
@@ -975,6 +1000,7 @@ export async function mergeDelivery(opts: MergeDeliveryOpts): Promise<DispatchRe
     deletedBranches: branches.deleted,
     keptBranches: branches.kept,
     validationSteps: gate.evidence === null ? 0 : gate.evidence.commands.length + (gate.evidence.setup === null ? 0 : 1),
+    slicesNotRequired,
     ...(overrideRecord !== undefined ? { overrideRecord } : {}),
     ...(judgmentsRecord !== undefined ? { judgmentsRecord } : {}),
   });

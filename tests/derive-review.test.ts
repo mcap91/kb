@@ -21,7 +21,7 @@
  */
 import { describe, expect, it, beforeEach, afterEach } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -39,6 +39,7 @@ import { parseHandoff } from '../packages/dispatch-core/src/ho.js';
 import { loadValidationRegistry, validationRegistryFingerprint } from '../packages/dispatch-core/src/repo-config.js';
 import { SLICE_ID, sliceWorkItemText } from './helpers/slice-fixture.js';
 import { writeHostConfig } from './helpers/host-config-fixture.js';
+import { makeDeliveredHead } from './helpers/delivered-head.js';
 
 async function setupBootstrappedRepo(repoRoot: string): Promise<void> {
   // WK-0261: wiki/handoffs/ (and the handoff.md template) now ship only once
@@ -879,8 +880,123 @@ describe('deriveReview — WK-0132 Slice 2', () => {
       expect(result.ok).toBe(false);
       if (result.ok) return;
       expect(result.error).toBe('BAD_RECORD');
+
       expect(result.message).toContain(olderReview.data.handoffId);
       expect(result.message).toContain('mode=code_review');
+    });
+  });
+
+  describe('SLICES_UNDELIVERED: a code review covers the whole work item', () => {
+    const SLICES_WK = 'WK-9100';
+
+    /** Write `wiki/issues/<SLICES_WK>.md` with a `## Slices` table of the given rows (default status todo). */
+    async function writeSlicesWorkItem(rows: { id: string; status?: string }[]): Promise<void> {
+      const path = join(tempDir, 'wiki', 'issues', `${SLICES_WK}.md`);
+      await mkdir(join(tempDir, 'wiki', 'issues'), { recursive: true });
+      await writeFile(
+        path,
+        [
+          '---',
+          `id: "${SLICES_WK}"`,
+          'title: "Fixture work item"',
+          'type: feature',
+          'status: todo',
+          '---',
+          '',
+          `# ${SLICES_WK}: Fixture work item`,
+          '',
+          '## Slices',
+          '',
+          '| id | title | write_scope | depends_on | validation | status |',
+          '|----|-------|-------------|------------|------------|--------|',
+          ...rows.map((r) => `| ${r.id} | Fixture row | | | npm test | ${r.status ?? 'todo'} |`),
+          '',
+        ].join('\n'),
+        'utf-8',
+      );
+    }
+
+    /** The response doc a finished review leaves: frontmatter as capture.ts stamps it. */
+    async function finishReview(reviewId: string): Promise<void> {
+      await writeFile(
+        join(tempDir, 'wiki', 'handoffs', `${reviewId}.response.md`),
+        ['---', `handoff_id: ${reviewId}`, 'outcome: delivered', 'recovery_outcome: no_findings', 'recovery_valid: true', 'worker_report_chars: 500', '---', '', '# Response: Code review', ''].join(
+          '\n',
+        ),
+        'utf-8',
+      );
+    }
+
+    async function handoffFiles(): Promise<string[]> {
+      return (await readdir(join(tempDir, 'wiki', 'handoffs'))).sort();
+    }
+
+    it('a two-row work item with only the first row delivered refuses SLICES_UNDELIVERED, names the second row and writes no review handoff', async () => {
+      await writeSlicesWorkItem([{ id: 's1' }, { id: 's2' }]);
+      const head = await makeDeliveredHead({ dir: tempDir, hoId: 'HO-0001', workItem: SLICES_WK, slice: 's1' });
+      await writeResponseDoc(tempDir, head.hoId);
+      const before = await handoffFiles();
+
+      const result = await deriveReview({ dir: tempDir, handoff_id: head.hoId });
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('SLICES_UNDELIVERED');
+      expect(result.message).toContain(SLICES_WK);
+      expect(result.message).toContain('s2');
+
+      expect(await handoffFiles()).toEqual(before);
+    });
+
+    it('with both rows delivered the review derives with kind whole_chain', async () => {
+      await writeSlicesWorkItem([{ id: 's1' }, { id: 's2' }]);
+      const first = await makeDeliveredHead({ dir: tempDir, hoId: 'HO-0001', workItem: SLICES_WK, slice: 's1' });
+      await writeResponseDoc(tempDir, first.hoId);
+      const second = await makeDeliveredHead({ dir: tempDir, hoId: 'HO-0002', workItem: SLICES_WK, slice: 's2', fromRef: first.branch });
+      await writeResponseDoc(tempDir, second.hoId);
+
+      const result = await deriveReview({ dir: tempDir, handoff_id: second.hoId });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.data.kind).toBe('whole_chain');
+    });
+
+    it("with the second row's status cancelled, the review derives on the first row alone", async () => {
+      await writeSlicesWorkItem([{ id: 's1' }, { id: 's2', status: 'cancelled' }]);
+      const head = await makeDeliveredHead({ dir: tempDir, hoId: 'HO-0001', workItem: SLICES_WK, slice: 's1' });
+      await writeResponseDoc(tempDir, head.hoId);
+
+      const result = await deriveReview({ dir: tempDir, handoff_id: head.hoId });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.data.kind).toBe('whole_chain');
+    });
+
+    it('a fix-up after a finished whole-chain review still derives a fixup review', async () => {
+      await writeSlicesWorkItem([{ id: 's1' }, { id: 's2' }]);
+      const first = await makeDeliveredHead({ dir: tempDir, hoId: 'HO-0001', workItem: SLICES_WK, slice: 's1' });
+      await writeResponseDoc(tempDir, first.hoId);
+      const second = await makeDeliveredHead({ dir: tempDir, hoId: 'HO-0002', workItem: SLICES_WK, slice: 's2', fromRef: first.branch });
+      await writeResponseDoc(tempDir, second.hoId);
+
+      const wholeChainReview = await deriveReview({ dir: tempDir, handoff_id: second.hoId });
+      if (!wholeChainReview.ok) throw new Error(wholeChainReview.message);
+      expect(wholeChainReview.data.kind).toBe('whole_chain');
+      await finishReview(wholeChainReview.data.reviewId);
+
+      const fixup = await makeDeliveredHead({
+        dir: tempDir,
+        hoId: 'HO-0099',
+        workItem: SLICES_WK,
+        slice: 's2',
+        fromRef: second.branch,
+        handoffExtra: { fixup_context: 'fix the thing' },
+      });
+      await writeResponseDoc(tempDir, fixup.hoId);
+
+      const result = await deriveReview({ dir: tempDir, handoff_id: fixup.hoId });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.data.kind).toBe('fixup');
     });
   });
 

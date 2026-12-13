@@ -52,7 +52,7 @@ import type { DispatchResult } from './errors.js';
 import { ok, fail } from './errors.js';
 import { evidenceForDelivery, renderValidationEvidence, type ValidationEvidence } from './host-validation.js';
 import { loadValidationRegistry } from './repo-config.js';
-import { DISPATCH_COMMIT_SUBJECT, latestDeliveredRun, walkChain, type ChainMember } from './work-item-chain.js';
+import { DISPATCH_COMMIT_SUBJECT, latestDeliveredRun, undeliveredSlices, walkChain, type ChainMember } from './work-item-chain.js';
 
 const execFile = promisify(execFileCb);
 
@@ -305,6 +305,20 @@ export async function deriveReview(opts: DeriveReviewOpts): Promise<DispatchResu
   if (!chainResult.ok) return chainResult;
   const { membersNewestFirst, rangeBase } = chainResult.data;
   const membersOldestFirst = [...membersNewestFirst].reverse();
+
+  // A review covers the whole work item: every slice row must have a delivery in the chain first.
+  const undelivered = await undeliveredSlices(targetDir, membersNewestFirst);
+  if (!undelivered.ok) return undelivered;
+  const stillUndelivered = undelivered.data.filter((entry) => entry.undelivered.length > 0);
+  if (stillUndelivered.length > 0) {
+    return fail(
+      'SLICES_UNDELIVERED',
+      `${stillUndelivered
+        .map((entry) => `${entry.work_item} has slice row(s) not yet delivered: ${entry.undelivered.join(', ')}`)
+        .join('; ')}. A code review covers the whole work item and is derived only after its last slice delivers. Next step: build the named slice with create-handoff.`,
+      undelivered.data,
+    );
+  }
 
   let mergeTarget: string;
   try {

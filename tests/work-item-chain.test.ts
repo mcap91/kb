@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 
 import type { SliceRow } from '@kb/wiki-core';
 
-import { findWorkItemChainHead, sliceChainState, type SliceDeliveryMember } from '../packages/dispatch-core/src/work-item-chain.js';
+import { findWorkItemChainHead, sliceChainState, undeliveredSlices, type SliceDeliveryMember } from '../packages/dispatch-core/src/work-item-chain.js';
 
 function row(overrides: Partial<SliceRow> & { id: string }): SliceRow {
   return { title: 'Fixture row', write_scope: [], depends_on: [], validation: 'npm test', status: 'todo', ...overrides };
@@ -72,6 +72,110 @@ describe('sliceChainState', () => {
     const ready = sliceChainState(rows, [member('HO-0001', WK, 's1')], WK);
     const readyNode = ready.projection.nodes.find((n) => n.id === 's2')!;
     expect(readyNode.state).toBe('ready');
+  });
+});
+
+/** Write `wiki/issues/<wk>.md` with a `## Slices` table of the given rows (id + optional status, default todo). */
+async function writeWorkItem(dir: string, wk: string, rows: { id: string; status?: string }[]): Promise<void> {
+  const path = join(dir, 'wiki', 'issues', `${wk}.md`);
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(
+    path,
+    [
+      '---',
+      `id: "${wk}"`,
+      'title: "Fixture work item"',
+      'type: feature',
+      'status: todo',
+      '---',
+      '',
+      `# ${wk}: Fixture work item`,
+      '',
+      '## Slices',
+      '',
+      '| id | title | write_scope | depends_on | validation | status |',
+      '|----|-------|-------------|------------|------------|--------|',
+      ...rows.map((r) => `| ${r.id} | Fixture row | | | npm test | ${r.status ?? 'todo'} |`),
+      '',
+    ].join('\n'),
+    'utf-8',
+  );
+}
+
+describe('undeliveredSlices', () => {
+  let dir: string;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'kb-undelivered-'));
+  });
+
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it('a work item whose file does not exist requires nothing', async () => {
+    const result = await undeliveredSlices(dir, [member('HO-0001', WK, 's1')]);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data).toEqual([]);
+  });
+
+  it('a work item with no Slices table requires nothing', async () => {
+    const path = join(dir, 'wiki', 'issues', `${WK}.md`);
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(
+      path,
+      ['---', `id: "${WK}"`, 'title: "Fixture work item"', 'type: feature', 'status: todo', '---', '', `# ${WK}: Fixture work item`, ''].join('\n'),
+      'utf-8',
+    );
+    const result = await undeliveredSlices(dir, [member('HO-0001', WK, 's1')]);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data).toEqual([{ work_item: WK, undelivered: [], notRequired: [] }]);
+  });
+
+  it('a Slices table that does not parse is BAD_RECORD and the message names the file', async () => {
+    const path = join(dir, 'wiki', 'issues', `${WK}.md`);
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(
+      path,
+      [
+        '---',
+        `id: "${WK}"`,
+        'title: "Fixture work item"',
+        'type: feature',
+        'status: todo',
+        '---',
+        '',
+        `# ${WK}: Fixture work item`,
+        '',
+        '## Slices',
+        '',
+        '| id | title |',
+        '|----|-------|',
+        '| s1 | broken |',
+        '',
+      ].join('\n'),
+      'utf-8',
+    );
+    const result = await undeliveredSlices(dir, [member('HO-0001', WK, 's1')]);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('BAD_RECORD');
+    expect(result.message).toContain(`wiki/issues/${WK}.md`);
+  });
+
+  it('members of two work items give one entry per work item, each with its own undelivered rows', async () => {
+    await writeWorkItem(dir, 'WK-0001', [{ id: 's1' }, { id: 's2' }]);
+    await writeWorkItem(dir, 'WK-0002', [{ id: 's1' }, { id: 's2' }]);
+    const members = [member('HO-0002', 'WK-0002', 's2'), member('HO-0001', 'WK-0001', 's1')];
+    const result = await undeliveredSlices(dir, members);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data).toEqual([
+      { work_item: 'WK-0001', undelivered: ['s2'], notRequired: [] },
+      { work_item: 'WK-0002', undelivered: ['s1'], notRequired: [] },
+    ]);
   });
 });
 

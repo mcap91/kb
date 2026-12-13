@@ -861,6 +861,15 @@ already merged) refuses `BAD_RECORD`. A member already reachable from `HEAD` is 
 itself. The chain is computed against `HEAD` at derive time, so the merge target the Objective names is
 `HEAD`'s branch at that moment.
 
+**Every slice first.** Right after the chain walk succeeds, `undeliveredSlices` reads each distinct
+`work_item` among the chain members' handoffs from `wiki/issues/<work_item>.md` on disk, reads its
+`## Slices` table, and checks which rows the chain delivers. When any work item has a required row
+(not `done`, not a closed status) with no delivery in the chain, derivation refuses
+`SLICES_UNDELIVERED`, naming each work item with its undelivered rows: a code review covers the
+whole work item and is derived only after its last slice delivers. No review handoff is written.
+Next step: build the named slice with `create-handoff`. A fix-up after a finished whole-chain review
+still derives — every row is then delivered.
+
 **Objective and Expected Output (Specification 2).** Both are fixed sentences built only from
 identifiers — the head HO id, the delivery branch, `reviewed_sha`, the merge target, and one line per
 chain member (oldest first) naming its HO id, `work_item`, and single-commit range — never copied from
@@ -1095,7 +1104,15 @@ Preconditions (checked in order, fail-closed):
    only for a fix-up. A new slice after the review refuses `ADMISSION_FAILED`, naming the commit, its
    handoff, the review and its `reviewed_sha`, and names the next step: run `derive-review` for the
    head handoff and dispatch the review — a review derived for the head handoff becomes the governing
-   review. No override applies.
+   review. No override applies. Unconditionally (not only when the review
+   carries a `reviewed_sha`): `undeliveredSlices` reads each distinct work item among the chain
+   members' handoffs and its `## Slices` table, and checks which rows the chain delivers. When any
+   work item has a required row (not `done`, not a closed status) with no delivery in the chain, the
+   merge refuses `SLICES_UNDELIVERED`, naming each work item with its undelivered rows: a chain merges
+   once with every slice of its work item in it. Next step: build the row (`create-handoff`), or, when
+   it will not be built, set its status in the record to `done` or a closed status. No override
+   applies. The result reports `slicesNotRequired`, one entry per row the chain did not require
+   (status `done` or a closed status), each with its status; empty when there is none.
 5. Judgments (see below). Checked after the chain is walked and before anything is committed.
 6. Working tree clean within the merge's change set — not repo-wide. Any staged path
    (the index differs from HEAD) refuses outright, listing the staged paths: git aborts any merge
@@ -1258,7 +1275,7 @@ is the source list; a test fails if this table and that list disagree:
 | Host / prompt budget | `PREFLIGHT_FAILED`, `NO_ISOLATION_ROUTE`, `CLI_PATH_NOT_MOUNTABLE`, `CONTEXT_BUDGET_EXCEEDED` |
 | Worker-specific | `CLAUDE_PERMISSION_PROBE_FAILED` |
 | Concurrency | `ACTIVE_RUN_EXISTS` |
-| Slice chain (`create-handoff`) | `SLICE_NOT_READY` |
+| Slice chain (`create-handoff`, `derive-review`, `merge-delivery`) | `SLICE_NOT_READY`, `SLICES_UNDELIVERED` |
 | MCP server | `SERVER_STALE` |
 | Merge (`merge-delivery`) | `NO_VALIDATION_REGISTRY` |
 

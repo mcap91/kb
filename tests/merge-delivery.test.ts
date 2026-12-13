@@ -202,7 +202,7 @@ async function branchExists(dir: string, branchName: string): Promise<boolean> {
   return stdout.trim() !== '';
 }
 
-function makeImplementHO(id: string, title: string, workItem: string, fixupContext?: string): string {
+function makeImplementHO(id: string, title: string, workItem: string, fixupContext?: string, slice?: string): string {
   return [
     '---',
     'schema_version: 1',
@@ -218,6 +218,7 @@ function makeImplementHO(id: string, title: string, workItem: string, fixupConte
     'status: draft',
     `work_item: "${workItem}"`,
     'base_ref:',
+    ...(slice !== undefined ? [`slice: "${slice}"`] : []),
     ...(fixupContext !== undefined ? [`fixup_context: ${JSON.stringify(fixupContext)}`] : []),
     '---',
     '',
@@ -1901,6 +1902,120 @@ async function refusal(dir: string, handoffId: string, judgments?: Parameters<ty
   expect(await branchExists(dir, `dispatch/${handoffId}`)).toBe(true);
   return result.message;
 }
+
+/** Write `wiki/issues/<wk>.md` with a `## Slices` table of the given rows (default status todo); omit `rows` for no Slices table at all. */
+async function writeSlicesWorkItem(dir: string, wk: string, rows?: { id: string; status?: string }[]): Promise<void> {
+  const path = join(dir, 'wiki', 'issues', `${wk}.md`);
+  await mkdir(join(dir, 'wiki', 'issues'), { recursive: true });
+  await writeFile(
+    path,
+    [
+      '---',
+      `id: "${wk}"`,
+      'title: "Fixture work item"',
+      'type: feature',
+      'status: todo',
+      '---',
+      '',
+      `# ${wk}: Fixture work item`,
+      '',
+      ...(rows === undefined
+        ? []
+        : [
+            '## Slices',
+            '',
+            '| id | title | write_scope | depends_on | validation | status |',
+            '|----|-------|-------------|------------|------------|--------|',
+            ...rows.map((r) => `| ${r.id} | Fixture row | | | npm test | ${r.status ?? 'todo'} |`),
+            '',
+          ]),
+    ].join('\n'),
+    'utf-8',
+  );
+}
+
+describe('mergeDelivery: every slice row of the work item must be in the chain', () => {
+  /** HO-0001 (s1) delivered, HO-0002 (s2) delivered on top, HO-0003 reviews the whole chain. */
+  async function setupTwoRowChain(): Promise<void> {
+    await writeAndCommit(
+      repoDir,
+      {
+        'wiki/handoffs/HO-0001.md': makeImplementHO('HO-0001', 'Implement s1', 'WK-0001', undefined, 's1'),
+        'wiki/handoffs/HO-0002.md': makeImplementHO('HO-0002', 'Implement s2', 'WK-0001', undefined, 's2'),
+        'wiki/handoffs/HO-0003.md': makeReviewHO('HO-0003', 'Code review: the chain', 'dispatch/HO-0002', 'WK-0001'),
+        'wiki/handoffs/HO-0003.response.md': makeReviewResponse('no_findings', 'HO-0002', false),
+      },
+      'add implement + review HOs',
+    );
+    await createDeliveryBranch(repoDir, 'HO-0001');
+    await createDeliveryBranch(repoDir, 'HO-0002', { 'slice2.ts': 'export const slice2 = 1;\n' }, 'dispatch/HO-0001');
+  }
+
+  it('a reviewed two-row chain merges and slicesNotRequired is empty', async () => {
+    await writeSlicesWorkItem(repoDir, 'WK-0001', [{ id: 's1' }, { id: 's2' }]);
+    await setupTwoRowChain();
+
+    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0002' });
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
+    expect(result.data.slicesNotRequired).toEqual([]);
+  });
+
+  it('a third row added to the record after the review refuses SLICES_UNDELIVERED, names the row, and the branch is not merged', async () => {
+    await writeSlicesWorkItem(repoDir, 'WK-0001', [{ id: 's1' }, { id: 's2' }]);
+    await setupTwoRowChain();
+    await writeSlicesWorkItem(repoDir, 'WK-0001', [{ id: 's1' }, { id: 's2' }, { id: 's3' }]);
+
+    const before = await headSha(repoDir);
+    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0002' });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('SLICES_UNDELIVERED');
+    expect(result.message).toContain('WK-0001');
+    expect(result.message).toContain('s3');
+    expect(await headSha(repoDir)).toBe(before);
+    expect(await branchExists(repoDir, 'dispatch/HO-0002')).toBe(true);
+  });
+
+  it('an override does not clear the SLICES_UNDELIVERED refusal', async () => {
+    await writeSlicesWorkItem(repoDir, 'WK-0001', [{ id: 's1' }, { id: 's2' }]);
+    await setupTwoRowChain();
+    await writeSlicesWorkItem(repoDir, 'WK-0001', [{ id: 's1' }, { id: 's2' }, { id: 's3' }]);
+
+    const before = await headSha(repoDir);
+    const result = await mergeDelivery({
+      dir: repoDir,
+      handoff_id: 'HO-0002',
+      override: { reason: 'please', actor: 'operator', surface: 'api' },
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('SLICES_UNDELIVERED');
+    expect(await headSha(repoDir)).toBe(before);
+    expect(await branchExists(repoDir, 'dispatch/HO-0002')).toBe(true);
+  });
+
+  it('setting the third row to cancelled lets the merge pass, and slicesNotRequired holds that row with its status', async () => {
+    await writeSlicesWorkItem(repoDir, 'WK-0001', [{ id: 's1' }, { id: 's2' }]);
+    await setupTwoRowChain();
+    await writeSlicesWorkItem(repoDir, 'WK-0001', [{ id: 's1' }, { id: 's2' }, { id: 's3', status: 'cancelled' }]);
+
+    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0002' });
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
+    expect(result.data.slicesNotRequired).toEqual([{ work_item: 'WK-0001', slice: 's3', status: 'cancelled' }]);
+  });
+
+  it('a chain whose handoffs name a work item with no Slices table merges as before', async () => {
+    await writeSlicesWorkItem(repoDir, 'WK-0001');
+    await setupTwoRowChain();
+
+    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0002' });
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
+    expect(result.data.slicesNotRequired).toEqual([]);
+  });
+});
 
 describe('mergeDelivery judgments', () => {
   /** HO-0001 delivered; review HO-0002 of it reports `doc`. */

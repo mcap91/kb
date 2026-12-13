@@ -11,7 +11,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 
-import { buildDependencyProjection, TERMINAL_PREDECESSOR_STATUSES, type DependencyProjection, type SliceRow } from '@kb/wiki-core';
+import { buildDependencyProjection, readSlices, TERMINAL_PREDECESSOR_STATUSES, type DependencyProjection, type SliceRow } from '@kb/wiki-core';
 
 import type { DispatchResult } from './errors.js';
 import { ok, fail } from './errors.js';
@@ -301,4 +301,52 @@ export function sliceChainState(
   );
 
   return { deliveredBy, undelivered, notRequired, projection };
+}
+
+/** One work item's undelivered-row state, as `undeliveredSlices` reports it. */
+export interface UndeliveredSlicesEntry {
+  work_item: string;
+  /** Required row ids (not `done`, not a terminal status) with no delivery in `members`, in table order. */
+  undelivered: string[];
+  /** Rows not required (status `done` or a terminal status) and not delivered, with their status, in table order. */
+  notRequired: { slice: string; status: string }[];
+}
+
+/**
+ * For each distinct `work_item` among `members`' handoffs, reads `wiki/issues/<work_item>.md` live
+ * from disk and its `## Slices` table, then calls `sliceChainState`. One entry per work item,
+ * sorted by work-item id; a member whose handoff has no `work_item` is skipped. Does not depend on
+ * the order of `members`. A work-item file that does not exist (`ENOENT`) has no rows and requires
+ * nothing, and so does a work item with no `## Slices` table. Any other read error, and a Slices
+ * table that does not parse, is a `BAD_RECORD` failure naming the file.
+ */
+export async function undeliveredSlices(
+  dir: string,
+  members: readonly SliceDeliveryMember[],
+): Promise<DispatchResult<UndeliveredSlicesEntry[]>> {
+  const workItems = [...new Set(members.map((m) => m.handoff.work_item).filter((wk): wk is string => wk !== undefined))].sort();
+
+  const entries: UndeliveredSlicesEntry[] = [];
+  for (const workItem of workItems) {
+    const relativePath = `wiki/issues/${workItem}.md`;
+    let text: string;
+    try {
+      text = await readFile(join(dir, relativePath), 'utf-8');
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      return fail('BAD_RECORD', `Failed to read ${relativePath}.`, err);
+    }
+
+    const slices = readSlices(text);
+    if (!slices.ok) return fail('BAD_RECORD', `${relativePath}: ${slices.message}`, slices);
+
+    const state = sliceChainState(slices.data, members, workItem);
+    entries.push({
+      work_item: workItem,
+      undelivered: state.undelivered,
+      notRequired: state.notRequired.map((row) => ({ slice: row.id, status: row.status })),
+    });
+  }
+
+  return ok(entries);
 }

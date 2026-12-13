@@ -113,6 +113,14 @@ describe('kb-dispatch MCP instructions', () => {
     expect(REFERENCE).toContain('follows the review,');
   });
 
+  // Why: derive-review and merge-delivery both refuse while a slice row of the work item has no delivery in the chain.
+  it('names the refusal for an undelivered slice', () => {
+    expect(REFERENCE).toContain(
+      '`derive-review` refuses `SLICES_UNDELIVERED` while a slice of the work item has no delivery in the chain.',
+    );
+    expect(REFERENCE).toContain('while a slice row of the work item has no delivery in the chain');
+  });
+
   // Why: the review advises; the merge gate is test evidence plus judgments, never the review outcome.
   it('never claims a review outcome blocks the merge', () => {
     for (const text of [INSTRUCTIONS, REFERENCE]) {
