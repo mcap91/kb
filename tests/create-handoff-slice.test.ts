@@ -24,6 +24,21 @@ const ROOT = resolve(process.cwd());
 const TSX = resolve(ROOT, 'node_modules/.bin/tsx');
 const CLI = resolve(ROOT, 'packages/dispatch-cli/src/index.ts');
 
+function probeBwrapFunctional(): boolean {
+  try {
+    execFileSync('bwrap', ['--ro-bind', '/', '/', 'true'], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Live validation is produced by a registered command, which needs a working bwrap. */
+const BWRAP_FUNCTIONAL = probeBwrapFunctional();
+if (!BWRAP_FUNCTIONAL) {
+  console.warn('SKIPPED: live validation slice-chaining tests require a working bwrap (`bwrap --ro-bind / / true` failed).');
+}
+
 const WK_ID = 'WK-9213';
 
 interface WkParts {
@@ -1181,6 +1196,55 @@ describe('createHandoff chains a slice on the work item\'s last delivery', () =>
     expect(created.error).toBe('LOOKUP_FAILED');
   });
 
+  it('two delivered implement branches of the work item that do not contain each other refuse SLICE_NOT_READY with reason two_chain_heads, naming both, and write no handoff file', async () => {
+    await setupChainRepo(CHAIN_WK, CHAIN_SLICES);
+    const first = await makeDeliveredHead({ dir: repo, hoId: 'HO-0001', workItem: CHAIN_WK, slice: 's1' });
+    const second = await makeDeliveredHead({ dir: repo, hoId: 'HO-0002', workItem: CHAIN_WK, slice: 's1' });
+    const before = await readdir(join(repo, 'wiki', 'handoffs'));
+
+    const created = await createHandoff(chainInput({ slice: 's2' }));
+    expect(created.ok).toBe(false);
+    if (created.ok) return;
+    expect(created.error).toBe('SLICE_NOT_READY');
+    expect((created.detail as { reason: string }).reason).toBe('two_chain_heads');
+    expect(created.message).toContain(first.branch);
+    expect(created.message).toContain(second.branch);
+    expect(await readdir(join(repo, 'wiki', 'handoffs'))).toEqual(before);
+  });
+
+  it('refuses a record-shape problem (MISSING_FIELD) before any chain check, even with an undelivered depends_on row chained on a red head', async () => {
+    const NO_ACCEPTANCE_SLICES = [
+      '## Slices',
+      '',
+      '| id | title | write_scope | depends_on | validation | status |',
+      '|----|-------|-------------|------------|------------|--------|',
+      '| s1 | First slice | src/one.ts | | npm test | todo |',
+      '| s2 | Second slice | src/two.ts | s1 | npm test | todo |',
+      '',
+      '### Slice s1',
+      '',
+      'Build the first slice.',
+      '',
+      '#### Acceptance',
+      '',
+      '- [ ] The first slice is done',
+      '',
+      '### Slice s2',
+      '',
+      'Build the second slice, with no Acceptance heading.',
+      '',
+    ].join('\n');
+    await setupChainRepo(CHAIN_WK, NO_ACCEPTANCE_SLICES);
+    await makeDeliveredHead({ dir: repo, hoId: 'HO-0001', workItem: CHAIN_WK, slice: 's1', storedEvidence: 'fail' });
+    const before = await readdir(join(repo, 'wiki', 'handoffs'));
+
+    const created = await createHandoff(chainInput({ slice: 's2' }));
+    expect(created.ok).toBe(false);
+    if (created.ok) return;
+    expect(created.error).toBe('MISSING_FIELD');
+    expect(await readdir(join(repo, 'wiki', 'handoffs'))).toEqual(before);
+  });
+
   // The following three tests pin when a validation command runs: a stored result for the
   // head commit is read and never run again (pass or fail), and a head with no stored result
   // is validated once. The command runs inside the host jail, so its output is only visible
@@ -1222,7 +1286,7 @@ describe('createHandoff chains a slice on the work item\'s last delivery', () =>
     expect(after).toBe(before);
   }, 30_000);
 
-  it('no stored evidence for the head produces it once: the file holds the token and the slice is created', async () => {
+  it.skipIf(!BWRAP_FUNCTIONAL)('no stored evidence for the head produces it once: the file holds the token and the slice is created', async () => {
     await setupChainRepo(CHAIN_WK, CHAIN_SLICES);
     await registerValidationCommand(TOKEN);
     const head = await makeDeliveredHead({ dir: repo, hoId: 'HO-0001', workItem: CHAIN_WK, slice: 's1', storedEvidence: 'none' });

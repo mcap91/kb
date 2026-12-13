@@ -346,6 +346,61 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
   }
 
   let codeBaseRef: string | undefined;
+
+  const objective = readSection(wkText, 'Objective');
+  if (!objective) {
+    return fail('MISSING_FIELD', `${wkRelativePath} has no "## Objective" text to derive the objective from.`);
+  }
+  const sliceHeading = `### Slice ${slice}`;
+  const fixupLead =
+    `This handoff is a fix-up of slice ${slice} (${row.title}) of ${wk}, on branch \`${input.base_ref}\`. ` +
+    `The slice is already built on that branch. Your task is to fix what this handoff's \`fixup_context\` lists, shown to you under "${FIXUP_FINDINGS_HEADING}". ` +
+    `Each fix adds a test that fails before the fix and passes after it. The branch must still satisfy the slice text below.`;
+  const section = readSliceSection(wkText, slice);
+  let sliceObjective: string;
+  let acceptance: string[];
+  if (section) {
+    if (section.task === '') {
+      return fail('MISSING_FIELD', `${wkRelativePath} "${sliceHeading}" has no task text before its "#### Acceptance" heading.`);
+    }
+    if (section.acceptance === null) {
+      return fail('MISSING_FIELD', `${wkRelativePath} "${sliceHeading}" has no "#### Acceptance" heading.`);
+    }
+    const listed = listItems(section.acceptance, `${wkRelativePath} "${sliceHeading}" "#### Acceptance"`);
+    if (!listed.ok) return listed;
+    if (listed.data.length === 0) {
+      return fail('MISSING_FIELD', `${wkRelativePath} "${sliceHeading}" has no "#### Acceptance" items.`);
+    }
+    acceptance = listed.data;
+    const others = slices.data.filter((candidate) => candidate.id !== slice);
+    const scopeClause = others.length === 0
+      ? ''
+      : ` These slices are out of scope: ${others.map((other) => `${other.id} (${other.title})`).join(', ')}.`;
+    sliceObjective = isFixup
+      ? `${fixupLead}${scopeClause}\n\n${FIXUP_TASK_LABEL}\n${section.task}\n\nWork item objective, for context only:\n${objective}`
+      : `This handoff is slice ${slice} (${row.title}) of ${wk}. Build this slice only.${scopeClause}\n\n` +
+        `${section.task}\n\n` +
+        `Work item objective, for context only:\n${objective}`;
+  } else if (slices.data.length === 1) {
+    const listed = listItems(readSection(wkText, 'Acceptance criteria') ?? '', `${wkRelativePath} "## Acceptance criteria"`);
+    if (!listed.ok) return listed;
+    if (listed.data.length === 0) {
+      return fail('MISSING_FIELD', `${wkRelativePath} has no "## Acceptance criteria" items to derive acceptance from.`);
+    }
+    acceptance = listed.data;
+    sliceObjective = isFixup ? `${fixupLead}\n\n${FIXUP_TASK_LABEL}\n${objective}` : objective;
+  } else {
+    return fail(
+      'MISSING_FIELD',
+      `${wkRelativePath} has no "${sliceHeading}" section. A row alone does not say which part of the work item this slice builds: ` +
+        `write "${sliceHeading}" with the task text and a "#### Acceptance" list.`,
+    );
+  }
+  if (isFixup) acceptance = [...acceptance, FIXUP_ACCEPTANCE_ITEM];
+  if (row.validation === '') {
+    return fail('MISSING_FIELD', `Slice ${slice} of ${wk} has an empty validation cell.`);
+  }
+
   if (!isFixup) {
     const head = await findWorkItemChainHead(targetDir, wk);
     if (!head.ok) return head;
@@ -424,60 +479,6 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
         );
       }
     }
-  }
-
-  const objective = readSection(wkText, 'Objective');
-  if (!objective) {
-    return fail('MISSING_FIELD', `${wkRelativePath} has no "## Objective" text to derive the objective from.`);
-  }
-  const sliceHeading = `### Slice ${slice}`;
-  const fixupLead =
-    `This handoff is a fix-up of slice ${slice} (${row.title}) of ${wk}, on branch \`${input.base_ref}\`. ` +
-    `The slice is already built on that branch. Your task is to fix what this handoff's \`fixup_context\` lists, shown to you under "${FIXUP_FINDINGS_HEADING}". ` +
-    `Each fix adds a test that fails before the fix and passes after it. The branch must still satisfy the slice text below.`;
-  const section = readSliceSection(wkText, slice);
-  let sliceObjective: string;
-  let acceptance: string[];
-  if (section) {
-    if (section.task === '') {
-      return fail('MISSING_FIELD', `${wkRelativePath} "${sliceHeading}" has no task text before its "#### Acceptance" heading.`);
-    }
-    if (section.acceptance === null) {
-      return fail('MISSING_FIELD', `${wkRelativePath} "${sliceHeading}" has no "#### Acceptance" heading.`);
-    }
-    const listed = listItems(section.acceptance, `${wkRelativePath} "${sliceHeading}" "#### Acceptance"`);
-    if (!listed.ok) return listed;
-    if (listed.data.length === 0) {
-      return fail('MISSING_FIELD', `${wkRelativePath} "${sliceHeading}" has no "#### Acceptance" items.`);
-    }
-    acceptance = listed.data;
-    const others = slices.data.filter((candidate) => candidate.id !== slice);
-    const scopeClause = others.length === 0
-      ? ''
-      : ` These slices are out of scope: ${others.map((other) => `${other.id} (${other.title})`).join(', ')}.`;
-    sliceObjective = isFixup
-      ? `${fixupLead}${scopeClause}\n\n${FIXUP_TASK_LABEL}\n${section.task}\n\nWork item objective, for context only:\n${objective}`
-      : `This handoff is slice ${slice} (${row.title}) of ${wk}. Build this slice only.${scopeClause}\n\n` +
-        `${section.task}\n\n` +
-        `Work item objective, for context only:\n${objective}`;
-  } else if (slices.data.length === 1) {
-    const listed = listItems(readSection(wkText, 'Acceptance criteria') ?? '', `${wkRelativePath} "## Acceptance criteria"`);
-    if (!listed.ok) return listed;
-    if (listed.data.length === 0) {
-      return fail('MISSING_FIELD', `${wkRelativePath} has no "## Acceptance criteria" items to derive acceptance from.`);
-    }
-    acceptance = listed.data;
-    sliceObjective = isFixup ? `${fixupLead}\n\n${FIXUP_TASK_LABEL}\n${objective}` : objective;
-  } else {
-    return fail(
-      'MISSING_FIELD',
-      `${wkRelativePath} has no "${sliceHeading}" section. A row alone does not say which part of the work item this slice builds: ` +
-        `write "${sliceHeading}" with the task text and a "#### Acceptance" list.`,
-    );
-  }
-  if (isFixup) acceptance = [...acceptance, FIXUP_ACCEPTANCE_ITEM];
-  if (row.validation === '') {
-    return fail('MISSING_FIELD', `Slice ${slice} of ${wk} has an empty validation cell.`);
   }
 
   const effectiveBaseRef = isFixup ? (input.base_ref ?? null) : (codeBaseRef ?? null);
