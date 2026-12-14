@@ -383,6 +383,16 @@ Each variable's file path lives in the host config instead (`host.json`, see "Ho
   path.
 - **`CREDENTIALS_WITH_WEB`** — `credentials:` and `web: true` are mutually exclusive in the same HO. A
   worker must never hold both a live secret and open network access in the same run.
+- **`CREDENTIAL_EXPIRES_DURING_RUN`** — a claude run that authenticates with the host login file
+  (`~/.claude/.credentials.json`) is refused before any clone or worker when that login's
+  `claudeAiOauth.expiresAt` falls before now plus the run's worker limit plus a 600s margin. The worker
+  holds only a read-only copy of the login, cannot renew it itself, and a host session that renews the
+  login in its last minutes revokes that copy — so a login that ends mid-run stops the worker with a 401
+  and the run's work is spent. Next step: set `timeout_secs` on the handoff to at most the fit the message
+  names, or start or use a Claude Code session on this host so that it renews the login, then dispatch
+  again. This check runs inside the background controller (like every v2 refusal), so `dispatch` returns a
+  run id and the refusal shows up in the run's `state.json` and in `watch`'s output rather than as a
+  synchronous error.
 - A `vars` key that collides with an injected credential's var name (or the backend's own
   `api_key_env`) is refused — a non-secret channel must never be able to shadow or masquerade as a
   credential.
@@ -1274,7 +1284,7 @@ is the source list; a test fails if this table and that list disagree:
 | Handoff shape | `BAD_RECORD` |
 | Admission (repo-local) | `MISSING_WRITE_SCOPE`, `ENVELOPE_EXCEEDS_MODE`, `STALE_WRITE_SCOPE`, `WRITE_SCOPE_UNCAPTURABLE`, `MISSING_READ_FIRST`, `DIRTY_REPO`, `UNCOMMITTED_READ_FIRST`, `BAD_BASE_REF`, `BAD_DATA_MOUNT`, `MOUNT_NOT_CONFIGURED`, `BAD_RUNTIME_ENV`, `RUNTIME_EXPORT_OVERLAP`, `WORKER_TIMEOUT_EXCEEDS_CAP`, `WORK_ITEM_NOT_FOUND`, `REVIEWED_SHA_MISMATCH`, `BASE_DRIFT`, `ADMISSION_FAILED` |
 | Model/backend resolution | `MODEL_NOT_FOUND`, `EFFORT_UNSUPPORTED`, `NO_MODEL_DEFAULT`, `AMBIGUOUS_MODEL_DEFAULT`, `AMBIGUOUS_BACKEND`, `HOST_CONFIG_NOT_FOUND`, `BACKEND_NOT_CONFIGURED` |
-| Credentials | `CREDENTIALS_WITH_WEB`, `UNKNOWN_PROFILE`, `CREDENTIAL_NOT_CONFIGURED`, `PROFILE_NOT_CONFIGURED` |
+| Credentials | `CREDENTIALS_WITH_WEB`, `UNKNOWN_PROFILE`, `CREDENTIAL_NOT_CONFIGURED`, `CREDENTIAL_EXPIRES_DURING_RUN`, `PROFILE_NOT_CONFIGURED` |
 | Host / prompt budget | `PREFLIGHT_FAILED`, `NO_ISOLATION_ROUTE`, `CLI_PATH_NOT_MOUNTABLE`, `CONTEXT_BUDGET_EXCEEDED` |
 | Worker-specific | `CLAUDE_PERMISSION_PROBE_FAILED` |
 | Concurrency | `ACTIVE_RUN_EXISTS` |

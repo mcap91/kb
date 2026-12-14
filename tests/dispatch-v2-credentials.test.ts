@@ -14,6 +14,8 @@ import {
   resolveCredentials,
   checkCredentialPolicy,
   buildInjectionScript,
+  checkLoginLifetime,
+  LOGIN_END_MARGIN_SECS,
 } from '../packages/dispatch-core/src/credentials.js';
 import type { CredentialResolution } from '../packages/dispatch-core/src/credentials.js';
 import type { Handoff } from '../packages/dispatch-core/src/ho.js';
@@ -374,5 +376,163 @@ describe('credentials.ts — buildInjectionScript', () => {
     expect(script.existenceCheckLines).toEqual([
       `if ! grep -q '^HF_TOKEN=' '/home/operator/.secrets/hf-token.env'; then echo "CREDENTIAL_NOT_CONFIGURED:HF_TOKEN"; exit 1; fi`,
     ]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// checkLoginLifetime
+// ---------------------------------------------------------------------------
+
+describe('credentials.ts — checkLoginLifetime', () => {
+  const NOW_MS = 1_800_000_000_000;
+  const WORKER_LIMIT_SECS = 3600;
+  const LIMIT_SOURCE = 'handoff timeout_secs';
+  const NEEDED_UNTIL_MS = NOW_MS + (WORKER_LIMIT_SECS + LOGIN_END_MARGIN_SECS) * 1000;
+
+  function bytesWith(expiresAt: unknown, extra: Record<string, unknown> = {}): string {
+    return JSON.stringify({ claudeAiOauth: { expiresAt, ...extra } });
+  }
+
+  it('is ok when the login ends after the needed time', () => {
+    const result = checkLoginLifetime({
+      bytes: bytesWith(NEEDED_UNTIL_MS + 1000),
+      nowMs: NOW_MS,
+      workerLimitSecs: WORKER_LIMIT_SECS,
+      limitSource: LIMIT_SOURCE,
+    });
+    expect(result.ok).toBe(true);
+  });
+
+  it('is ok when the login ends exactly at the needed time', () => {
+    const result = checkLoginLifetime({
+      bytes: bytesWith(NEEDED_UNTIL_MS),
+      nowMs: NOW_MS,
+      workerLimitSecs: WORKER_LIMIT_SECS,
+      limitSource: LIMIT_SOURCE,
+    });
+    expect(result.ok).toBe(true);
+  });
+
+  it('refuses CREDENTIAL_EXPIRES_DURING_RUN with both ISO times, the limit and the source phrase when the login ends before the needed time', () => {
+    const expiresAt = NEEDED_UNTIL_MS - 1000;
+    const result = checkLoginLifetime({
+      bytes: bytesWith(expiresAt),
+      nowMs: NOW_MS,
+      workerLimitSecs: WORKER_LIMIT_SECS,
+      limitSource: LIMIT_SOURCE,
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('CREDENTIAL_EXPIRES_DURING_RUN');
+    expect(result.message).toContain(new Date(expiresAt).toISOString());
+    expect(result.message).toContain(new Date(NEEDED_UNTIL_MS).toISOString());
+    expect(result.message).toContain(`${WORKER_LIMIT_SECS}s`);
+    expect(result.message).toContain(LIMIT_SOURCE);
+    const fitSecs = Math.floor((expiresAt - NOW_MS) / 1000) - LOGIN_END_MARGIN_SECS;
+    expect(fitSecs).toBeGreaterThanOrEqual(60);
+    expect(result.message).toContain(`set timeout_secs on the handoff to at most ${fitSecs}`);
+  });
+
+  it('omits the timeout_secs clause, but still names the renewal step, when fitSecs is below 60', () => {
+    const shortWorkerLimitSecs = 60;
+    const expiresAt = NOW_MS + 650_000;
+    const result = checkLoginLifetime({
+      bytes: bytesWith(expiresAt),
+      nowMs: NOW_MS,
+      workerLimitSecs: shortWorkerLimitSecs,
+      limitSource: LIMIT_SOURCE,
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    const fitSecs = Math.floor((expiresAt - NOW_MS) / 1000) - LOGIN_END_MARGIN_SECS;
+    expect(fitSecs).toBeLessThan(60);
+    expect(result.message).not.toContain('set timeout_secs on the handoff');
+    expect(result.message).toContain('start or use a Claude Code session on this host');
+  });
+
+  it('is ok and never throws when claudeAiOauth is missing', () => {
+    const result = checkLoginLifetime({
+      bytes: JSON.stringify({}),
+      nowMs: NOW_MS,
+      workerLimitSecs: WORKER_LIMIT_SECS,
+      limitSource: LIMIT_SOURCE,
+    });
+    expect(result.ok).toBe(true);
+  });
+
+  it('is ok and never throws when expiresAt is missing', () => {
+    const result = checkLoginLifetime({
+      bytes: JSON.stringify({ claudeAiOauth: {} }),
+      nowMs: NOW_MS,
+      workerLimitSecs: WORKER_LIMIT_SECS,
+      limitSource: LIMIT_SOURCE,
+    });
+    expect(result.ok).toBe(true);
+  });
+
+  it('is ok and never throws when expiresAt is a string', () => {
+    const result = checkLoginLifetime({
+      bytes: bytesWith('not-a-number'),
+      nowMs: NOW_MS,
+      workerLimitSecs: WORKER_LIMIT_SECS,
+      limitSource: LIMIT_SOURCE,
+    });
+    expect(result.ok).toBe(true);
+  });
+
+  it('is ok and never throws when expiresAt is not a valid date (-1e20)', () => {
+    const result = checkLoginLifetime({
+      bytes: bytesWith(-1e20),
+      nowMs: NOW_MS,
+      workerLimitSecs: WORKER_LIMIT_SECS,
+      limitSource: LIMIT_SOURCE,
+    });
+    expect(result.ok).toBe(true);
+  });
+
+  it('is ok and never throws when the bytes are not JSON', () => {
+    const result = checkLoginLifetime({
+      bytes: 'not json at all',
+      nowMs: NOW_MS,
+      workerLimitSecs: WORKER_LIMIT_SECS,
+      limitSource: LIMIT_SOURCE,
+    });
+    expect(result.ok).toBe(true);
+  });
+
+  it('refuses and names a 1970 end time when expiresAt is given in seconds rather than milliseconds', () => {
+    const result = checkLoginLifetime({
+      bytes: bytesWith(1797245182),
+      nowMs: NOW_MS,
+      workerLimitSecs: WORKER_LIMIT_SECS,
+      limitSource: LIMIT_SOURCE,
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('CREDENTIAL_EXPIRES_DURING_RUN');
+    expect(result.message).toContain('1970');
+  });
+
+  it('never puts accessToken or refreshToken values into the message or the detail', () => {
+    const accessTokenValue = 'planted-access-token-0123456789-abcdef';
+    const refreshTokenValue = 'planted-refresh-token-0123456789-abcdef';
+    const result = checkLoginLifetime({
+      bytes: JSON.stringify({
+        claudeAiOauth: {
+          expiresAt: NEEDED_UNTIL_MS - 1000,
+          accessToken: accessTokenValue,
+          refreshToken: refreshTokenValue,
+        },
+      }),
+      nowMs: NOW_MS,
+      workerLimitSecs: WORKER_LIMIT_SECS,
+      limitSource: LIMIT_SOURCE,
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.message).not.toContain(accessTokenValue);
+    expect(result.message).not.toContain(refreshTokenValue);
+    expect(JSON.stringify(result.detail)).not.toContain(accessTokenValue);
+    expect(JSON.stringify(result.detail)).not.toContain(refreshTokenValue);
   });
 });

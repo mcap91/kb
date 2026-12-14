@@ -95,6 +95,7 @@ import { loadProfilesConfig, loadBackendsTable, loadLimitsConfig, DEFAULT_WORKER
 import {
   resolveCredentials,
   checkCredentialPolicy,
+  checkLoginLifetime,
   type CredentialResolution,
 } from './credentials.js';
 import {
@@ -1591,6 +1592,42 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
   }
   const credentialFiles = buildAuthLeafBinds(model.family);
 
+  // 3d-ii. Credential snapshots. Each family file is read once here on the
+  // host as UTF-8, at step 3d (moved up from the old step 12b-ii so a login
+  // whose end time is already on disk is refused before the run dir,
+  // preflight, the clone or the worker). A missing or unreadable file fails
+  // closed, naming the file, before any spawn; malformed JSON is caught by
+  // buildSecretValueList below. Pi has no files, so this loop is empty for
+  // it. The bytes are stored here; step 12b-ii pushes them into
+  // `bwrapInjectedFiles` once that array exists, with no second read.
+  const credentialSnapshots: CredentialFileSnapshot[] = [];
+  for (const file of credentialFiles) {
+    let bytes: string;
+    try {
+      bytes = await readFile(file.path, 'utf8');
+    } catch {
+      return fail(
+        'CREDENTIAL_NOT_CONFIGURED',
+        `Credential file "${file.path}" is not readable; cannot configure the run.`,
+      );
+    }
+    credentialSnapshots.push({ label: file.label, bytes });
+
+    // A claude run authenticating with the host login file (no api_key_env)
+    // is refused here when that login's end time falls before now plus this
+    // run's worker limit plus the renewal/setup margin — the loss otherwise
+    // spent on a run a 401 kills partway through.
+    if (model.family === 'claude' && model.apiKeyEnv === null && file.label === '.claude/.credentials.json') {
+      const loginLifetimeResult = checkLoginLifetime({
+        bytes,
+        nowMs: Date.now(),
+        workerLimitSecs: effectiveTimeoutSecs,
+        limitSource: TIMEOUT_LIMIT_SOURCE_PHRASE[timeoutLimitSource],
+      });
+      if (!loginLifetimeResult.ok) return loginLifetimeResult;
+    }
+  }
+
   // 5. Run ID — injected by the background controller, or minted here for standalone callers.
   const runId = opts.runId ?? `RUN-${randomUUID()}`;
   if (!isRunId(runId)) {
@@ -2230,26 +2267,17 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
             Object.entries(credentialEnvResult.data).filter(([name]) => name !== backendApiKeyEnvName),
           )
         : credentialEnvResult.data;
-    // 12b-ii. Credential snapshots. Each family file is read
-    // once here on the host as UTF-8; the same bytes are materialized at the
-    // same path in the jail read-only (`--ro-bind-data`, via the injected
-    // file's readOnly flag), never bind-mounted from `$HOME`. A missing or
-    // unreadable file fails closed, naming the file, before any spawn;
-    // malformed JSON is caught by buildSecretValueList below. Pi has no
-    // files, so this loop is empty for it.
-    const credentialSnapshots: CredentialFileSnapshot[] = [];
-    for (const file of credentialFiles) {
-      let bytes: string;
-      try {
-        bytes = await readFile(file.path, 'utf8');
-      } catch {
-        return fail(
-          'CREDENTIAL_NOT_CONFIGURED',
-          `Credential file "${file.path}" is not readable; cannot configure the run.`,
-        );
-      }
-      credentialSnapshots.push({ label: file.label, bytes });
-      bwrapInjectedFiles.push({ content: bytes, dest: file.path, readOnly: true });
+    // 12b-ii. Credential snapshots were read once already, at step 3d above
+    // (moved there so a login's end time is checked before the run dir,
+    // preflight, the clone or the worker); the same bytes are materialized
+    // at the same path in the jail read-only (`--ro-bind-data`, via the
+    // injected file's readOnly flag), never bind-mounted from `$HOME`, with
+    // no second read here.
+    for (let i = 0; i < credentialFiles.length; i += 1) {
+      const file = credentialFiles[i];
+      const snapshot = credentialSnapshots[i];
+      const content = typeof snapshot.bytes === 'string' ? snapshot.bytes : snapshot.bytes.toString('utf8');
+      bwrapInjectedFiles.push({ content, dest: file.path, readOnly: true });
     }
     // 12b-i. Value list for the stdout/stderr scrubber, built at launch from
     // the exact resolved pairs the worker env injects — never from a

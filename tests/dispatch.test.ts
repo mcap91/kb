@@ -1192,6 +1192,106 @@ describe('pipeline.ts — WK-0244 per-HO worker timeout (stubbed-clock seam: moc
 });
 
 // ---------------------------------------------------------------------------
+// pipeline.ts — a claude login whose end time is already on disk at launch:
+// refused before any clone or worker when it cannot outlast the run (worker
+// limit + the renewal/setup margin), and reached otherwise. Same stubbed-clock
+// seam as the suite above (mocked spawnIsolated); additionally spies on
+// clone.ts's createClone (passthrough, not mocked) to prove the refused case
+// never reaches it.
+// ---------------------------------------------------------------------------
+
+describe('pipeline.ts — claude login lifetime refusal (stubbed-clock seam: mocked spawnIsolated, no real wait)', () => {
+  let savedHome: string | undefined;
+  let testHome: string | undefined;
+
+  beforeEach(async () => {
+    savedHome = process.env.HOME;
+    testHome = await makeTempDir('kb-dispatch-home-');
+    await mkdir(join(testHome, '.claude'), { recursive: true });
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    if (savedHome === undefined) delete process.env.HOME;
+    else process.env.HOME = savedHome;
+    if (testHome) await rm(testHome, { recursive: true, force: true });
+    testHome = undefined;
+  });
+
+  async function plantLogin(expiresAtMs: number): Promise<void> {
+    if (!testHome) throw new Error('testHome not set');
+    await writeFile(
+      join(testHome, '.claude', '.credentials.json'),
+      JSON.stringify({ claudeAiOauth: { accessToken: 'planted-claude-access-0123456789', expiresAt: expiresAtMs } }),
+      'utf8',
+    );
+    process.env.HOME = testHome;
+  }
+
+  it('refuses CREDENTIAL_EXPIRES_DURING_RUN before createClone or spawnIsolated when the login ends in 30 minutes under the built-in 3600s timeout', async () => {
+    await plantLogin(Date.now() + 30 * 60 * 1000);
+    const repoRoot = await setupTimeoutRepo();
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    const createCloneSpy = vi.spyOn(cloneModule, 'createClone');
+    const spawnSpy = vi.spyOn(spawnIsolatedModule, 'spawnIsolated');
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+      });
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('CREDENTIAL_EXPIRES_DURING_RUN');
+      expect(createCloneSpy).not.toHaveBeenCalled();
+      expect(spawnSpy).not.toHaveBeenCalled();
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('reaches the mocked worker when the same login ends in 8 hours', async () => {
+    await plantLogin(Date.now() + 8 * 60 * 60 * 1000);
+    const repoRoot = await setupTimeoutRepo();
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    const { getTimeoutMs } = mockSpawnIsolatedForTimeout('completes');
+    try {
+      await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+      });
+      expect(getTimeoutMs()).toBeDefined();
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('reaches the mocked worker when the login ends in 30 minutes but timeout_secs: 60 on the handoff fits comfortably', async () => {
+    await plantLogin(Date.now() + 30 * 60 * 1000);
+    const repoRoot = await setupTimeoutRepo({ timeoutSecsLine: 'timeout_secs: 60' });
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    const { getTimeoutMs } = mockSpawnIsolatedForTimeout('completes');
+    try {
+      await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+      });
+      expect(getTimeoutMs()).toBe(60 * 1000);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
 // pipeline.ts — watchdog-kill salvage: the clone's uncommitted working tree,
 // staged through the same stage -> check -> land protocol delivery.ts's
 // implement branch uses, landed on a salvage/<handoff id>/<run id> branch
