@@ -57,7 +57,7 @@ const ORPHAN_THRESHOLD_SECONDS = 24 * 60 * 60;
 /**
  * The clone directory `createClone` makes for a run id —
  * `$HOME/.kb-dispatch/clones/<run id>`, `$HOME` read from the process
- * environment AT CALL TIME (WK-0414 s2): the same variable `buildCloneScript`'s
+ * environment AT CALL TIME: the same variable `buildCloneScript`'s
  * `toShellPath` rewrite of `DEFAULT_CLONE_ROOT` hands to the spawned bash
  * (`exec-direct.ts` merges `process.env` into the child's env), never
  * `os.homedir()` (which `CANONICAL_CLONE_ROOT` below freezes once, at module
@@ -319,6 +319,10 @@ export async function removeClone(clonePath: string): Promise<DispatchResult<voi
  * Wired at the top of `runDispatch()` (D6 Phase 2, ruling 7 component 13):
  * called once per run, best-effort — errors are logged, never thrown, and
  * never block or refuse the run.
+ *
+ * shortcut: a kept clone that no dispatch of its handoff recovers within 24 h
+ * is removed with its work. Upgrade when a kept clone's work is found lost
+ * this way.
  *
  * Selection: every entry directly under the root whose name does not start
  * with `.`, and that `lstat` (never following a symlink) reports as a real

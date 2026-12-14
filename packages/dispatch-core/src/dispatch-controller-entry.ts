@@ -283,13 +283,13 @@ export interface V2RunState {
   elapsed_secs?: number;
   /** WK-0244/WK-0260: age in seconds of the last `heartbeat_at` at the moment of the kill, before this terminal write's own `heartbeat_at` touch-up. Present only alongside `configured_limit_secs`. */
   heartbeat_age_secs?: number;
-  /** The salvage outcome (pipeline.ts's `SalvageStatus`) — present whenever a salvage was attempted, not only on a watchdog kill (WK-0414 s1). */
+  /** The salvage outcome (pipeline.ts's `SalvageStatus`) — present whenever a salvage was attempted, not only on a watchdog kill. */
   salvage_status?: string;
   /** The salvage branch (`salvage/<handoff id>/<run id>`) when `salvage_status` is `saved`; `null` otherwise. Present alongside `salvage_status`. */
   salvage_branch?: string | null;
-  /** The clone path a *failed* salvage (or a `teardownExhausted` end) kept instead of removing (WK-0414 s1). Present whenever a clone was kept. */
+  /** The clone path a *failed* salvage (or a `teardownExhausted` end) kept instead of removing. Present whenever a clone was kept. */
   kept_clone?: string;
-  /** Set only on a `teardownExhausted` end — the worker's own exit was never confirmed, only bwrap's, so no salvage was attempted at all (WK-0414 s1). */
+  /** Set only on a `teardownExhausted` end — the worker's own exit was never confirmed, only bwrap's, so no salvage was attempted at all. */
   worker_exit_confirmed?: false;
   /**
    * The effective worker watchdog bound (seconds), resolved once per run by
@@ -400,7 +400,7 @@ export interface TerminalFields {
   configured_limit_secs?: number;
   elapsed_secs?: number;
   heartbeat_age_secs?: number;
-  /** The salvage outcome and branch — see `V2RunState`'s doc (WK-0414 s1: present whenever a salvage was attempted, not only on a watchdog kill). */
+  /** The salvage outcome and branch — see `V2RunState`'s doc (present whenever a salvage was attempted, not only on a watchdog kill). */
   salvage_status?: string;
   salvage_branch?: string | null;
   /** The clone path a failed salvage (or a `teardownExhausted` end) kept — see `V2RunState`'s doc. */
@@ -457,11 +457,11 @@ function extractConfiguredLimitSecs(detail: unknown): number | null {
 }
 
 /**
- * Extract the salvage outcome from a `fail()` call's `detail` payload
- * (WK-0414 s1: pipeline.ts now merges `salvage_status`/`salvage_branch` onto
- * every run end that salvages, not only a watchdog kill — this is no longer
- * gated behind `extractConfiguredLimitSecs`). A missing/malformed value
- * degrades to both fields staying absent rather than throwing.
+ * Extract the salvage outcome from a `fail()` call's `detail` payload —
+ * pipeline.ts merges `salvage_status`/`salvage_branch` onto every run end
+ * that salvages, not only a watchdog kill, so this is no longer gated
+ * behind `extractConfiguredLimitSecs`. A missing/malformed value degrades to
+ * both fields staying absent rather than throwing.
  */
 function extractSalvageFields(detail: unknown): { status: string; branch: string | null } | null {
   if (typeof detail !== 'object' || detail === null || !('salvage_status' in detail)) return null;
@@ -470,14 +470,14 @@ function extractSalvageFields(detail: unknown): { status: string; branch: string
   return { status: salvage_status, branch: typeof salvage_branch === 'string' ? salvage_branch : null };
 }
 
-/** Extract the clone path a failed salvage (or a `teardownExhausted` end) kept (WK-0414 s1) — pipeline.ts merges `kept_clone` onto the `fail()` detail whenever a clone was kept. */
+/** Extract the clone path a failed salvage (or a `teardownExhausted` end) kept — pipeline.ts merges `kept_clone` onto the `fail()` detail whenever a clone was kept. */
 function extractKeptClone(detail: unknown): string | null {
   if (typeof detail !== 'object' || detail === null || !('kept_clone' in detail)) return null;
   const { kept_clone } = detail as { kept_clone: unknown };
   return typeof kept_clone === 'string' ? kept_clone : null;
 }
 
-/** Extract the `teardownExhausted` marker (WK-0414 s1) — pipeline.ts sets `worker_exit_confirmed: false` on the `fail()` detail only for that case. */
+/** Extract the `teardownExhausted` marker — pipeline.ts sets `worker_exit_confirmed: false` on the `fail()` detail only for that case. */
 function extractWorkerExitConfirmedFalse(detail: unknown): boolean {
   if (typeof detail !== 'object' || detail === null || !('worker_exit_confirmed' in detail)) return false;
   return (detail as { worker_exit_confirmed: unknown }).worker_exit_confirmed === false;
@@ -489,8 +489,8 @@ function secondsBetween(earlier: string, later: string): number {
 }
 
 /**
- * `kept_clone` for the SIGTERM handler's own cancelled write (WK-0414 s2):
- * the cleanup report's own value when it carries one; otherwise the run's
+ * `kept_clone` for the SIGTERM handler's own cancelled write: the cleanup
+ * report's own value when it carries one; otherwise the run's
  * clone directory, but only when it still exists at the moment this handler
  * writes — a stop after the worker finished (whose cleanup report never ran
  * a salvage at all) and a stop whose pipeline did not settle within its
@@ -574,8 +574,8 @@ export function deriveTerminalFields(
       terminal.elapsed_secs = secondsBetween(timing.startedAt, timing.now);
       terminal.heartbeat_age_secs = secondsBetween(timing.heartbeatAt, timing.now);
     }
-    // WK-0414 s1: salvage_status/salvage_branch/kept_clone are written by
-    // EVERY run end that salvaged, not only a watchdog kill — decoupled from
+    // salvage_status/salvage_branch/kept_clone are written by EVERY run
+    // end that salvaged, not only a watchdog kill — decoupled from
     // configured_limit_secs/timing above, which stay watchdog-only.
     const salvage = extractSalvageFields(result.detail);
     if (salvage !== null) {
@@ -607,8 +607,8 @@ export function deriveTerminalFields(
     case 'secret_in_diff':
       return { status: 'refused', outcome: 'refused', delivery_status: delivery.status, branch: null, error: null };
     case 'conflict': {
-      // WK-0414 s1: a conflict's own salvage, when one was attempted,
-      // rides on `result.data.salvage` (the `ok` result) rather than a
+      // A conflict's own salvage, when one was attempted, rides on
+      // `result.data.salvage` (the `ok` result) rather than a
       // `fail()` detail — the same three fields a failed salvage writes.
       const terminal: TerminalFields = {
         status: 'failed',
@@ -681,7 +681,7 @@ async function main(): Promise<void> {
   // guard above — the same `status`/`heartbeat_at`/`completed_at` fields
   // `stopRun` (stop-run.ts) writes, plus the cleanup's salvage fields when it
   // attempted one. `kept_clone` falls back to this run's own clone directory
-  // (WK-0414 s2, `resolveCancelledKeptClone`) when the report carries none —
+  // (`resolveCancelledKeptClone`) when the report carries none —
   // a stop after the worker finished, or one whose pipeline did not settle,
   // reaches this write with no salvage fields of its own, so the clone it
   // leaves behind would otherwise go unnamed until the 24h orphan sweep.

@@ -545,9 +545,9 @@ describe('deriveTerminalFields', () => {
     expect(terminal).not.toHaveProperty('salvage_branch');
   });
 
-  // WK-0414 s1: salvage_status/salvage_branch/kept_clone are written by
-  // EVERY run end that salvaged, not only a watchdog kill — decoupled from
-  // the three AC4 kill fields, which stay watchdog-only.
+  // salvage_status/salvage_branch/kept_clone are written by EVERY run end
+  // that salvaged, not only a watchdog kill — decoupled from the three
+  // watchdog kill fields, which stay watchdog-only.
   it('a non-timeout failure whose detail carries salvage_status, salvage_branch and kept_clone writes all three and none of the three kill fields', () => {
     const result: DispatchResult<DispatchResult2> = fail(
       'DELIVERY_FAILED',

@@ -549,7 +549,7 @@ provenance write-back auto-commit below) moves `HEAD` in a repo whose wiki is tr
 window is already closed by the time the conflict run itself finishes.
 
 Before any of that, each dispatch of an implement handoff first recovers the kept clones its OTHER
-runs left behind (WK-0414 s2): a failed salvage, a stop after the worker had already finished (the
+runs left behind: a failed salvage, a stop after the worker had already finished (the
 controller's own 15s cleanup bound usually beats the pipeline's own `finally` to the punch, so the
 clone survives uncleaned), a stop whose pipeline did not settle within its bound, and a controller
 that died outright (killed, out of memory, a host restart — its `state.json` stays `running` forever)

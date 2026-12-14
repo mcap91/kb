@@ -1528,7 +1528,7 @@ describe('dispatch v2 e2e (fake-tier) — export_mount value scan (mocked spawnI
     }
   }, 120_000);
 
-  it('WK-0414 s1: the same leak plus an in-scope write salvages the in-scope file before removing the clone, naming nothing from the mount', async () => {
+  it('the same leak plus an in-scope write salvages the in-scope file before removing the clone, naming nothing from the mount', async () => {
     const { repoRoot, mountDir, secretsDir, result } = await runWithMountWrite({ cleanClone: true, exitCode: 0 });
     try {
       expect(result.ok).toBe(false);

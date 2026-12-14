@@ -1597,15 +1597,15 @@ describe('pipeline.ts — watchdog-kill salvage (mocked spawnIsolated, fixed run
       const clonePath = getClonePath();
       expect(clonePath).toBeDefined();
       expect(removeCloneSpy).not.toHaveBeenCalledWith(clonePath);
-      // WK-0414 s1 point 4: the teardownExhausted branch also names the kept
-      // clone and marks the worker's exit unconfirmed.
+      // The teardownExhausted branch also names the kept clone and marks
+      // the worker's exit unconfirmed.
       expect(result.detail).toMatchObject({ kept_clone: clonePath, worker_exit_confirmed: false });
     } finally {
       await rm(repoRoot, { recursive: true, force: true });
     }
   });
 
-  it('failed: a stage script that always fails keeps the clone and names it, and removeClone is never called with it (WK-0414 s1 point 4)', async () => {
+  it('failed: a stage script that always fails keeps the clone and names it, and removeClone is never called with it', async () => {
     const repoRoot = await setupTimeoutRepo();
     stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
     const removeCloneSpy = vi.spyOn(cloneModule, 'removeClone');
@@ -1640,7 +1640,7 @@ describe('pipeline.ts — watchdog-kill salvage (mocked spawnIsolated, fixed run
 });
 
 // ---------------------------------------------------------------------------
-// pipeline.ts — WK-0414 s1: every run end after the worker ran, that would
+// pipeline.ts — every run end after the worker ran, that would
 // otherwise fail or throw before a delivery outcome is computed, salvages
 // the clone before it is removed. Same stubbed-clock seam as the suites
 // above (mocked spawnIsolated, fixed runId); the worker here always
@@ -2804,7 +2804,7 @@ describe('pipeline.ts — salvage resume (same base_sha only)', () => {
 });
 
 // ---------------------------------------------------------------------------
-// pipeline.ts — WK-0414 s2: the next dispatch of a handoff recovers each
+// pipeline.ts — the next dispatch of a handoff recovers each
 // kept clone its earlier runs left behind, before step 6c picks a salvage
 // branch to resume from. Same stubbed-clock seam as the suites above
 // (mocked spawnIsolated, fixed runIds); every earlier run's `state.json` is
@@ -2899,11 +2899,11 @@ describe('pipeline.ts — recovery of kept clones (mocked spawnIsolated, fixed r
   /**
    * One plumbing commit on an arbitrary branch ref, parented on `parentSha`
    * — mirrors `createSalvageBranch` above, but for refs outside
-   * `salvage/<handoff id>/` (an existing `dispatch/<handoff id>`, point 3's
+   * `salvage/<handoff id>/` (an existing `dispatch/<handoff id>`, the
    * superseded check), or for a pre-existing `salvage/<handoff id>/<run id>`
    * whose commit must read unambiguously OLDER than one `salvageClone`
-   * creates live during the test (point 3's "when the branch already
-   * exists" short-circuit never runs `salvageClone` at all, so this is only
+   * creates live during the test (the "when the branch already exists"
+   * short-circuit never runs `salvageClone` at all, so this is only
    * about keeping `findLatestMatchingSalvage`'s own `--sort=-committerdate`
    * from tie-breaking on refname between two commits made in the same
    * wall-clock second).
@@ -2986,7 +2986,7 @@ describe('pipeline.ts — recovery of kept clones (mocked spawnIsolated, fixed r
       error: null,
     });
 
-    // (a) a failed salvage's kept clone (s1's case (i)).
+    // (a) a failed salvage's kept clone.
     const run1ClonePath = await makeKeptClone(RUN1, repoRoot, baseSha, { 'src/partial.ts': 'export const partial = 1;\n' });
     await writeEarlierRunState(repoRoot, RUN1, {
       schema_version: 2,
@@ -3714,7 +3714,7 @@ describe('pipeline.ts — stop-run cancel handle (mocked spawnIsolated, fixed ru
       const clonePath = getClonePath();
       expect(clonePath).toBeDefined();
       expect(removeCloneSpy).not.toHaveBeenCalledWith(clonePath);
-      // WK-0414 s1 point 4: the report names the kept clone.
+      // The report names the kept clone.
       expect(report.kept_clone).toBe(clonePath);
     } finally {
       await rm(repoRoot, { recursive: true, force: true });
@@ -3801,7 +3801,7 @@ describe('pipeline.ts — stop-run cancel handle (mocked spawnIsolated, fixed ru
     }
   });
 
-  it('a stop during the new (non-watchdog) salvage: latch captures salvaging, and cleanup reports the same outcome without a second salvage (WK-0414 s1 point 5)', async () => {
+  it('a stop during the new (non-watchdog) salvage: latch captures salvaging, and cleanup reports the same outcome without a second salvage', async () => {
     const repoRoot = await setupTimeoutRepo();
     stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
     let capturedHandle: CancelHandle | undefined;
