@@ -1528,6 +1528,32 @@ describe('dispatch v2 e2e (fake-tier) — export_mount value scan (mocked spawnI
     }
   }, 120_000);
 
+  it('WK-0414 s1: the same leak plus an in-scope write salvages the in-scope file before removing the clone, naming nothing from the mount', async () => {
+    const { repoRoot, mountDir, secretsDir, result } = await runWithMountWrite({ cleanClone: true, exitCode: 0 });
+    try {
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('DELIVERY_FAILED');
+      expect(result.message).toContain('HF_TOKEN');
+      const branchMatch = /salvage\/HO-S3TEST\/[^\s;]+/.exec(result.message);
+      expect(branchMatch).not.toBeNull();
+      const branch = branchMatch![0];
+      expect(result.detail).toMatchObject({ salvage_status: 'saved', salvage_branch: branch });
+      const tracked = execFileSync('git', ['ls-tree', '-r', '--name-only', branch], { cwd: repoRoot })
+        .toString()
+        .trim()
+        .split('\n');
+      expect(tracked).toContain('src/greet.mjs');
+      expect(tracked.some((path) => path.includes('leaked'))).toBe(false);
+      const shown = execFileSync('git', ['show', `${branch}:src/greet.mjs`], { cwd: repoRoot }).toString();
+      expect(shown).toBe('export const x = 1;\n');
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+      await rm(mountDir, { recursive: true, force: true });
+      await rm(secretsDir, { recursive: true, force: true });
+    }
+  }, 120_000);
+
   it('the mount refusal wins over a non-zero worker exit', async () => {
     const { repoRoot, mountDir, secretsDir, result } = await runWithMountWrite({ cleanClone: false, exitCode: 1 });
     try {

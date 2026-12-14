@@ -281,10 +281,14 @@ export interface V2RunState {
   elapsed_secs?: number;
   /** WK-0244/WK-0260: age in seconds of the last `heartbeat_at` at the moment of the kill, before this terminal write's own `heartbeat_at` touch-up. Present only alongside `configured_limit_secs`. */
   heartbeat_age_secs?: number;
-  /** The watchdog-kill salvage outcome (pipeline.ts's `SalvageStatus`). Present only alongside `configured_limit_secs`. */
+  /** The salvage outcome (pipeline.ts's `SalvageStatus`) — present whenever a salvage was attempted, not only on a watchdog kill (WK-0414 s1). */
   salvage_status?: string;
-  /** The salvage branch (`salvage/<handoff id>/<run id>`) when `salvage_status` is `saved`; `null` otherwise. Present only alongside `configured_limit_secs`. */
+  /** The salvage branch (`salvage/<handoff id>/<run id>`) when `salvage_status` is `saved`; `null` otherwise. Present alongside `salvage_status`. */
   salvage_branch?: string | null;
+  /** The clone path a *failed* salvage (or a `teardownExhausted` end) kept instead of removing (WK-0414 s1). Present whenever a clone was kept. */
+  kept_clone?: string;
+  /** Set only on a `teardownExhausted` end — the worker's own exit was never confirmed, only bwrap's, so no salvage was attempted at all (WK-0414 s1). */
+  worker_exit_confirmed?: false;
   /**
    * The effective worker watchdog bound (seconds), resolved once per run by
    * `runDispatchCore`'s `onWorkerLimitResolved` callback and spread onto
@@ -394,9 +398,13 @@ export interface TerminalFields {
   configured_limit_secs?: number;
   elapsed_secs?: number;
   heartbeat_age_secs?: number;
-  /** The watchdog-kill salvage outcome and branch — see `V2RunState`'s doc. Omitted, like the three kill fields above, when not applicable. */
+  /** The salvage outcome and branch — see `V2RunState`'s doc (WK-0414 s1: present whenever a salvage was attempted, not only on a watchdog kill). */
   salvage_status?: string;
   salvage_branch?: string | null;
+  /** The clone path a failed salvage (or a `teardownExhausted` end) kept — see `V2RunState`'s doc. */
+  kept_clone?: string;
+  /** Set only on a `teardownExhausted` end — see `V2RunState`'s doc. */
+  worker_exit_confirmed?: false;
 }
 
 /**
@@ -447,19 +455,30 @@ function extractConfiguredLimitSecs(detail: unknown): number | null {
 }
 
 /**
- * Extract the watchdog-kill salvage outcome from a `fail()`
- * call's `detail` payload — `handleWatchdogKill` (pipeline.ts) merges
- * `salvage_status`/`salvage_branch` onto every watchdog-timeout detail, the
- * same object `extractConfiguredLimitSecs` above duck-types. Only consulted
- * once `extractConfiguredLimitSecs` has already confirmed this is a
- * watchdog kill, so a missing/malformed value here (which should not
- * happen) degrades to both fields staying absent rather than throwing.
+ * Extract the salvage outcome from a `fail()` call's `detail` payload
+ * (WK-0414 s1: pipeline.ts now merges `salvage_status`/`salvage_branch` onto
+ * every run end that salvages, not only a watchdog kill — this is no longer
+ * gated behind `extractConfiguredLimitSecs`). A missing/malformed value
+ * degrades to both fields staying absent rather than throwing.
  */
 function extractSalvageFields(detail: unknown): { status: string; branch: string | null } | null {
   if (typeof detail !== 'object' || detail === null || !('salvage_status' in detail)) return null;
   const { salvage_status, salvage_branch } = detail as { salvage_status: unknown; salvage_branch: unknown };
   if (typeof salvage_status !== 'string') return null;
   return { status: salvage_status, branch: typeof salvage_branch === 'string' ? salvage_branch : null };
+}
+
+/** Extract the clone path a failed salvage (or a `teardownExhausted` end) kept (WK-0414 s1) — pipeline.ts merges `kept_clone` onto the `fail()` detail whenever a clone was kept. */
+function extractKeptClone(detail: unknown): string | null {
+  if (typeof detail !== 'object' || detail === null || !('kept_clone' in detail)) return null;
+  const { kept_clone } = detail as { kept_clone: unknown };
+  return typeof kept_clone === 'string' ? kept_clone : null;
+}
+
+/** Extract the `teardownExhausted` marker (WK-0414 s1) — pipeline.ts sets `worker_exit_confirmed: false` on the `fail()` detail only for that case. */
+function extractWorkerExitConfirmedFalse(detail: unknown): boolean {
+  if (typeof detail !== 'object' || detail === null || !('worker_exit_confirmed' in detail)) return false;
+  return (detail as { worker_exit_confirmed: unknown }).worker_exit_confirmed === false;
 }
 
 /** Whole seconds between two ISO timestamps, `later` minus `earlier`. */
@@ -531,12 +550,18 @@ export function deriveTerminalFields(
       terminal.configured_limit_secs = configuredLimitSecs;
       terminal.elapsed_secs = secondsBetween(timing.startedAt, timing.now);
       terminal.heartbeat_age_secs = secondsBetween(timing.heartbeatAt, timing.now);
-      const salvage = extractSalvageFields(result.detail);
-      if (salvage !== null) {
-        terminal.salvage_status = salvage.status;
-        terminal.salvage_branch = salvage.branch;
-      }
     }
+    // WK-0414 s1: salvage_status/salvage_branch/kept_clone are written by
+    // EVERY run end that salvaged, not only a watchdog kill — decoupled from
+    // configured_limit_secs/timing above, which stay watchdog-only.
+    const salvage = extractSalvageFields(result.detail);
+    if (salvage !== null) {
+      terminal.salvage_status = salvage.status;
+      terminal.salvage_branch = salvage.branch;
+    }
+    const keptClone = extractKeptClone(result.detail);
+    if (keptClone !== null) terminal.kept_clone = keptClone;
+    if (extractWorkerExitConfirmedFalse(result.detail)) terminal.worker_exit_confirmed = false;
     return terminal;
   }
 
@@ -558,14 +583,25 @@ export function deriveTerminalFields(
       return { status: 'refused', outcome: 'refused', delivery_status: delivery.status, branch: null, error: null };
     case 'secret_in_diff':
       return { status: 'refused', outcome: 'refused', delivery_status: delivery.status, branch: null, error: null };
-    case 'conflict':
-      return {
+    case 'conflict': {
+      // WK-0414 s1: a conflict's own salvage, when one was attempted,
+      // rides on `result.data.salvage` (the `ok` result) rather than a
+      // `fail()` detail — the same three fields a failed salvage writes.
+      const terminal: TerminalFields = {
         status: 'failed',
         outcome: 'failed',
         delivery_status: delivery.status,
         branch: null,
         error: `Delivery conflict: branch already carries a different tree from the same base (existing tree ${delivery.existingTree}, new tree ${delivery.newTree}).`,
       };
+      const salvage = result.data.salvage;
+      if (salvage) {
+        terminal.salvage_status = salvage.status;
+        terminal.salvage_branch = salvage.branch;
+        if (salvage.kept_clone !== undefined) terminal.kept_clone = salvage.kept_clone;
+      }
+      return terminal;
+    }
     case 'error':
       return { status: 'failed', outcome: 'failed', delivery_status: delivery.status, branch: null, error: delivery.message };
     default: {
@@ -631,6 +667,8 @@ async function main(): Promise<void> {
       completed_at: now,
       ...(report?.salvage_status !== undefined ? { salvage_status: report.salvage_status } : {}),
       ...(report?.salvage_branch !== undefined ? { salvage_branch: report.salvage_branch } : {}),
+      ...(report?.kept_clone !== undefined ? { kept_clone: report.kept_clone } : {}),
+      ...(report?.worker_exit_confirmed !== undefined ? { worker_exit_confirmed: report.worker_exit_confirmed } : {}),
     };
     writeChain = writeChain.then(() => writeJsonAtomic(statePath, state)).catch((err) => {
       console.error(`[dispatch] warning: could not write cancelled state: ${err instanceof Error ? err.message : String(err)}`);
@@ -734,6 +772,8 @@ async function main(): Promise<void> {
         heartbeat_age_secs: terminal.heartbeat_age_secs,
         salvage_status: terminal.salvage_status,
         salvage_branch: terminal.salvage_branch,
+        kept_clone: terminal.kept_clone,
+        worker_exit_confirmed: terminal.worker_exit_confirmed,
       });
       // Await the chain so the terminal write completes before exit — an
       // in-flight heartbeat write that started before shuttingDown=true will

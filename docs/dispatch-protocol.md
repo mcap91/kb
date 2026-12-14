@@ -508,8 +508,10 @@ carries five named fields so the kill is diagnosable from the run state alone:
 `configured_limit_secs` (the effective timeout in effect at the kill), `elapsed_secs` and
 `heartbeat_age_secs` (seconds since `started_at`, and age in seconds of the last `heartbeat_at` —
 both measured at the terminal write, not at the watchdog firing, so on a killed run they include the
-salvage attempt's own time), and `salvage_status`/`salvage_branch` (below). A run that ends any
-other way writes none of the five.
+salvage attempt's own time), and `salvage_status`/`salvage_branch` (below). The three kill fields
+(`configured_limit_secs`, `elapsed_secs`, `heartbeat_age_secs`) are written only on a watchdog kill;
+`salvage_status` and `salvage_branch` are written by every run end that salvages (below), watchdog
+kill or not.
 
 Independently of a watchdog kill, every v2 run's `state.json` also carries `worker_limit_secs`: the
 effective watchdog bound resolved by the same three-step order above, written once a run starts and
@@ -533,6 +535,18 @@ admission's `base_ref` gate refuses anything that doesn't start with `dispatch/`
 included. It is kept on the mother repo until an operator deletes it (`git branch -D
 salvage/<handoff id>/<run id>`); a later clone of the repo shows it as `origin/salvage/<handoff
 id>/<run id>`.
+
+A run that ends without delivering after its worker ran salvages the clone the same way, whether it
+fails outright (a non-zero exit, a failed export-mount scan, an unreadable or unparseable worker
+output, a failed stage or land step, a pipeline error after the worker ran) or lands a `conflict`; a
+run refused before the worker ever started, and a run that delivers, finds no delta, or is refused
+out of scope or for a granted credential value in the diff, does not (a refused delivery's record
+stays its quarantine diff, not a salvage branch). A salvage that itself fails keeps the clone instead
+of removing it, and names the kept path in `kept_clone` (`state.json`, the message, or the cancelled
+report, whichever this run end carries). A `conflict`'s salvage is resumed on a later dispatch only
+while the base has not moved — and the conflict run's own artifact commit (the response doc /
+provenance write-back auto-commit below) moves `HEAD` in a repo whose wiki is tracked, so that resume
+window is already closed by the time the conflict run itself finishes.
 
 Re-dispatching the same implement handoff resumes automatically from its newest salvage on the same
 base: before the clone is created, the pipeline lists `salvage/<handoff id>/*`, newest committer date
@@ -836,8 +850,9 @@ What the controller's SIGTERM handler does depends on whether the worker had alr
 - **Worker not yet finished** (still spawning, or the worker call is still running): the handler stops the
   worker the same way a watchdog timeout does, salvages its uncommitted work with the same stage ->
   check -> land protocol a watchdog kill uses (see "Model and Backend Configuration" above), removes the
-  clone, then writes `cancelled`. This can take up to about seven minutes in the worst case (the same
-  budget a watchdog-kill salvage uses), on top of the plain cleanup bound below.
+  clone (a failed salvage keeps it and names it in `kept_clone`), then writes `cancelled`. This can take up
+  to about seven minutes in the worst case (the same budget a watchdog-kill salvage uses), on top of the
+  plain cleanup bound below.
 - **Worker already finished** (delivery, host validation, or capture is in flight, or already done): the
   handler keeps the simpler behavior it always had — it marks the state `cancelled` first, then stops the
   tunnel forwarder and scrubs the run dir's forwarder files, both bounded by a 15 s cleanup cap. Because

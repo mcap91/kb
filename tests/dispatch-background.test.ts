@@ -544,6 +544,44 @@ describe('deriveTerminalFields', () => {
     expect(terminal).not.toHaveProperty('salvage_status');
     expect(terminal).not.toHaveProperty('salvage_branch');
   });
+
+  // WK-0414 s1: salvage_status/salvage_branch/kept_clone are written by
+  // EVERY run end that salvaged, not only a watchdog kill — decoupled from
+  // the three AC4 kill fields, which stay watchdog-only.
+  it('a non-timeout failure whose detail carries salvage_status, salvage_branch and kept_clone writes all three and none of the three kill fields', () => {
+    const result: DispatchResult<DispatchResult2> = fail(
+      'DELIVERY_FAILED',
+      'Stage script exited with code 1. Work not saved: stage always fails; the clone is kept at /tmp/kb-dispatch-clone-abc.',
+      {
+        salvage_status: 'failed',
+        salvage_branch: null,
+        kept_clone: '/tmp/kb-dispatch-clone-abc',
+      },
+    );
+    const terminal = deriveTerminalFields(result, null);
+    expect(terminal.salvage_status).toBe('failed');
+    expect(terminal.salvage_branch).toBeNull();
+    expect(terminal.kept_clone).toBe('/tmp/kb-dispatch-clone-abc');
+    expect(terminal).not.toHaveProperty('configured_limit_secs');
+    expect(terminal).not.toHaveProperty('elapsed_secs');
+    expect(terminal).not.toHaveProperty('heartbeat_age_secs');
+  });
+
+  it('a conflict delivery result with salvage set writes salvage_status/salvage_branch/kept_clone from it', () => {
+    const result: DispatchResult<DispatchResult2> = ok({
+      runId: 'RUN-conflict',
+      handoffId: 'HO-0001',
+      model: 'claude-sonnet-5',
+      delivery: { status: 'conflict', existingTree: 'tree-a', newTree: 'tree-b' },
+      responsePath: '/tmp/response.md',
+      runDir: '/tmp/run-dir',
+      salvage: { status: 'saved', branch: 'salvage/HO-0001/RUN-conflict', kept_clone: undefined },
+    });
+    const terminal = deriveTerminalFields(result, null);
+    expect(terminal.salvage_status).toBe('saved');
+    expect(terminal.salvage_branch).toBe('salvage/HO-0001/RUN-conflict');
+    expect(terminal).not.toHaveProperty('kept_clone');
+  });
 });
 
 // ---------------------------------------------------------------------------

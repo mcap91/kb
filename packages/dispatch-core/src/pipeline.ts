@@ -252,6 +252,13 @@ export interface DispatchResult2 {
   recoveryEvidence?: RecoveryBlockEvidence;
   /** Host validation of an implement delivery (absent for every other mode and outcome); `not_run` carries the cause. */
   hostValidation?: HostValidationSummary;
+  /**
+   * The salvage attempted when the delivery outcome is `conflict` (WK-0414
+   * s1) — a conflict's own commit never reaches `dispatch/<handoff id>`, so
+   * the clone's tree is salvaged the same way a watchdog kill does. Set only
+   * on that outcome; `kept_clone` is set only when `status` is `failed`.
+   */
+  salvage?: { status: SalvageStatus; branch: string | null; kept_clone?: string };
 }
 
 /** Single-quote a value for safe embedding in generated bash (mirrors delivery.ts's private helper). */
@@ -332,6 +339,10 @@ export type CancelPhase = 'before' | 'running' | 'done' | 'salvaging';
 export interface CancelCleanupReport {
   salvage_status?: SalvageStatus;
   salvage_branch?: string | null;
+  /** Set only when a salvage attempted on this path failed — names the clone `removeClone` was never called on. */
+  kept_clone?: string;
+  /** Set only on a `teardownExhausted` end (no `salvageClone` call at all — the worker's exit was never confirmed). */
+  worker_exit_confirmed?: false;
 }
 
 export interface CancelHandle {
@@ -441,6 +452,170 @@ async function salvageClone(opts: {
 }
 
 /**
+ * The trailing sentence a salvage outcome adds to a kill/failure message
+ * (point 2, WK-0414 s1) — the one place the mapping from `SalvageResult` to
+ * English lives, shared by `handleWatchdogKill` and every new run-end
+ * salvage below. `failed` names where the clone was kept, since a failed
+ * salvage always keeps it (point 4) — `clonePath` is threaded through for
+ * exactly that case.
+ */
+function salvageSentence(salvage: SalvageResult, mode: string, clonePath: string): string {
+  switch (salvage.status) {
+    case 'saved':
+      return ` Work so far is saved on branch ${salvage.branch}; it never merges.`;
+    case 'no_delta':
+      return ' Nothing to save: the clone had no changes.';
+    case 'refused_out_of_scope':
+    case 'secret_in_diff':
+      return ` Work not saved (${salvage.status}); see quarantine.diff in the run dir.`;
+    case 'skipped_advisory':
+      return ` Nothing to save for a ${mode} handoff.`;
+    case 'failed':
+      return ` Work not saved: ${salvage.cause}; the clone is kept at ${clonePath}.`;
+  }
+}
+
+/**
+ * The sentence for the `teardownExhausted` case (no `salvageClone` call at
+ * all — the worker's own exit was never confirmed, only bwrap's, so staging
+ * a clone a process may still be writing to is exactly what this stops).
+ * Shared by the three paths that can hit it: `handleWatchdogKill`, the
+ * cancel cleanup's own `teardownExhausted` check, and the new run-end
+ * salvage below.
+ */
+function teardownExhaustedSentence(clonePath: string): string {
+  return ` Work not saved: worker exit not confirmed; the clone is kept at ${clonePath}.`;
+}
+
+/**
+ * One run-end salvage attempt's outcome (WK-0414 s1, point 1): the trailing
+ * sentence, and — unless a cancel latched `done` skipped the attempt
+ * entirely (`status` then stays `undefined`) — the salvage status/branch and,
+ * for a `failed` or `teardownExhausted` outcome, the clone path kept.
+ */
+interface SalvageEndResult {
+  sentence: string;
+  status?: SalvageStatus;
+  branch?: string | null;
+  keptClone?: string;
+  workerExitConfirmedFalse?: boolean;
+}
+
+/** The bag every new run-end salvage call needs — the `salvageClone` args plus the cancel/keep-clone plumbing `handleWatchdogKill` already threads through `opts`. */
+interface SalvageEndCtx {
+  dir: string;
+  clonePath: string;
+  baseSha: string;
+  attrSha: string;
+  handoff: Handoff;
+  createdSkeletonPaths: string[];
+  secretValues: ReadonlyArray<SecretValue>;
+  runDir: string;
+  runId: string;
+  spawnData: SpawnResult;
+  /** `capturedCancelPhase === 'done'` — see the call site's own doc for why this must be a closure, not a direct comparison. */
+  isLatchedDone: () => boolean;
+  markKeepClone: () => void;
+  setPhase: (phase: CancelPhase) => void;
+  recordSalvageOutcome: (report: CancelCleanupReport) => void;
+}
+
+/**
+ * Salvage attempt for one of the new (non-watchdog) run ends (point 1,
+ * WK-0414 s1) — mirrors `handleWatchdogKill`'s own salvage/keep-clone
+ * contract. Checks the two exclusions first: `spawnData.teardownExhausted`
+ * (the worker's exit was never confirmed — never calls `salvageClone` at
+ * all) and a cancel already latched `done` (the controller's 15s cleanup
+ * bound would cut off a fresh salvage, so the clone is kept for the next
+ * dispatch to recover instead — slice s2). Otherwise runs the same
+ * stage -> check -> land protocol `salvageClone` always has, after
+ * synchronously flipping the cancel phase to `salvaging` (no `await` between
+ * the `isLatchedDone` check and this flip — a stop landing in the gap must
+ * see one or the other, never neither). Never throws.
+ */
+async function salvageAtRunEnd(ctx: SalvageEndCtx): Promise<SalvageEndResult> {
+  if (ctx.spawnData.teardownExhausted) {
+    ctx.markKeepClone();
+    ctx.recordSalvageOutcome({
+      salvage_status: 'failed',
+      salvage_branch: null,
+      kept_clone: ctx.clonePath,
+      worker_exit_confirmed: false,
+    });
+    return {
+      sentence: teardownExhaustedSentence(ctx.clonePath),
+      status: 'failed',
+      branch: null,
+      keptClone: ctx.clonePath,
+      workerExitConfirmedFalse: true,
+    };
+  }
+  if (ctx.isLatchedDone()) {
+    ctx.markKeepClone();
+    return { sentence: '', keptClone: ctx.clonePath };
+  }
+  ctx.setPhase('salvaging');
+  const salvage = await salvageClone({
+    dir: ctx.dir,
+    clonePath: ctx.clonePath,
+    baseSha: ctx.baseSha,
+    attrSha: ctx.attrSha,
+    writeScope: ctx.handoff.write_scope,
+    skeletonPaths: ctx.createdSkeletonPaths,
+    secretValues: ctx.secretValues,
+    runDir: ctx.runDir,
+    handoffId: ctx.handoff.id,
+    runId: ctx.runId,
+    mode: ctx.handoff.mode,
+  });
+  const keptClone = salvage.status === 'failed' ? ctx.clonePath : undefined;
+  if (keptClone !== undefined) ctx.markKeepClone();
+  ctx.recordSalvageOutcome({
+    salvage_status: salvage.status,
+    salvage_branch: salvage.branch,
+    ...(keptClone !== undefined ? { kept_clone: keptClone } : {}),
+  });
+  return {
+    sentence: salvageSentence(salvage, ctx.handoff.mode, ctx.clonePath),
+    status: salvage.status,
+    branch: salvage.branch,
+    ...(keptClone !== undefined ? { keptClone } : {}),
+  };
+}
+
+/**
+ * Merge a `salvageAtRunEnd` outcome into a `fail()` result (point 3,
+ * WK-0414 s1): the code is kept, the sentence is appended to the message,
+ * and the detail either gains the salvage fields (a plain-object detail) or
+ * is wrapped as `{ cause: <original>, ... }` (anything else — an `Error`, an
+ * array, `undefined`). `result` is always the `ok: false` branch in
+ * practice — every caller either already narrowed it (`!x.ok`) or built it
+ * with `fail()` — but `fail()`'s own return type is the full `DispatchResult`
+ * union, so the `result.ok` check below is for the type checker, not a real
+ * runtime branch.
+ */
+function mergeSalvageIntoFail<T>(result: DispatchResult<T>, salvage: SalvageEndResult): DispatchResult<T> {
+  if (result.ok) return result;
+  const extra: Record<string, unknown> = {};
+  if (salvage.status !== undefined) {
+    extra.salvage_status = salvage.status;
+    extra.salvage_branch = salvage.branch ?? null;
+  }
+  if (salvage.keptClone !== undefined) extra.kept_clone = salvage.keptClone;
+  if (salvage.workerExitConfirmedFalse) extra.worker_exit_confirmed = false;
+  const original: unknown = result.detail;
+  const isPlainObject = typeof original === 'object' && original !== null && !Array.isArray(original) && !(original instanceof Error);
+  const mergedDetail = isPlainObject ? { ...(original as Record<string, unknown>), ...extra } : { cause: original, ...extra };
+  return fail(result.error, `${result.message}${salvage.sentence}`, mergedDetail);
+}
+
+/** Salvage, then merge (point 1 + point 3, WK-0414 s1): every `fail()` end after the worker ran and before a delivery outcome was computed runs through this one call. */
+async function salvageFailedRunEnd<T>(result: DispatchResult<T>, ctx: SalvageEndCtx): Promise<DispatchResult<T>> {
+  const salvage = await salvageAtRunEnd(ctx);
+  return mergeSalvageIntoFail(result, salvage);
+}
+
+/**
  * The one place a watchdog kill becomes a `fail()` result: every
  * watchdog-timeout call site in pipeline.ts funnels through here, so
  * the message text, the salvage attempt, and the detail merge can never
@@ -488,15 +663,18 @@ async function handleWatchdogKill(opts: {
     `Worker timed out after ${opts.effectiveTimeoutSecs}s (${watchdogClause}). ` +
     `Raise it with timeout_secs on the handoff; the operator cap is max_worker_timeout_secs in wiki/.dispatch/limits.json.`;
 
-  let salvageStatus: SalvageStatus;
-  let salvageBranch: string | null;
-  let salvageSentence: string;
+  let salvageSentenceText: string;
+  let extraDetail: Record<string, unknown>;
   if (opts.spawnData.teardownExhausted) {
     opts.markKeepClone();
-    salvageStatus = 'failed';
-    salvageBranch = null;
-    salvageSentence = ' Work not saved: worker exit not confirmed; the clone was kept.';
-    opts.recordSalvageOutcome({ salvage_status: salvageStatus, salvage_branch: salvageBranch });
+    extraDetail = {
+      salvage_status: 'failed',
+      salvage_branch: null,
+      kept_clone: opts.clonePath,
+      worker_exit_confirmed: false,
+    };
+    opts.recordSalvageOutcome(extraDetail as CancelCleanupReport);
+    salvageSentenceText = teardownExhaustedSentence(opts.clonePath);
   } else {
     opts.setPhase('salvaging');
     const salvage = await salvageClone({
@@ -512,35 +690,20 @@ async function handleWatchdogKill(opts: {
       runId: opts.runId,
       mode: opts.handoff.mode,
     });
-    salvageStatus = salvage.status;
-    salvageBranch = salvage.branch;
-    opts.recordSalvageOutcome({ salvage_status: salvageStatus, salvage_branch: salvageBranch });
-    switch (salvage.status) {
-      case 'saved':
-        salvageSentence = ` Work so far is saved on branch ${salvage.branch}; it never merges.`;
-        break;
-      case 'no_delta':
-        salvageSentence = ' Nothing to save: the clone had no changes.';
-        break;
-      case 'refused_out_of_scope':
-      case 'secret_in_diff':
-        salvageSentence = ` Work not saved (${salvage.status}); see quarantine.diff in the run dir.`;
-        break;
-      case 'skipped_advisory':
-        salvageSentence = ` Nothing to save for a ${opts.handoff.mode} handoff.`;
-        break;
-      case 'failed':
-        salvageSentence = ` Work not saved: ${salvage.cause}.`;
-        break;
+    extraDetail = { salvage_status: salvage.status, salvage_branch: salvage.branch };
+    if (salvage.status === 'failed') {
+      opts.markKeepClone();
+      extraDetail.kept_clone = opts.clonePath;
     }
+    opts.recordSalvageOutcome(extraDetail as CancelCleanupReport);
+    salvageSentenceText = salvageSentence(salvage, opts.handoff.mode, opts.clonePath);
   }
 
-  return fail('PIPELINE_FAILED', `${baseMessage}${salvageSentence}`, {
+  return fail('PIPELINE_FAILED', `${baseMessage}${salvageSentenceText}`, {
     ...opts.siteDetail,
     configured_limit_secs: opts.effectiveTimeoutSecs,
     limit_source: opts.timeoutLimitSource,
-    salvage_status: salvageStatus,
-    salvage_branch: salvageBranch,
+    ...extraDetail,
   });
 }
 
@@ -1910,7 +2073,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       process.stderr.write(
         `[salvage] ${handoff.id} ${runId}: failed: worker exit not confirmed; the clone was kept.\n`,
       );
-      return { salvage_status: 'failed' };
+      return { salvage_status: 'failed', salvage_branch: null, kept_clone: clonePath, worker_exit_confirmed: false };
     }
     const salvage = await salvageClone({
       dir,
@@ -1925,6 +2088,12 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       runId,
       mode: handoff.mode,
     });
+    if (salvage.status === 'failed') {
+      // A failed salvage keeps the clone (point 4) — never call `removeClone`
+      // on it; the outer `finally`'s own `keepClone` check mirrors this.
+      keepClone = true;
+      return { salvage_status: salvage.status, salvage_branch: salvage.branch, kept_clone: clonePath };
+    }
     await removeClone(clonePath).catch(() => undefined);
     return { salvage_status: salvage.status, salvage_branch: salvage.branch };
   };
@@ -1949,6 +2118,26 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       return cancelCleanupPhasePromise;
     },
   };
+
+  // Shared plumbing closures (WK-0414 s1) for every salvage attempt from here
+  // on — `handleWatchdogKill`'s own `opts.markKeepClone`/`setPhase`/
+  // `recordSalvageOutcome` below are these same three, not re-declared
+  // inline. `isLatchedDone` is its own closure, not a direct
+  // `capturedCancelPhase === 'done'` comparison at the call site, because
+  // TypeScript narrows that variable to `null` there (it only ever sees the
+  // initial `let` assignment from its own control-flow analysis of
+  // `runDispatchCore`'s body — the reassignment lives inside `latch()`,
+  // a separate closure it does not trace through).
+  const markKeepClone = (): void => {
+    keepClone = true;
+  };
+  const setCancelPhase = (phase: CancelPhase): void => {
+    cancelPhase = phase;
+  };
+  const recordSalvageOutcome = (report: CancelCleanupReport): void => {
+    watchdogSalvageReport = report;
+  };
+  const isLatchedDone = (): boolean => capturedCancelPhase === 'done';
 
   try {
     // 9b. Pre-create skeleton for write_scope sparse binds — bwrap cannot
@@ -2542,6 +2731,59 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       return fail('PIPELINE_FAILED', 'Worker stopped before it finished.');
     }
 
+    // WK-0414 s1: the shared salvage-end context for every run end from here
+    // through the delivery outcome below — every such end salvages the
+    // clone (point 1) unless `spawnData.teardownExhausted` or a cancel has
+    // already latched `done` (both checked inside `salvageAtRunEnd`/
+    // `salvageFailedRunEnd` themselves).
+    const salvageEndCtx: SalvageEndCtx = {
+      dir,
+      clonePath,
+      baseSha: admission.data.baseSha,
+      attrSha: admission.data.attrSha,
+      handoff,
+      createdSkeletonPaths,
+      secretValues: ctx.secretValues,
+      runDir,
+      runId,
+      spawnData,
+      isLatchedDone,
+      markKeepClone,
+      setPhase: setCancelPhase,
+      recordSalvageOutcome,
+    };
+
+    // Hoisted out of the try/catch below (WK-0414 s1 point 3: a throw in that
+    // block becomes a `fail()` result, so every binding the capture step and
+    // the final `return ok(...)` still need must survive past the try's own
+    // scope). The non-null-asserted ones are unconditionally assigned before
+    // the try can complete normally — the three-way parse branch assigns
+    // workerOutcome/workerUsage/lastAssistantText/stopReason/compaction/
+    // accumulatedText in every leg, mountWrites and recoveryEvidence are each
+    // assigned once right after the step that produces them, and delivery is
+    // assigned in every leg of the implement/advisory branch.
+    let mountWrites!: Array<{ mountPath: string; files: string[] }>;
+    let workerOutcome!: string;
+    let workerUsage!: WorkerUsageDetail;
+    let lastAssistantText!: string;
+    let compaction = { total: 0, succeeded: 0, failed: 0 };
+    // WK-0187 fix-up (HO-0066 F1): `stopReason` is on all three adapters'
+    // result shapes; `accumulatedText` (the whole-transcript backstop signal)
+    // is pi-only — codex/claude have no equivalent field, so it stays
+    // undefined for those families (capture.ts's `deriveVerdict` skips the
+    // backstop entirely when absent, not just when empty).
+    let stopReason: string | undefined;
+    let accumulatedText: string | undefined;
+    let recoveryEvidence!: RecoveryBlockEvidence;
+    let inferenceProvider: string | undefined;
+    let providerCostCoverage: ProviderCostCoverage | undefined;
+    let delivery!: DeliveryOutcome;
+    // Set only when `delivery` ends up `conflict` (WK-0414 s1 point 1) — the
+    // conflict outcome stays `ok`, so this rides on `DispatchResult2.salvage`
+    // rather than a `fail()` detail.
+    let conflictSalvage: DispatchResult2['salvage'];
+
+    try {
     // WK-0266 ruling 3/Resolutions row 17: wait for the forwarder to actually
     // exit (bounded — FORWARDER_EXIT_TIMEOUT_MS) BEFORE reading
     // provider-usage.jsonl, since its SIGTERM handler flushes a record for
@@ -2557,17 +2799,17 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
     // granted value to a mount and then fails is still caught. A hit, an
     // over-cap mount, or a scan error fails the run with `DELIVERY_FAILED`.
     logVerbose(verbose, 'scanning export_mounts for granted values');
-    // A failed export-mount scan never reaches the watchdog-kill
-    // salvage helper below — it signals a leaked value or an over-cap
-    // overflow, so nothing more is copied out of this run, salvage branch
-    // included.
+    // A failed export-mount scan signals a leaked value or an over-cap
+    // overflow — nothing more is copied out of this run, but the clone's
+    // OTHER changes (everything inside write_scope) still salvage below
+    // (WK-0414 s1 point 1), same as every other end past this point.
     const mountScan = await collectMountWrites([...admission.data.exportMountPaths], runStartTime, ctx.secretValues);
-    if (!mountScan.ok) return mountScan;
+    if (!mountScan.ok) return await salvageFailedRunEnd(mountScan, salvageEndCtx);
     // One result per mount, in input order — relabel each with its AUTHORED
     // entry, so the committed response's "## Mount Writes" headings carry
     // `host:<name>` text and never the resolved host path. The capture
     // formatter only prints these strings; nothing else changes.
-    const mountWrites = mountScan.data.map((entry, index) => ({
+    mountWrites = mountScan.data.map((entry, index) => ({
       mountPath: handoff.export_mounts[index] ?? entry.mountPath,
       files: entry.files,
     }));
@@ -2594,10 +2836,12 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
           logVerbose(verbose, `warning: could not write stderr-tail.log: ${err}`);
         }
       }
-      return fail(
-        'PIPELINE_FAILED',
-        `Worker exited with code ${spawnData.exitCode} (signal=${spawnData.signal}).`,
-        spawnData,
+      // WK-0414 s1: salvage the clone before it is removed — this is the
+      // observed loss case the slice names (the worker edited files, then
+      // exited non-zero, and the clone used to be removed with no record).
+      return await salvageFailedRunEnd(
+        fail('PIPELINE_FAILED', `Worker exited with code ${spawnData.exitCode} (signal=${spawnData.signal}).`, spawnData),
+        salvageEndCtx,
       );
     }
 
@@ -2620,22 +2864,14 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
     try {
       piOutputContent = await readFile(piOutputLogPath, 'utf8');
     } catch (err) {
-      // Likewise never salvaged — this is an I/O fault reading
-      // the pipeline's own capture file, not a worker-timeout path.
-      return fail('PIPELINE_FAILED', `Failed to read worker-output.log: ${piOutputLogPath}`, err);
+      // WK-0414 s1: an I/O fault reading the pipeline's own capture file,
+      // not a worker-timeout path — but the clone's own edits still
+      // salvage below, same as every other end past the spawn call.
+      return await salvageFailedRunEnd(
+        fail('PIPELINE_FAILED', `Failed to read worker-output.log: ${piOutputLogPath}`, err),
+        salvageEndCtx,
+      );
     }
-
-    let workerOutcome: string;
-    let workerUsage: WorkerUsageDetail;
-    let lastAssistantText: string;
-    let compaction = { total: 0, succeeded: 0, failed: 0 };
-    // WK-0187 fix-up (HO-0066 F1): `stopReason` is on all three adapters'
-    // result shapes; `accumulatedText` (the whole-transcript backstop signal)
-    // is pi-only — codex/claude have no equivalent field, so it stays
-    // undefined for those families (capture.ts's `deriveVerdict` skips the
-    // backstop entirely when absent, not just when empty).
-    let stopReason: string | undefined;
-    let accumulatedText: string | undefined;
 
     // Shared fields for every `handleWatchdogKill` call below —
     // only `siteDetail` (and, for one pi site, `noParseableOutput`) differ
@@ -2653,15 +2889,9 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       runId,
       effectiveTimeoutSecs,
       timeoutLimitSource,
-      markKeepClone: () => {
-        keepClone = true;
-      },
-      setPhase: (phase: CancelPhase) => {
-        cancelPhase = phase;
-      },
-      recordSalvageOutcome: (report: CancelCleanupReport) => {
-        watchdogSalvageReport = report;
-      },
+      markKeepClone,
+      setPhase: setCancelPhase,
+      recordSalvageOutcome,
     };
 
     if (model.family === 'pi') {
@@ -2670,7 +2900,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
         if (spawnData.timedOut) {
           return await handleWatchdogKill({ ...watchdogKillOpts, siteDetail: { ...spawnData }, noParseableOutput: true });
         }
-        return piParsed;
+        return await salvageFailedRunEnd(piParsed, salvageEndCtx);
       }
 
       if (spawnData.timedOut && !piParsed.data.hasAgentEnd) {
@@ -2727,7 +2957,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
         return await handleWatchdogKill({ ...watchdogKillOpts, siteDetail: { ...spawnData } });
       }
       const codexParsed = parseCodexOutput(piOutputContent);
-      if (!codexParsed.ok) return codexParsed;
+      if (!codexParsed.ok) return await salvageFailedRunEnd(codexParsed, salvageEndCtx);
       logVerbose(verbose, `codex outcome: ${codexParsed.data.outcome}`);
 
       workerOutcome = codexParsed.data.outcome;
@@ -2751,7 +2981,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
         return await handleWatchdogKill({ ...watchdogKillOpts, siteDetail: { ...spawnData } });
       }
       const claudeParsed = parseClaudeOutput(piOutputContent);
-      if (!claudeParsed.ok) return claudeParsed;
+      if (!claudeParsed.ok) return await salvageFailedRunEnd(claudeParsed, salvageEndCtx);
       logVerbose(verbose, `claude outcome: ${claudeParsed.data.outcome}`);
 
       workerOutcome = claudeParsed.data.outcome;
@@ -2780,7 +3010,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
     // block drives mechanical merge gating; research: evidence only, same
     // as implement) is enforced downstream in capture.ts's `deriveVerdict`,
     // not here.
-    const recoveryEvidence: RecoveryBlockEvidence = extractRecoveryBlock(lastAssistantText);
+    recoveryEvidence = extractRecoveryBlock(lastAssistantText);
     if (!recoveryEvidence.valid) {
       logVerbose(verbose, `recovery block invalid: ${recoveryEvidence.diagnostics.map((d) => d.code).join(', ')}`);
     }
@@ -2794,8 +3024,6 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
     // and no `provider_cost_coverage` row renders for them (capture.ts's
     // `formatProviderCostCoverage` omits it when `providerCostCoverage` is
     // undefined).
-    let inferenceProvider: string | undefined;
-    let providerCostCoverage: ProviderCostCoverage | undefined;
     if (model.family === 'pi') {
       const providerUsageRecords = await readProviderUsageFile(providerUsagePath, !forwarderExited, verbose);
       const summary = summarizeProviderUsage(providerUsageRecords);
@@ -2823,8 +3051,6 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
     // clonePath any more), so it never appears in either branch's view below
     // — no infra-prefix filtering is needed here (the old per-path filter is
     // now moot since the directory never touches the clone).
-    let delivery: DeliveryOutcome;
-
     if (handoff.mode === 'implement') {
       // One staged tree, checked once, landed exactly. The stage script
       // seeds a temp index from `base_sha`, stages the clone's
@@ -2847,7 +3073,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
         secretValues: ctx.secretValues,
       });
       if (!stageRun.ok) {
-        return fail('DELIVERY_FAILED', stageRun.message);
+        return await salvageFailedRunEnd(fail('DELIVERY_FAILED', stageRun.message), salvageEndCtx);
       }
       const stage = stageRun.stage;
       const ignoredFiles = stage.ignoredFiles.length > 0 ? stage.ignoredFiles : undefined;
@@ -2877,7 +3103,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
           attrSha: admission.data.attrSha,
           tree: stage.tree,
         });
-        if (!quarantine.ok) return quarantine;
+        if (!quarantine.ok) return await salvageFailedRunEnd(quarantine, salvageEndCtx);
         if (verdict.kind === 'gitlink') {
           logVerbose(verbose, `refused: gitlink path(s) ${verdict.offendingPaths.join(', ')}`);
           delivery = { status: 'refused_out_of_scope', offendingPaths: verdict.offendingPaths, quarantinePath: quarantine.data };
@@ -2903,18 +3129,17 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
           scriptContent: landScript.scriptContent,
           timeoutMs: 120_000,
         });
-        if (!landExec.ok) return landExec;
+        if (!landExec.ok) return await salvageFailedRunEnd(landExec, salvageEndCtx);
         if (landExec.data.exitCode !== 0) {
-          return fail(
-            'DELIVERY_FAILED',
-            `Land script exited with code ${landExec.data.exitCode}.`,
-            landExec.data,
+          return await salvageFailedRunEnd(
+            fail('DELIVERY_FAILED', `Land script exited with code ${landExec.data.exitCode}.`, landExec.data),
+            salvageEndCtx,
           );
         }
         // 19. Parse land output — the land script prints exactly one line.
         const land = parseLandOutput(landExec.data.stdout);
         if (!land.ok) {
-          return fail('DELIVERY_FAILED', land.message);
+          return await salvageFailedRunEnd(fail('DELIVERY_FAILED', land.message), salvageEndCtx);
         }
         if (land.outcome.status === 'delivered') {
           delivery = {
@@ -2927,6 +3152,18 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
         } else if (land.outcome.status === 'idempotent') {
           delivery = { status: 'no_changes' };
         } else {
+          // WK-0414 s1: a conflict's own commit never reaches
+          // `dispatch/<handoff id>` (the land script refused it), so the
+          // clone's tree salvages the same way a watchdog kill's does,
+          // before it is removed below.
+          const conflictEndResult = await salvageAtRunEnd(salvageEndCtx);
+          if (conflictEndResult.status !== undefined) {
+            conflictSalvage = {
+              status: conflictEndResult.status,
+              branch: conflictEndResult.branch ?? null,
+              ...(conflictEndResult.keptClone !== undefined ? { kept_clone: conflictEndResult.keptClone } : {}),
+            };
+          }
           delivery = { status: 'conflict', existingTree: land.outcome.existingTree, newTree: stage.tree };
         }
         logVerbose(verbose, `delivery outcome: ${delivery.status}`);
@@ -2961,6 +3198,18 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
         }
       }
       delivery = { status: 'no_changes' };
+    }
+    } catch (err) {
+      // WK-0414 s1 point 3: a throw anywhere between the spawn call
+      // returning and a delivery outcome being computed above — never
+      // propagates past here; salvages the same way a `fail()` end at the
+      // same point would, and never reaches the catch once `delivery` has a
+      // value (every path above either assigns it or returns first).
+      const message = err instanceof Error ? err.message : String(err);
+      return await salvageFailedRunEnd(
+        fail('PIPELINE_FAILED', `Pipeline error after the worker ran: ${message}.`),
+        salvageEndCtx,
+      );
     }
 
     // 19c. Host validation of the delivery. A red suite or a validation that
@@ -3096,6 +3345,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       runDir,
       recoveryEvidence,
       hostValidation,
+      ...(conflictSalvage !== undefined ? { salvage: conflictSalvage } : {}),
     });
   } finally {
     // Settle the cancel/settle phase before the cleanup runs: a run that

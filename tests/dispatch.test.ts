@@ -20,7 +20,8 @@ import { assemblePrompt, parseHandoffContent } from '@kb/dispatch-core';
 import * as spawnIsolatedModule from '../packages/dispatch-core/src/spawn-isolated.js';
 import * as cloneModule from '../packages/dispatch-core/src/clone.js';
 import * as deliveryModule from '../packages/dispatch-core/src/delivery.js';
-import { ok as dispatchOk } from '../packages/dispatch-core/src/errors.js';
+import * as captureModule from '../packages/dispatch-core/src/capture.js';
+import { ok as dispatchOk, fail as dispatchFail } from '../packages/dispatch-core/src/errors.js';
 import { runDispatch, type CancelHandle, type CancelPhase } from '../packages/dispatch-core/src/pipeline.js';
 import { SLICE_ID, slicesSection, writeSliceWorkItem } from './helpers/slice-fixture.js';
 import { stubToolchainProbes } from './helpers/toolchain-stub.js';
@@ -1596,6 +1597,672 @@ describe('pipeline.ts — watchdog-kill salvage (mocked spawnIsolated, fixed run
       const clonePath = getClonePath();
       expect(clonePath).toBeDefined();
       expect(removeCloneSpy).not.toHaveBeenCalledWith(clonePath);
+      // WK-0414 s1 point 4: the teardownExhausted branch also names the kept
+      // clone and marks the worker's exit unconfirmed.
+      expect(result.detail).toMatchObject({ kept_clone: clonePath, worker_exit_confirmed: false });
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('failed: a stage script that always fails keeps the clone and names it, and removeClone is never called with it (WK-0414 s1 point 4)', async () => {
+    const repoRoot = await setupTimeoutRepo();
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    const removeCloneSpy = vi.spyOn(cloneModule, 'removeClone');
+    vi.spyOn(deliveryModule, 'runStageScript').mockImplementation(async () => ({
+      ok: false,
+      message: 'stage always fails for watchdog salvage',
+    }));
+    const { getClonePath } = mockSpawnIsolatedForWatchdogSalvage({
+      writeFiles: { 'src/partial.ts': 'export const partial = 1;\n' },
+    });
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId: SALVAGE_RUN_ID,
+      });
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      const clonePath = getClonePath();
+      expect(clonePath).toBeDefined();
+      expect(result.message.endsWith(`the clone is kept at ${clonePath}.`)).toBe(true);
+      expect(result.detail).toMatchObject({ salvage_status: 'failed', kept_clone: clonePath });
+      expect(listSalvageBranches(repoRoot)).toEqual([]);
+      expect(removeCloneSpy).not.toHaveBeenCalledWith(clonePath);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// pipeline.ts — WK-0414 s1: every run end after the worker ran, that would
+// otherwise fail or throw before a delivery outcome is computed, salvages
+// the clone before it is removed. Same stubbed-clock seam as the suites
+// above (mocked spawnIsolated, fixed runId); the worker here always
+// COMPLETES (never a watchdog timeout) — the failure comes from the step
+// after the worker returned.
+// ---------------------------------------------------------------------------
+
+describe('pipeline.ts — salvage on every failed run end (mocked spawnIsolated, fixed runId)', () => {
+  const SALVAGE_RUN_ID = 'RUN-00000000-0000-4000-8000-0000000000c1';
+  const SALVAGE_BRANCH = `salvage/HO-TIMEOUT/${SALVAGE_RUN_ID}`;
+  const RESUME_RUN_ID = 'RUN-00000000-0000-4000-8000-0000000000c2';
+
+  /** Minimal valid `claude -p --output-format json` success payload, so parseClaudeOutput resolves `completed` rather than ADAPTER_FAILED. */
+  const FAKE_CLAUDE_JSON = JSON.stringify({ result: 'done', is_error: false, num_turns: 1 });
+
+  let savedHome: string | undefined;
+  let testHome: string | undefined;
+
+  beforeEach(async () => {
+    savedHome = process.env.HOME;
+    testHome = await makeTempDir('kb-dispatch-home-');
+    await mkdir(join(testHome, '.claude'), { recursive: true });
+    await writeFile(
+      join(testHome, '.claude', '.credentials.json'),
+      JSON.stringify({ claudeAiOauth: { accessToken: 'planted-claude-access-0123456789' } }),
+      'utf8',
+    );
+    process.env.HOME = testHome;
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    if (savedHome === undefined) delete process.env.HOME;
+    else process.env.HOME = savedHome;
+    if (testHome) await rm(testHome, { recursive: true, force: true });
+    testHome = undefined;
+  });
+
+  function listSalvageBranches(repoRoot: string): string[] {
+    return execFileSync('git', ['branch', '--list', 'salvage/*'], { cwd: repoRoot })
+      .toString()
+      .split('\n')
+      .map((line) => line.replace(/^\*?\s*/, '').trim())
+      .filter((line) => line.length > 0);
+  }
+
+  function branchExists(repoRoot: string, branch: string): boolean {
+    try {
+      execFileSync('git', ['rev-parse', '--verify', `refs/heads/${branch}`], { cwd: repoRoot, stdio: 'ignore' });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function runDirPath(repoRoot: string, runId: string): string {
+    return join(repoRoot, '.agent-runs', 'runs', 'HO-TIMEOUT', runId);
+  }
+
+  /**
+   * Mocks a worker that COMPLETES (never a watchdog timeout): plants
+   * `writeFiles` (default `{ 'src/partial.ts': ... }`) into the clone, then
+   * resolves with the given exit/signal/stderr/output shape. `skipOutputLog`
+   * leaves `worker-output.log` missing entirely (case (b)); `timedOut`/
+   * `teardownExhausted` exercise the one window (export-mount scan,
+   * worker-output.log read) that reaches a `teardownExhausted` run end
+   * without ever routing through `handleWatchdogKill` (case (n)).
+   */
+  function mockSpawnIsolatedForSalvageEnd(opts: {
+    writeFiles?: Record<string, string>;
+    exitCode?: number | null;
+    signal?: string | null;
+    stderr?: string;
+    timedOut?: boolean;
+    teardownExhausted?: boolean;
+    skipOutputLog?: boolean;
+    outputContent?: string;
+  }): { getClonePath: () => string | undefined } {
+    let capturedClonePath: string | undefined;
+    vi.spyOn(spawnIsolatedModule, 'spawnIsolated').mockImplementation(async (plan, spawnOpts) => {
+      capturedClonePath = plan.cwd;
+      const filesToWrite = opts.writeFiles ?? { 'src/partial.ts': 'export const partial = 1;\n' };
+      for (const [relPath, fileContent] of Object.entries(filesToWrite)) {
+        const fullPath = join(plan.cwd, relPath);
+        await mkdir(dirname(fullPath), { recursive: true });
+        await writeFile(fullPath, fileContent, 'utf8');
+      }
+      if (spawnOpts?.stdoutLogPath && !opts.skipOutputLog) {
+        await writeFile(spawnOpts.stdoutLogPath, opts.outputContent ?? FAKE_CLAUDE_JSON, 'utf8');
+      }
+      return dispatchOk({
+        stdout: '',
+        stderr: opts.stderr ?? '',
+        exitCode: opts.exitCode === undefined ? 0 : opts.exitCode,
+        signal: (opts.signal ?? null) as never,
+        truncated: false,
+        timedOut: opts.timedOut ?? false,
+        streamDrainTimedOut: false,
+        ...(opts.teardownExhausted ? { teardownExhausted: true as const } : {}),
+      });
+    });
+    return { getClonePath: () => capturedClonePath };
+  }
+
+  /**
+   * The resume half shared by cases (a)-(e) and (g): a second `runDispatch`
+   * of the same handoff, a different fixed run id, and a completing mock
+   * that reads `src/partial.ts` out of the clone BEFORE it writes anything —
+   * proving the salvage branch, not the mock, put it there.
+   */
+  async function expectSalvageResumes(repoRoot: string, branch: string): Promise<void> {
+    let sawPartial: string | undefined;
+    vi.spyOn(spawnIsolatedModule, 'spawnIsolated').mockImplementation(async (plan, spawnOpts) => {
+      sawPartial = await readFile(join(plan.cwd, 'src', 'partial.ts'), 'utf8').catch(() => undefined);
+      if (spawnOpts?.stdoutLogPath) await writeFile(spawnOpts.stdoutLogPath, FAKE_CLAUDE_JSON, 'utf8');
+      return dispatchOk({
+        stdout: '',
+        stderr: '',
+        exitCode: 0,
+        signal: null,
+        truncated: false,
+        timedOut: false,
+        streamDrainTimedOut: false,
+      });
+    });
+    const result = await runDispatch({
+      dir: repoRoot,
+      handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+      model: 'claude-sonnet-5',
+      backend: 'claude-saas',
+      preflight: false,
+      runId: RESUME_RUN_ID,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(sawPartial).toBe('export const partial = 1;\n');
+    expect(result.data.delivery.status).toBe('delivered');
+    const responseContent = await readFile(result.data.responsePath, 'utf8');
+    expect(responseContent).toContain(`resumed_from: ${branch}`);
+  }
+
+  it('(a) a non-zero exit salvages before removing the clone, writes stderr-tail.log, and resumes on the next dispatch', async () => {
+    const repoRoot = await setupTimeoutRepo();
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    const baseSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot }).toString().trim();
+    const removeCloneSpy = vi.spyOn(cloneModule, 'removeClone');
+    const { getClonePath } = mockSpawnIsolatedForSalvageEnd({ exitCode: 1, stderr: 'boom\n' });
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId: SALVAGE_RUN_ID,
+      });
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('PIPELINE_FAILED');
+      expect(result.detail).toMatchObject({ salvage_status: 'saved', salvage_branch: SALVAGE_BRANCH });
+      expect(result.message).toContain(SALVAGE_BRANCH);
+
+      expect(branchExists(repoRoot, SALVAGE_BRANCH)).toBe(true);
+      const shown = execFileSync('git', ['show', `${SALVAGE_BRANCH}:src/partial.ts`], { cwd: repoRoot }).toString();
+      expect(shown).toBe('export const partial = 1;\n');
+      const parent = execFileSync('git', ['rev-parse', `${SALVAGE_BRANCH}^`], { cwd: repoRoot }).toString().trim();
+      expect(parent).toBe(baseSha);
+
+      const clonePath = getClonePath();
+      expect(clonePath).toBeDefined();
+      expect(removeCloneSpy).toHaveBeenCalledWith(clonePath);
+
+      const stderrTail = await readFile(join(runDirPath(repoRoot, SALVAGE_RUN_ID), 'stderr-tail.log'), 'utf8');
+      expect(stderrTail).toBe('boom\n');
+
+      await expectSalvageResumes(repoRoot, SALVAGE_BRANCH);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('(b) a missing worker-output.log salvages before removing the clone, and resumes on the next dispatch', async () => {
+    const repoRoot = await setupTimeoutRepo();
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    const removeCloneSpy = vi.spyOn(cloneModule, 'removeClone');
+    const { getClonePath } = mockSpawnIsolatedForSalvageEnd({ skipOutputLog: true, exitCode: 0 });
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId: SALVAGE_RUN_ID,
+      });
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('PIPELINE_FAILED');
+      expect(result.message).toContain('Failed to read worker-output.log');
+      expect(result.detail).toMatchObject({ salvage_status: 'saved', salvage_branch: SALVAGE_BRANCH });
+      expect(result.message).toContain(SALVAGE_BRANCH);
+      expect(branchExists(repoRoot, SALVAGE_BRANCH)).toBe(true);
+
+      const clonePath = getClonePath();
+      expect(removeCloneSpy).toHaveBeenCalledWith(clonePath);
+
+      await expectSalvageResumes(repoRoot, SALVAGE_BRANCH);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('(c) claude output that does not parse salvages before removing the clone, and resumes on the next dispatch', async () => {
+    const repoRoot = await setupTimeoutRepo();
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    const removeCloneSpy = vi.spyOn(cloneModule, 'removeClone');
+    const { getClonePath } = mockSpawnIsolatedForSalvageEnd({ outputContent: 'not json', exitCode: 0 });
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId: SALVAGE_RUN_ID,
+      });
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('ADAPTER_FAILED');
+      expect(result.detail).toMatchObject({ salvage_status: 'saved', salvage_branch: SALVAGE_BRANCH });
+      expect(result.message).toContain(SALVAGE_BRANCH);
+      expect(branchExists(repoRoot, SALVAGE_BRANCH)).toBe(true);
+
+      const clonePath = getClonePath();
+      expect(removeCloneSpy).toHaveBeenCalledWith(clonePath);
+
+      await expectSalvageResumes(repoRoot, SALVAGE_BRANCH);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('(d) a failed stage step salvages before removing the clone (the salvage reruns the stage script itself), and resumes on the next dispatch', async () => {
+    const repoRoot = await setupTimeoutRepo();
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    const removeCloneSpy = vi.spyOn(cloneModule, 'removeClone');
+    const realRunStageScript = deliveryModule.runStageScript;
+    let stageCalls = 0;
+    vi.spyOn(deliveryModule, 'runStageScript').mockImplementation(async (stageOpts) => {
+      stageCalls += 1;
+      if (stageCalls === 1) return { ok: false, message: 'stage failed for test (d)' };
+      return realRunStageScript(stageOpts);
+    });
+    const { getClonePath } = mockSpawnIsolatedForSalvageEnd({});
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId: SALVAGE_RUN_ID,
+      });
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('DELIVERY_FAILED');
+      expect(result.message).toContain('stage failed for test (d)');
+      expect(result.detail).toMatchObject({ salvage_status: 'saved', salvage_branch: SALVAGE_BRANCH });
+      expect(result.message).toContain(SALVAGE_BRANCH);
+      expect(branchExists(repoRoot, SALVAGE_BRANCH)).toBe(true);
+      expect(stageCalls).toBe(2);
+
+      const clonePath = getClonePath();
+      expect(removeCloneSpy).toHaveBeenCalledWith(clonePath);
+
+      await expectSalvageResumes(repoRoot, SALVAGE_BRANCH);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('(e) a failed land step salvages before removing the clone (the salvage reruns the land script itself), and resumes on the next dispatch', async () => {
+    const repoRoot = await setupTimeoutRepo();
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    const removeCloneSpy = vi.spyOn(cloneModule, 'removeClone');
+    const realBuildLandScript = deliveryModule.buildLandScript;
+    let landCalls = 0;
+    vi.spyOn(deliveryModule, 'buildLandScript').mockImplementation((landOpts) => {
+      landCalls += 1;
+      if (landCalls === 1) return { scriptContent: '#!/bin/bash\nexit 3\n', scriptName: 'dispatch-land.sh' };
+      return realBuildLandScript(landOpts);
+    });
+    const { getClonePath } = mockSpawnIsolatedForSalvageEnd({});
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId: SALVAGE_RUN_ID,
+      });
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('DELIVERY_FAILED');
+      expect(result.message).toContain('Land script exited with code 3.');
+      expect(result.detail).toMatchObject({ salvage_status: 'saved', salvage_branch: SALVAGE_BRANCH });
+      expect(result.message).toContain(SALVAGE_BRANCH);
+      expect(branchExists(repoRoot, SALVAGE_BRANCH)).toBe(true);
+      expect(landCalls).toBe(2);
+
+      const clonePath = getClonePath();
+      expect(removeCloneSpy).toHaveBeenCalledWith(clonePath);
+
+      await expectSalvageResumes(repoRoot, SALVAGE_BRANCH);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('(f) a land CONFLICT stays an ok result and salvages the clone before removing it (no resume: the next base differs)', async () => {
+    const repoRoot = await setupTimeoutRepo();
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    const base = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot }).toString().trim();
+    const indexPath = join(repoRoot, '.git', 'tmp-conflict-index');
+    const indexEnv = { ...process.env, GIT_INDEX_FILE: indexPath };
+    execFileSync('git', ['read-tree', base], { cwd: repoRoot, env: indexEnv });
+    const blobSha = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: repoRoot, input: 'export const other = 1;\n' })
+      .toString()
+      .trim();
+    execFileSync('git', ['update-index', '--add', '--cacheinfo', `100644,${blobSha},src/other.ts`], { cwd: repoRoot, env: indexEnv });
+    const tree = execFileSync('git', ['write-tree'], { cwd: repoRoot, env: indexEnv }).toString().trim();
+    unlinkSync(indexPath);
+    const commitEnv = {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'kb-dispatch-test',
+      GIT_AUTHOR_EMAIL: 'test@example.com',
+      GIT_COMMITTER_NAME: 'kb-dispatch-test',
+      GIT_COMMITTER_EMAIL: 'test@example.com',
+      GIT_AUTHOR_DATE: '1700002000 +0000',
+      GIT_COMMITTER_DATE: '1700002000 +0000',
+    };
+    const preExistingCommit = execFileSync(
+      'git',
+      ['commit-tree', tree, '-p', base, '-m', 'pre-existing dispatch commit'],
+      { cwd: repoRoot, env: commitEnv },
+    )
+      .toString()
+      .trim();
+    execFileSync('git', ['update-ref', 'refs/heads/dispatch/HO-TIMEOUT', preExistingCommit], { cwd: repoRoot });
+
+    const removeCloneSpy = vi.spyOn(cloneModule, 'removeClone');
+    const { getClonePath } = mockSpawnIsolatedForSalvageEnd({});
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId: SALVAGE_RUN_ID,
+      });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.data.delivery.status).toBe('conflict');
+      expect(result.data.salvage).toMatchObject({ status: 'saved', branch: SALVAGE_BRANCH });
+      expect(branchExists(repoRoot, SALVAGE_BRANCH)).toBe(true);
+      const shown = execFileSync('git', ['show', `${SALVAGE_BRANCH}:src/partial.ts`], { cwd: repoRoot }).toString();
+      expect(shown).toBe('export const partial = 1;\n');
+
+      const clonePath = getClonePath();
+      expect(removeCloneSpy).toHaveBeenCalledWith(clonePath);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('(g) a thrown error after the worker ran salvages before removing the clone (the salvage reruns classifyStage itself), and resumes on the next dispatch', async () => {
+    const repoRoot = await setupTimeoutRepo();
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    const removeCloneSpy = vi.spyOn(cloneModule, 'removeClone');
+    const realClassifyStage = deliveryModule.classifyStage;
+    let classifyCalls = 0;
+    vi.spyOn(deliveryModule, 'classifyStage').mockImplementation((stage, writeScope) => {
+      classifyCalls += 1;
+      if (classifyCalls === 1) throw new Error('classifyStage boom');
+      return realClassifyStage(stage, writeScope);
+    });
+    const { getClonePath } = mockSpawnIsolatedForSalvageEnd({});
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId: SALVAGE_RUN_ID,
+      });
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('PIPELINE_FAILED');
+      expect(result.message).toContain('Pipeline error after the worker ran:');
+      expect(result.message).toContain('classifyStage boom');
+      expect(result.detail).toMatchObject({ salvage_status: 'saved', salvage_branch: SALVAGE_BRANCH });
+      expect(result.message).toContain(SALVAGE_BRANCH);
+      expect(branchExists(repoRoot, SALVAGE_BRANCH)).toBe(true);
+      expect(classifyCalls).toBe(2);
+
+      const clonePath = getClonePath();
+      expect(removeCloneSpy).toHaveBeenCalledWith(clonePath);
+
+      await expectSalvageResumes(repoRoot, SALVAGE_BRANCH);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('(h) a refusal whose own quarantine diff fails still salvages (the retry quarantines the refusal), writes quarantine.diff, and makes no salvage branch', async () => {
+    const repoRoot = await setupTimeoutRepo();
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    const realBuildQuarantineScript = deliveryModule.buildQuarantineScript;
+    let quarantineCalls = 0;
+    vi.spyOn(deliveryModule, 'buildQuarantineScript').mockImplementation((qOpts) => {
+      quarantineCalls += 1;
+      if (quarantineCalls === 1) return { scriptContent: '#!/bin/bash\nexit 1\n', scriptName: 'dispatch-quarantine.sh' };
+      return realBuildQuarantineScript(qOpts);
+    });
+    mockSpawnIsolatedForSalvageEnd({ writeFiles: { 'README.md': 'edited outside write_scope\n' } });
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId: SALVAGE_RUN_ID,
+      });
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('DELIVERY_FAILED');
+      expect(result.detail).toMatchObject({ salvage_status: 'refused_out_of_scope', salvage_branch: null });
+      expect(listSalvageBranches(repoRoot)).toEqual([]);
+      await stat(join(runDirPath(repoRoot, SALVAGE_RUN_ID), 'quarantine.diff'));
+      expect(quarantineCalls).toBe(2);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('(i) a failed salvage (the stage script always fails) keeps the clone and names it, and removeClone is never called with it', async () => {
+    const repoRoot = await setupTimeoutRepo();
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    const removeCloneSpy = vi.spyOn(cloneModule, 'removeClone');
+    vi.spyOn(deliveryModule, 'runStageScript').mockImplementation(async () => ({ ok: false, message: 'stage always fails for test (i)' }));
+    const { getClonePath } = mockSpawnIsolatedForSalvageEnd({});
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId: SALVAGE_RUN_ID,
+      });
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('DELIVERY_FAILED');
+      const clonePath = getClonePath();
+      expect(clonePath).toBeDefined();
+      expect(result.message.endsWith(`the clone is kept at ${clonePath}.`)).toBe(true);
+      expect(result.detail).toMatchObject({ kept_clone: clonePath });
+      expect(listSalvageBranches(repoRoot)).toEqual([]);
+      expect(removeCloneSpy).not.toHaveBeenCalledWith(clonePath);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('(j) a delivered run makes no salvage branch', async () => {
+    const repoRoot = await setupTimeoutRepo();
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    mockSpawnIsolatedForSalvageEnd({});
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId: SALVAGE_RUN_ID,
+      });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.data.delivery.status).toBe('delivered');
+      expect(listSalvageBranches(repoRoot)).toEqual([]);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('(k) a spawn failure (the worker never ran) calls no runStageScript', async () => {
+    const repoRoot = await setupTimeoutRepo();
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    const runStageScriptSpy = vi.spyOn(deliveryModule, 'runStageScript');
+    vi.spyOn(spawnIsolatedModule, 'spawnIsolated').mockImplementation(async () =>
+      dispatchFail('BWRAP_SPAWN_FAILED', 'bwrap process error: ENOENT'),
+    );
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId: SALVAGE_RUN_ID,
+      });
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('BWRAP_SPAWN_FAILED');
+      expect(runStageScriptSpy).not.toHaveBeenCalled();
+      expect(listSalvageBranches(repoRoot)).toEqual([]);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('(l) a throw after a delivered outcome propagates as today, and makes no salvage branch', async () => {
+    const repoRoot = await setupTimeoutRepo();
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    vi.spyOn(captureModule, 'writeResponseDoc').mockImplementationOnce(async () => {
+      throw new Error('boom from capture');
+    });
+    mockSpawnIsolatedForSalvageEnd({});
+    try {
+      await expect(
+        runDispatch({
+          dir: repoRoot,
+          handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+          model: 'claude-sonnet-5',
+          backend: 'claude-saas',
+          preflight: false,
+          runId: SALVAGE_RUN_ID,
+        }),
+      ).rejects.toThrow('boom from capture');
+      expect(listSalvageBranches(repoRoot)).toEqual([]);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('(m) a stop latched in phase done: no salvage runs, and removeClone is never called with the clone path', async () => {
+    const repoRoot = await setupTimeoutRepo();
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    const removeCloneSpy = vi.spyOn(cloneModule, 'removeClone');
+    let capturedHandle: CancelHandle | undefined;
+    const realRunStageScript = deliveryModule.runStageScript;
+    let stageCalls = 0;
+    vi.spyOn(deliveryModule, 'runStageScript').mockImplementation(async (stageOpts) => {
+      stageCalls += 1;
+      if (stageCalls === 1) {
+        capturedHandle?.latch();
+        return { ok: false, message: 'stage failed for test (m)' };
+      }
+      return realRunStageScript(stageOpts);
+    });
+    const { getClonePath } = mockSpawnIsolatedForSalvageEnd({});
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId: SALVAGE_RUN_ID,
+        registerCancelCleanup: (handle) => {
+          capturedHandle = handle;
+        },
+      });
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('DELIVERY_FAILED');
+      expect(result.message).toBe('stage failed for test (m)');
+      expect(result.detail).not.toHaveProperty('salvage_status');
+      expect(stageCalls).toBe(1);
+      expect(listSalvageBranches(repoRoot)).toEqual([]);
+
+      const clonePath = getClonePath();
+      expect(removeCloneSpy).not.toHaveBeenCalledWith(clonePath);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('(n) an unconfirmed worker exit (teardownExhausted) on an end that returns before the timeout routing keeps the clone and names it, carrying worker_exit_confirmed: false', async () => {
+    const repoRoot = await setupTimeoutRepo();
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    const removeCloneSpy = vi.spyOn(cloneModule, 'removeClone');
+    const runStageScriptSpy = vi.spyOn(deliveryModule, 'runStageScript');
+    const { getClonePath } = mockSpawnIsolatedForSalvageEnd({
+      skipOutputLog: true,
+      timedOut: true,
+      teardownExhausted: true,
+    });
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId: SALVAGE_RUN_ID,
+      });
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('PIPELINE_FAILED');
+      expect(result.message).toContain('worker exit not confirmed');
+      const clonePath = getClonePath();
+      expect(clonePath).toBeDefined();
+      expect(result.detail).toMatchObject({ kept_clone: clonePath, worker_exit_confirmed: false });
+      expect(runStageScriptSpy).not.toHaveBeenCalled();
+      expect(removeCloneSpy).not.toHaveBeenCalledWith(clonePath);
+      expect(listSalvageBranches(repoRoot)).toEqual([]);
     } finally {
       await rm(repoRoot, { recursive: true, force: true });
     }
@@ -2393,7 +3060,7 @@ describe('pipeline.ts — stop-run cancel handle (mocked spawnIsolated, fixed ru
       const phase = capturedHandle!.latch();
       expect(phase).toBe('running');
       const report = await capturedHandle!.cleanup();
-      expect(report).toMatchObject({ salvage_status: 'failed' });
+      expect(report).toMatchObject({ salvage_status: 'failed', worker_exit_confirmed: false });
       expect(report.salvage_branch).not.toBe(CANCEL_SALVAGE_BRANCH);
 
       const result = await resultPromise;
@@ -2404,6 +3071,8 @@ describe('pipeline.ts — stop-run cancel handle (mocked spawnIsolated, fixed ru
       const clonePath = getClonePath();
       expect(clonePath).toBeDefined();
       expect(removeCloneSpy).not.toHaveBeenCalledWith(clonePath);
+      // WK-0414 s1 point 4: the report names the kept clone.
+      expect(report.kept_clone).toBe(clonePath);
     } finally {
       await rm(repoRoot, { recursive: true, force: true });
     }
@@ -2481,6 +3150,67 @@ describe('pipeline.ts — stop-run cancel handle (mocked spawnIsolated, fixed ru
       expect(result.detail).toMatchObject({ salvage_status: 'saved', salvage_branch: CANCEL_SALVAGE_BRANCH });
       expect(branchExists(repoRoot, CANCEL_SALVAGE_BRANCH)).toBe(true);
 
+      const report = await capturedHandle!.cleanup();
+      expect(report).toMatchObject({ salvage_status: 'saved', salvage_branch: CANCEL_SALVAGE_BRANCH });
+      expect(runStageScriptSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('a stop during the new (non-watchdog) salvage: latch captures salvaging, and cleanup reports the same outcome without a second salvage (WK-0414 s1 point 5)', async () => {
+    const repoRoot = await setupTimeoutRepo();
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    let capturedHandle: CancelHandle | undefined;
+    let latchedPhase: CancelPhase | undefined;
+    const realRunStageScript = deliveryModule.runStageScript;
+    const runStageScriptSpy = vi.spyOn(deliveryModule, 'runStageScript').mockImplementation(async (opts) => {
+      if (latchedPhase === undefined) {
+        latchedPhase = capturedHandle?.latch();
+      }
+      return realRunStageScript(opts);
+    });
+    vi.spyOn(spawnIsolatedModule, 'spawnIsolated').mockImplementation(async (plan, spawnOpts) => {
+      if (spawnOpts?.stdoutLogPath) {
+        await writeFile(spawnOpts.stdoutLogPath, '', 'utf8');
+      }
+      await plantFiles(plan.cwd, { 'src/partial.ts': 'export const partial = 1;\n' });
+      // A non-zero exit, not a timeout: the ONLY runStageScript call for this
+      // end is the new salvage's own (case (a)'s setup, tests/dispatch.test.ts's
+      // "salvage on every failed run end" suite) — there is no delivery stage
+      // call to also count, since delivery is never reached on this end.
+      return dispatchOk({
+        stdout: '',
+        stderr: 'boom\n',
+        exitCode: 1,
+        signal: null,
+        truncated: false,
+        timedOut: false,
+        streamDrainTimedOut: false,
+      });
+    });
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId: CANCEL_RUN_ID,
+        registerCancelCleanup: (handle) => {
+          capturedHandle = handle;
+        },
+      });
+      expect(latchedPhase).toBe('salvaging');
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.detail).toMatchObject({ salvage_status: 'saved', salvage_branch: CANCEL_SALVAGE_BRANCH });
+      expect(branchExists(repoRoot, CANCEL_SALVAGE_BRANCH)).toBe(true);
+
+      // As the controller's SIGTERM handler does for phase `salvaging`: wait
+      // for the pipeline promise to settle (already true here, `result` is
+      // in hand) before reading `cleanup()` — it reports the same outcome,
+      // never starting a second salvage.
       const report = await capturedHandle!.cleanup();
       expect(report).toMatchObject({ salvage_status: 'saved', salvage_branch: CANCEL_SALVAGE_BRANCH });
       expect(runStageScriptSpy).toHaveBeenCalledTimes(1);
