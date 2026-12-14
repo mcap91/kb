@@ -274,4 +274,91 @@ describe('WK-0163: ancestor-chain write_scope validation', () => {
       }
     });
   });
+
+  // HO-0404: an entry at or under a path the jail masks (SECRET_MASK_PATHS,
+  // jail.ts) is refused WRITE_SCOPE_UNCAPTURABLE, as written or through a
+  // symlinked ancestor, regardless of whether the masked path actually
+  // exists on disk.
+  describe('SECRET_MASK_PATHS refusal', () => {
+    beforeEach(async () => {
+      await mkdir(join(repoRoot, '.claude'), { recursive: true });
+      await writeFile(join(repoRoot, '.claude', 'settings.json'), '{}\n');
+      execFileSync('git', ['add', '-A'], { cwd: repoRoot });
+      execFileSync('git', ['commit', '-m', 'add tracked .claude/settings.json'], { cwd: repoRoot });
+    });
+
+    it.each(['.claude', '.claude/', '.claude/settings.json', './.claude/settings.json', 'src/../.claude/x', '.env'])(
+      'refuses entry %j, naming the entry, the masked path, and a host step',
+      async (entry) => {
+        const result = await validateWriteScopeChain(repoRoot, entry);
+        expect(result.ok).toBe(false);
+        if (result.ok) return;
+        expect(result.error).toBe('WRITE_SCOPE_UNCAPTURABLE');
+        expect(result.message).toContain(JSON.stringify(entry));
+        expect(result.message).toMatch(/"\.claude"|"\.env"/);
+        expect(result.message).toContain('host step');
+      },
+    );
+
+    it('refuses ".claude/new.json" in a repo with no ".claude/" at all', async () => {
+      const freshRoot = await mkdtemp(join(tmpdir(), 'dispatch-write-scope-nomask-'));
+      try {
+        execFileSync('git', ['init'], { cwd: freshRoot });
+        const result = await validateWriteScopeChain(freshRoot, '.claude/new.json');
+        expect(result.ok).toBe(false);
+        if (result.ok) return;
+        expect(result.error).toBe('WRITE_SCOPE_UNCAPTURABLE');
+        expect(result.message).toContain(JSON.stringify('.claude/new.json'));
+        expect(result.message).toContain('host step');
+      } finally {
+        await rm(freshRoot, { recursive: true, force: true });
+      }
+    });
+
+    it.each(['.env.example', '.claude-notes/x.md', 'src/.env', 'docs/.claude/x.md'])(
+      'admits %j (not actually at or under a masked path)',
+      async (entry) => {
+        const result = await validateWriteScopeChain(repoRoot, entry);
+        expect(result.ok).toBe(true);
+      },
+    );
+
+    describe('resolved only through a symlinked ancestor', () => {
+      beforeEach(async () => {
+        await symlink(join(repoRoot, '.claude'), join(repoRoot, 'cfg'));
+        await symlink(repoRoot, join(repoRoot, 'alias'));
+        execFileSync('git', ['add', '-A'], { cwd: repoRoot });
+        execFileSync('git', ['commit', '-m', 'add masked-path aliases'], { cwd: repoRoot });
+      });
+
+      it('refuses "cfg/settings.json" through a tracked cfg -> .claude symlink', async () => {
+        const result = await validateWriteScopeChain(repoRoot, 'cfg/settings.json');
+        expect(result.ok).toBe(false);
+        if (result.ok) return;
+        expect(result.error).toBe('WRITE_SCOPE_UNCAPTURABLE');
+        expect(result.message).toContain('resolves (through a symlink ancestor)');
+        expect(result.message).toContain('host step');
+      });
+
+      it('refuses "alias/.claude/x" through a tracked alias -> . symlink', async () => {
+        const result = await validateWriteScopeChain(repoRoot, 'alias/.claude/x');
+        expect(result.ok).toBe(false);
+        if (result.ok) return;
+        expect(result.error).toBe('WRITE_SCOPE_UNCAPTURABLE');
+        expect(result.message).toContain('resolves (through a symlink ancestor)');
+        expect(result.message).toContain('host step');
+      });
+    });
+  });
+
+  describe('precreateWriteScopeSkeleton -- SECRET_MASK_PATHS refusal', () => {
+    it('refuses [\'src/a.ts\', \'.claude/settings.json\'] against a clone with no .claude/, creating nothing', async () => {
+      const result = await precreateWriteScopeSkeleton(['src/a.ts', '.claude/settings.json'], repoRoot);
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('WRITE_SCOPE_UNCAPTURABLE');
+      expect(existsSync(join(repoRoot, 'src', 'a.ts'))).toBe(false);
+      expect(existsSync(join(repoRoot, '.claude'))).toBe(false);
+    });
+  });
 });

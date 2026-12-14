@@ -125,7 +125,9 @@ function checkEnvelope(handoff: Handoff): DispatchResult<null> {
  *     anything is created through it.
  * A root-level FILE entry (e.g. `README.md`) is ADMITTED: every family now
  * gets exact-file binds, so no family ever widens a root-level file entry to
- * the writable root itself anymore.
+ * the writable root itself anymore. An entry at or under a path the dispatch
+ * jail masks (`SECRET_MASK_PATHS`, jail.ts), as written or through a
+ * symlinked ancestor, is refused `WRITE_SCOPE_UNCAPTURABLE`.
  */
 export async function checkWriteScopeEntryShape(repoRootResolved: string, entry: string): Promise<DispatchResult<null>> {
   if (entry.split('/').includes('.git')) {
@@ -172,7 +174,9 @@ export async function checkWriteScopeEntryShape(repoRootResolved: string, entry:
  * `tests/golden/smoke.txt` in a repo with no `tests/`) is admitted — pipeline
  * step 9b creates the full hierarchy — but a symlink ancestor that resolves
  * outside the repo, or that aliases the root or `.git`, is refused (an
- * ordinary within-repo symlink is fine).
+ * ordinary within-repo symlink is fine). An entry at or under a path the
+ * dispatch jail masks (`SECRET_MASK_PATHS`, jail.ts), as written or through a
+ * symlinked ancestor, is refused `WRITE_SCOPE_UNCAPTURABLE`.
  */
 async function checkStaleWriteScope(handoff: Handoff, repoRootResolved: string): Promise<DispatchResult<null>> {
   for (const entry of handoff.write_scope) {

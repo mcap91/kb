@@ -1857,7 +1857,7 @@ describe('pipeline.ts — salvage resume (same base_sha only)', () => {
     }
   });
 
-  it('a restored symlinked mask path refuses CLONE_FAILED before spawn', async () => {
+  it('a write_scope entry naming a masked path refuses WRITE_SCOPE_UNCAPTURABLE at admission, before the clone and the salvage restore', async () => {
     const repoRoot = await setupTimeoutRepo({
       extraFiles: { 'src/keep.ts': 'export const keep = 1;\n' },
       writeScope: ['src/', '.env'],
@@ -1883,8 +1883,9 @@ describe('pipeline.ts — salvage resume (same base_sha only)', () => {
       });
       expect(result.ok).toBe(false);
       if (result.ok) return;
-      expect(result.error).toBe('CLONE_FAILED');
-      expect(result.message).toContain('is a symlink');
+      expect(result.error).toBe('WRITE_SCOPE_UNCAPTURABLE');
+      expect(result.message).toContain('".env"');
+      expect(result.message).toContain('host step');
       expect(spy).not.toHaveBeenCalled();
     } finally {
       await rm(repoRoot, { recursive: true, force: true });

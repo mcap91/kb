@@ -20,6 +20,12 @@
  * nothing is ever created through a symlinked ancestor that aliases the root
  * or `.git` in the first place.
  *
+ * An entry at or under a path the dispatch jail masks (`SECRET_MASK_PATHS`,
+ * jail.ts — `.env`, `.claude` at the clone/repo root) is refused
+ * `WRITE_SCOPE_UNCAPTURABLE`, whether named literally or reached only through
+ * a symlinked ancestor: a worker's write there lands in the mask and never
+ * reaches delivery.
+ *
  * Pure validation only — this never creates anything on disk;
  * admission.ts's `checkWriteScopeEntryShape` (itself called by
  * `checkStaleWriteScope` and by `createHandoff`) and pipeline.ts's
@@ -32,6 +38,7 @@ import { lstat, realpath } from 'node:fs/promises';
 
 import type { DispatchResult } from './errors.js';
 import { fail, ok } from './errors.js';
+import { SECRET_MASK_PATHS } from './jail.js';
 
 /** Mirrors admission.ts's private helper of the same name (D2's containment rule, applied identically at both call sites). */
 function isWithinRoot(root: string, target: string): boolean {
@@ -43,6 +50,22 @@ function isWithinRoot(root: string, target: string): boolean {
 export async function validateWriteScopeChain(rootDir: string, entry: string): Promise<DispatchResult<null>> {
   const rootResolved = resolve(rootDir);
   const target = resolve(rootResolved, entry);
+
+  // Literal refusal: an entry whose own (unresolved) path is at or under a
+  // masked name is refused before anything on disk is even looked at — this
+  // runs even when the root does not exist on disk yet.
+  if (isWithinRoot(rootResolved, target) && target !== rootResolved) {
+    const firstSegment = relative(rootResolved, target).split('/')[0];
+    const literalMasked = SECRET_MASK_PATHS.find((m) => m.name === firstSegment);
+    if (literalMasked) {
+      return fail(
+        'WRITE_SCOPE_UNCAPTURABLE',
+        `write_scope entry "${entry}" is at or under "${literalMasked.name}", a path the dispatch jail masks; a worker's write there never reaches delivery. Make this change as a host step in the work item, outside dispatch.`,
+        { entry, masked: literalMasked.name },
+      );
+    }
+  }
+
   let ancestor = target;
 
   for (;;) {
@@ -128,6 +151,21 @@ export async function validateWriteScopeChain(rootDir: string, entry: string): P
       `write_scope entry "${entry}" resolves (through a symlink ancestor) into ".git".`,
       { entry },
     );
+  }
+
+  // Resolved refusal: an entry reached only through a symlinked ancestor
+  // (e.g. a tracked `cfg -> .claude` with entry `cfg/settings.json`, or an
+  // `alias -> .` with entry `alias/.claude/x`) that lands at or under a
+  // masked name is refused the same as the literal case above.
+  for (const { name } of SECRET_MASK_PATHS) {
+    const maskedRoot = join(realRoot, name);
+    if (resolvedPath === maskedRoot || isWithinRoot(maskedRoot, resolvedPath)) {
+      return fail(
+        'WRITE_SCOPE_UNCAPTURABLE',
+        `write_scope entry "${entry}" resolves (through a symlink ancestor) into "${name}", a path the dispatch jail masks; a worker's write there never reaches delivery. Make this change as a host step in the work item, outside dispatch.`,
+        { entry, masked: name },
+      );
+    }
   }
 
   return ok(null);

@@ -92,6 +92,17 @@ import { SYSTEM_ROOTS } from './mountability.js';
 /** Re-exported for existing external imports (mountability.ts owns the definition, WK-0201 fix-up F2). */
 export { SYSTEM_ROOTS };
 
+/**
+ * The one list of secret-mask paths at the clone root — step 13 below masks
+ * each one when it exists in the clone; `clone.ts`'s `checkMaskPathsNotSymlinks`
+ * and `write-scope-chain.ts`'s `validateWriteScopeChain` both read this same
+ * list rather than holding a second copy that could drift from it.
+ */
+export const SECRET_MASK_PATHS: ReadonlyArray<{ name: string; kind: 'dev-null' | 'tmpfs' }> = [
+  { name: '.env', kind: 'dev-null' },
+  { name: '.claude', kind: 'tmpfs' },
+];
+
 /** Wiki shape in the mother repo — the dual-shape read axis (T25, D19). */
 export type WikiShape = 'tracked' | 'nested-private';
 
@@ -370,13 +381,14 @@ function buildJailPlanSteps(opts: JailOpts): JailPlanSteps {
   // config must never reach the jail). Placed here, immediately before the
   // run-dir and `.git` binds below, so no later caller-side step can ever
   // re-order a mask after it again.
-  const envPath = `${opts.clonePath}/.env`;
-  const claudeDirPath = `${opts.clonePath}/.claude`;
-  if (existsSync(envPath)) {
-    bind('ro-bind', '/dev/null', envPath);
-  }
-  if (existsSync(claudeDirPath)) {
-    synthetic('tmpfs', claudeDirPath);
+  for (const { name, kind } of SECRET_MASK_PATHS) {
+    const maskPath = `${opts.clonePath}/${name}`;
+    if (!existsSync(maskPath)) continue;
+    if (kind === 'dev-null') {
+      bind('ro-bind', '/dev/null', maskPath);
+    } else {
+      synthetic('tmpfs', maskPath);
+    }
   }
 
   // 13a: run-dir read-only bind (final mount group). The run dir holds the

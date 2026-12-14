@@ -19,6 +19,7 @@ import { basename, dirname, join } from 'node:path';
 import type { DispatchResult } from './errors.js';
 import { ok } from './errors.js';
 import { execBash } from './exec-direct.js';
+import { SECRET_MASK_PATHS } from './jail.js';
 import { removeTree } from './remove-tree.js';
 
 export interface CloneOpts {
@@ -130,7 +131,7 @@ function buildCloneScript(motherRepoPath: string, cloneRootShell: string, runId:
  * happened.
  */
 export async function checkMaskPathsNotSymlinks(clonePath: string): Promise<DispatchResult<null>> {
-  for (const name of ['.env', '.claude']) {
+  for (const { name } of SECRET_MASK_PATHS) {
     const maskPath = join(clonePath, name);
     let st;
     try {

@@ -26,13 +26,16 @@ import {
   buildJailArgs,
   classifyWikiShape,
   looksLikeFile,
+  SECRET_MASK_PATHS,
   SYSTEM_ROOTS,
   type BwrapInjectedFile,
   type BwrapMount,
   type JailOpts,
 } from '../packages/dispatch-core/src/jail.js';
+import { checkMaskPathsNotSymlinks } from '../packages/dispatch-core/src/clone.js';
 import { buildAuthLeafBinds, familyWriteScope } from '../packages/dispatch-core/src/pipeline.js';
 import { spawnIsolated } from '../packages/dispatch-core/src/spawn-isolated.js';
+import { validateWriteScopeChain } from '../packages/dispatch-core/src/write-scope-chain.js';
 
 const clonePath = '/home/user/.kb-dispatch/clones/RUN-JAIL';
 
@@ -443,6 +446,79 @@ describe('buildJailArgs — full combined recipe', () => {
       '--',
     ]);
   });
+});
+
+// ---------------------------------------------------------------------------
+// buildJailArgs -- secret-mask binds (HO-0404: SECRET_MASK_PATHS, the one
+// list jail.ts, clone.ts and write-scope-chain.ts all read).
+// ---------------------------------------------------------------------------
+
+describe('buildJailArgs — secret-mask binds (SECRET_MASK_PATHS)', () => {
+  let maskClonePath: string;
+
+  afterEach(async () => {
+    if (maskClonePath) await rm(maskClonePath, { recursive: true, force: true });
+  });
+
+  it('masks a real .env file and .claude/ directory, after every write_scope bind and before the final .git bind', async () => {
+    maskClonePath = await mkdtemp(join(tmpdir(), 'kb-jail-mask-'));
+    await writeFile(join(maskClonePath, '.env'), 'SECRET=1\n');
+    await mkdir(join(maskClonePath, '.claude'), { recursive: true });
+    await mkdir(join(maskClonePath, 'src'), { recursive: true });
+
+    const result = buildJailArgs({ clonePath: maskClonePath, writeScope: ['src/'] });
+
+    const writeScopeBindIdx = result.argv.indexOf(`${maskClonePath}/src`);
+    const envMaskIdx = result.argv.findIndex(
+      (tok, i) => tok === '--ro-bind' && result.argv[i + 1] === '/dev/null' && result.argv[i + 2] === `${maskClonePath}/.env`,
+    );
+    const claudeMaskIdx = result.argv.findIndex((tok, i) => tok === '--tmpfs' && result.argv[i + 1] === `${maskClonePath}/.claude`);
+    const gitBindIdx = result.argv.indexOf(`${maskClonePath}/.git`);
+
+    expect(writeScopeBindIdx).toBeGreaterThan(-1);
+    expect(envMaskIdx).toBeGreaterThan(-1);
+    expect(claudeMaskIdx).toBeGreaterThan(-1);
+    expect(gitBindIdx).toBeGreaterThan(-1);
+    expect(envMaskIdx).toBeGreaterThan(writeScopeBindIdx);
+    expect(claudeMaskIdx).toBeGreaterThan(envMaskIdx);
+    expect(gitBindIdx).toBeGreaterThan(claudeMaskIdx);
+  });
+
+  it('emits neither mask when the clone has no .env file and no .claude/ directory', async () => {
+    maskClonePath = await mkdtemp(join(tmpdir(), 'kb-jail-mask-'));
+    const result = buildJailArgs({ clonePath: maskClonePath });
+    expect(result.argv).not.toContain('/dev/null');
+    expect(result.argv).not.toContain(`${maskClonePath}/.claude`);
+    expect(result.argv.filter((tok) => tok === '--tmpfs')).toHaveLength(1); // only the unconditional --tmpfs /tmp
+  });
+
+  it.each(SECRET_MASK_PATHS.map((m) => m.name))(
+    'every SECRET_MASK_PATHS name (%s) is masked by the plan, refused as a write_scope entry, and checked for a tracked symlink',
+    async (name) => {
+      maskClonePath = await mkdtemp(join(tmpdir(), 'kb-jail-mask-loop-'));
+      const masked = SECRET_MASK_PATHS.find((m) => m.name === name)!;
+      if (masked.kind === 'tmpfs') {
+        await mkdir(join(maskClonePath, name), { recursive: true });
+      } else {
+        await writeFile(join(maskClonePath, name), 'x');
+      }
+
+      const plan = buildJailArgs({ clonePath: maskClonePath });
+      expect(plan.argv).toContain(`${maskClonePath}/${name}`);
+
+      const scopeResult = await validateWriteScopeChain(maskClonePath, name);
+      expect(scopeResult.ok).toBe(false);
+      if (scopeResult.ok) return;
+      expect(scopeResult.error).toBe('WRITE_SCOPE_UNCAPTURABLE');
+
+      await rm(join(maskClonePath, name), { recursive: true, force: true });
+      await symlink('.', join(maskClonePath, name));
+      const symlinkResult = await checkMaskPathsNotSymlinks(maskClonePath);
+      expect(symlinkResult.ok).toBe(false);
+      if (symlinkResult.ok) return;
+      expect(symlinkResult.message).toContain(name);
+    },
+  );
 });
 
 // ---------------------------------------------------------------------------

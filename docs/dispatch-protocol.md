@@ -170,6 +170,7 @@ here is a persisted review state — it all re-runs, every time, against the liv
 | `write_scope` empty outside `implement`, or `web: true` for `code_review`/`redteam` | `ENVELOPE_EXCEEDS_MODE` |
 | `implement` with empty `write_scope` | `MISSING_WRITE_SCOPE` |
 | Every `write_scope` entry is repo-relative and resolves inside the repo; no entry has a `.git` path segment or resolves (plain string form, `""`/`.`/`./`/`/`) to the repo root; resolving the entry through its nearest EXISTING ancestor's realpath (joined with the not-yet-existing remainder) must not land on the repo root or touch `.git` either — for every family, naming only the entry, and before anything is created from it | `STALE_WRITE_SCOPE` |
+| No `write_scope` entry is at or under a path the jail masks (`.env` or `.claude` at the repo root), as written or through a symlinked ancestor: a worker's write there lands in the mask and never reaches delivery. Checked with the entry-shape rule, at authoring and again at dispatch. Make such a change as a host step in the work item, outside dispatch. No entry is gitignored either: delivery's `git add -A` never stages it (checked at dispatch). | `WRITE_SCOPE_UNCAPTURABLE` |
 | Every `read_first` entry exists — in the `base_ref` tree for a chained HO's entries (wiki entries too when `wiki/` is tracked by the repo), else in the working tree | `MISSING_READ_FIRST` |
 | Repo is clean (`git status --porcelain` over `write_scope` paths only; with an empty `write_scope` — every advisory mode — the scan is skipped and declared-path staleness is covered by the base-drift gate) | `DIRTY_REPO` |
 | Every `read_first` entry is committed — no modified, staged, or untracked file under it (wiki entries checked in the wiki repo when nested-private); checked before base drift | `UNCOMMITTED_READ_FIRST` (see below) |
@@ -258,7 +259,9 @@ any), and the HO's declared `data_mounts`/`export_mounts`. There is no whole-roo
   binds the whole clone read-write. Only injected-file args (`--file` jail-`/tmp` destinations and the
   `--ro-bind-data` credential snapshots) and `--chdir` follow the `.git` bind. A tracked symlink at a
   mask path (`.claude -> .`, `.claude -> .git`,
-  `.env -> <file>`) is refused before any jail ever starts: cloning fails closed, naming the path.
+  `.env -> <file>`) is refused before any jail ever starts: cloning fails closed, naming the path. A `write_scope` entry at or under a masked path is refused before any clone
+  (`WRITE_SCOPE_UNCAPTURABLE`, see the Admission Gate): its write would land in the mask, never in the
+  clone.
 - **Worker env** — minted from an allowlist: only `PATH`, `HOME`, `USER`, `SHELL`, `TERM`, `LANG`, and
   `LC_*` are copied from the host, then secret-shaped, posture, and proxy names are dropped. `TMPDIR`
   is pinned to the jail's `/tmp`. kb adds its own vars on top (credentials, HO `vars`, tunnel proxy).

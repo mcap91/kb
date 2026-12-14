@@ -96,7 +96,7 @@ export const REFERENCE = [
   '',
   'Before you say that dispatch cannot do something, name the refusal code or the check you read.',
   '',
-  'A `write_scope` entry refuses `STALE_WRITE_SCOPE`, naming the entry, for every family, if it has a `.git` path segment or resolves to the repo root (`""`, `.`, `./`, `/`) — at `create-handoff` authoring time and again at `dispatch` admission. A root-level file entry (e.g. `README.md`) is fine: every family binds it as an exact file, never the directory around it.',
+  'A `write_scope` entry refuses `STALE_WRITE_SCOPE`, naming the entry, for every family, if it has a `.git` path segment or resolves to the repo root (`""`, `.`, `./`, `/`) — at `create-handoff` authoring time and again at `dispatch` admission. A root-level file entry (e.g. `README.md`) is fine: every family binds it as an exact file, never the directory around it. An entry at or under a path the jail masks (`.env`, `.claude/` at the repo root) refuses `WRITE_SCOPE_UNCAPTURABLE`, at authoring and again at dispatch: a worker\'s write there never reaches delivery. Make such a change as a host step in the work item, outside dispatch.',
   '',
   '## Available models',
   '',

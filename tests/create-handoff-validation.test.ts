@@ -226,5 +226,24 @@ describe('createHandoff — an implement handoff comes from a slice', () => {
         },
       );
     });
+
+    // HO-0404: the same shared entry-shape rule refuses a write_scope entry at
+    // or under a path the jail masks (SECRET_MASK_PATHS, jail.ts) before the HO
+    // ever reaches disk.
+    it.each(['.claude/settings.json', '.env'])(
+      'refuses to author an HO with write_scope entry %j, naming the entry, before the HO reaches disk',
+      async (entry) => {
+        await setupBootstrappedRepo(tempDir);
+        await writeSliceWorkItem(tempDir, 'WK-0120', { write_scope: [entry] });
+
+        const result = await createHandoff(sliceInput());
+        expect(result.ok).toBe(false);
+        if (result.ok) return;
+        expect(result.error).toBe('WRITE_SCOPE_UNCAPTURABLE');
+        expect(result.message).toContain(JSON.stringify(entry));
+        expect(await readdir(join(tempDir, 'wiki', 'handoffs'))).toEqual([]);
+      },
+    );
   });
 });
+

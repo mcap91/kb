@@ -230,6 +230,27 @@ describe('admission.ts — S4 full admission gate (new refusal codes)', () => {
     });
   });
 
+  // HO-0404: a write_scope entry at or under a path the jail masks
+  // (SECRET_MASK_PATHS, jail.ts) is refused the same WRITE_SCOPE_UNCAPTURABLE
+  // code, before WORK_ITEM_NOT_FOUND would otherwise fire -- proving the rule
+  // runs, not just the gitignore rule above.
+  describe('WRITE_SCOPE_UNCAPTURABLE (HO-0404 masked-path refusal)', () => {
+    it('refuses a write_scope entry that is a tracked, non-ignored masked path, naming ".claude" and a host step', async () => {
+      await mkdir(join(tempDir, '.claude'), { recursive: true });
+      await writeFile(join(tempDir, '.claude', 'settings.json'), '{}\n');
+      execFileSync('git', ['add', '-A'], { cwd: tempDir });
+      execFileSync('git', ['commit', '-m', 'add tracked .claude/settings.json'], { cwd: tempDir });
+
+      const result = await checkAdmission(makeHandoff({ write_scope: ['.claude/settings.json'] }), tempDir);
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('WRITE_SCOPE_UNCAPTURABLE');
+      expect(result.message).toContain('.claude');
+      expect(result.message).toContain('host step');
+      expect(result.message).not.toContain('.gitignore');
+    });
+  });
+
   describe('MISSING_READ_FIRST (§7.5)', () => {
     it('refuses a read_first entry pointing to a file that does not exist', async () => {
       const result = await checkAdmission(makeHandoff({ read_first: ['MISSING.md'] }), tempDir);

@@ -15,7 +15,10 @@
 - A `write_scope` entry refuses, for every family, naming only the entry, if it has a `.git` path
   segment or resolves to the repo root (`""`, `.`, `./`, `/`) — refused at authoring and again at
   dispatch. A root-level file entry (e.g. `README.md`) is fine: every family binds it as an exact file,
-  never the directory around it.
+  never the directory around it. An entry at or under a path the jail masks (`.env`, `.claude/` at
+  the repo root) refuses `WRITE_SCOPE_UNCAPTURABLE`, at authoring and again at dispatch: a worker's
+  write there never reaches delivery. Make such a change as a host step in the work item, outside
+  dispatch.
 - Merges go through `merge-delivery` only — never by hand. After a merge, run this repo's validation command
   on the host and record the result in the WK.
 - The suite runs in parallel from one setting in the repo's own test config, never from a handoff, the
