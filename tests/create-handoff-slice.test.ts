@@ -1011,6 +1011,14 @@ describe('createHandoff chains a slice on the work item\'s last delivery', () =>
     '',
   ].join('\n');
 
+  /** `CHAIN_SLICES` with s1's status cell replaced. */
+  function chainSlicesWithS1Status(status: string): string {
+    return CHAIN_SLICES.replace(
+      '| s1 | First slice | src/one.ts | | npm test | todo |',
+      `| s1 | First slice | src/one.ts | | npm test | ${status} |`,
+    );
+  }
+
   const CYCLE_WK = 'WK-9302';
   const CYCLE_SLICES = [
     '## Slices',
@@ -1143,6 +1151,73 @@ describe('createHandoff chains a slice on the work item\'s last delivery', () =>
     expect(created.ok).toBe(false);
     if (created.ok) return;
     expect(created.error).toBe('SLICE_NOT_READY');
+  });
+
+  it('a slice whose depends_on row has the cell done but no delivery refuses SLICE_NOT_READY naming that row', async () => {
+    await setupChainRepo(CHAIN_WK, chainSlicesWithS1Status('done'));
+    const created = await createHandoff(chainInput({ slice: 's2' }));
+    expect(created.ok).toBe(false);
+    if (created.ok) return;
+    expect(created.error).toBe('SLICE_NOT_READY');
+    expect(created.message).toContain('s1');
+  });
+
+  it('a slice whose depends_on row has a closed status refuses with a message that names an operator decision and not "build"', async () => {
+    await setupChainRepo(CHAIN_WK, chainSlicesWithS1Status('cancelled'));
+    const created = await createHandoff(chainInput({ slice: 's2' }));
+    expect(created.ok).toBe(false);
+    if (created.ok) return;
+    expect(created.error).toBe('SLICE_NOT_READY');
+    expect(created.message).toContain('operator decision');
+    expect(created.message).not.toContain('build');
+  });
+
+  it('a slice whose depends_on row was merged into HEAD earlier (its branch deleted) is created with no base_ref', async () => {
+    await setupChainRepo(CHAIN_WK, CHAIN_SLICES);
+    const head = await makeDeliveredHead({ dir: repo, hoId: 'HO-0001', workItem: CHAIN_WK, slice: 's1' });
+    git(repo, 'merge', '--ff-only', head.branch);
+    git(repo, 'branch', '-d', head.branch);
+
+    const created = await createHandoff(chainInput({ slice: 's2' }));
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    const parsed = await parseHandoff(created.data.handoffPath);
+    if (!parsed.ok) throw new Error(parsed.message);
+    expect(parsed.data.base_ref).toBeNull();
+  });
+
+  it('a requested row a chain member already delivers refuses SLICE_NOT_READY with reason already_delivered naming the handoff, with its own next step, and writes no handoff file', async () => {
+    await setupChainRepo(CHAIN_WK, CHAIN_SLICES);
+    await makeDeliveredHead({ dir: repo, hoId: 'HO-0001', workItem: CHAIN_WK, slice: 's1' });
+    const before = await readdir(join(repo, 'wiki', 'handoffs'));
+
+    const created = await createHandoff(chainInput({ slice: 's1' }));
+    expect(created.ok).toBe(false);
+    if (created.ok) return;
+    expect(created.error).toBe('SLICE_NOT_READY');
+    expect((created.detail as { reason: string }).reason).toBe('already_delivered');
+    expect(created.detail).toMatchObject({ handoff: 'HO-0001' });
+    expect(created.message).toContain('HO-0001');
+    expect(created.message).toContain('fix-up');
+    expect(await readdir(join(repo, 'wiki', 'handoffs'))).toEqual(before);
+  });
+
+  it('a requested row whose delivery is merged into HEAD refuses SLICE_NOT_READY with reason already_delivered naming the handoff, with its own next step, and writes no handoff file', async () => {
+    await setupChainRepo(CHAIN_WK, CHAIN_SLICES);
+    const head = await makeDeliveredHead({ dir: repo, hoId: 'HO-0001', workItem: CHAIN_WK, slice: 's1' });
+    git(repo, 'merge', '--ff-only', head.branch);
+    git(repo, 'branch', '-d', head.branch);
+    const before = await readdir(join(repo, 'wiki', 'handoffs'));
+
+    const created = await createHandoff(chainInput({ slice: 's1' }));
+    expect(created.ok).toBe(false);
+    if (created.ok) return;
+    expect(created.error).toBe('SLICE_NOT_READY');
+    expect((created.detail as { reason: string }).reason).toBe('already_delivered');
+    expect(created.detail).toMatchObject({ handoff: 'HO-0001' });
+    expect(created.message).toContain('HO-0001');
+    expect(created.message).toContain('operator decision');
+    expect(await readdir(join(repo, 'wiki', 'handoffs'))).toEqual(before);
   });
 
   it('a head whose stored evidence says fail refuses SLICE_NOT_READY with reason head_not_green and no handoff file is written', async () => {

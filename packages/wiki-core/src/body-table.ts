@@ -17,6 +17,7 @@ import {
   type HardeningRow,
   resolutionRowSchema,
   type ResolutionRow,
+  workStatusSchema,
 } from './schemas.js';
 
 /** One row of a body table, keyed by column name. */
@@ -322,4 +323,134 @@ export function readResolutions(wk: string): Result<ResolutionRow[]> {
   }
 
   return ok(rows);
+}
+// ---------------------------------------------------------------------------
+// WK-0412 s1: setSliceStatus — the one cell writer for the "## Slices" table.
+// ---------------------------------------------------------------------------
+
+/** `[start, end)` ranges of every HTML comment (`<!-- ... -->`) in `text`, in order. */
+function htmlCommentRanges(text: string): Array<[number, number]> {
+  const ranges: Array<[number, number]> = [];
+  const re = /<!--[\s\S]*?-->/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(text)) !== null) {
+    ranges.push([match.index, match.index + match[0].length]);
+  }
+  return ranges;
+}
+
+function insideAnyRange(pos: number, ranges: ReadonlyArray<[number, number]>): boolean {
+  return ranges.some(([start, end]) => pos >= start && pos < end);
+}
+
+/** Indexes of every unescaped `|` in `line` (`\|` is a literal pipe, same rule as `splitTableRow`). */
+function unescapedPipePositions(line: string): number[] {
+  const positions: number[] = [];
+  for (let i = 0; i < line.length; i++) {
+    if (line[i] === '\\' && line[i + 1] === '|') {
+      i++;
+      continue;
+    }
+    if (line[i] === '|') positions.push(i);
+  }
+  return positions;
+}
+
+/**
+ * Rewrite `line`'s last cell (the status cell) to `status`, leaving every other byte of the line
+ * unchanged. A line ending in `|` (a closing delimiter) gets ` <status> ` between the last two
+ * unescaped pipes, one space each side; a line with no closing `|` gets ` <status>` (no trailing
+ * space) after its last unescaped pipe, with nothing kept after it.
+ */
+function replaceStatusCell(line: string, status: string): string {
+  const positions = unescapedPipePositions(line);
+  if (positions.length === 0) return line;
+  const last = positions[positions.length - 1]!;
+  const hasClosingPipe = /\|\s*$/.test(line) && positions.length >= 2;
+  if (hasClosingPipe) {
+    const secondLast = positions[positions.length - 2]!;
+    return `${line.slice(0, secondLast + 1)} ${status} ${line.slice(last)}`;
+  }
+  return `${line.slice(0, last + 1)} ${status}`;
+}
+
+/**
+ * Set the `status` cell of the one `## Slices` row whose `id` is `sliceId` to `status`, leaving
+ * every other byte of `body` unchanged — every other line, and every other cell of the matched
+ * row as written (a `\|` escape elsewhere in the row stays). Edits the table `readSlices` reads:
+ * text inside an HTML comment is never considered, so a body whose only `## Slices` table sits
+ * inside a comment has no table to edit. Pure, no I/O.
+ *
+ * Fails, with no change: no `## Slices` table, or a header other than `SLICE_COLUMNS`
+ * (`PARSE_ERROR`); no row with `sliceId`, or more than one (`PARSE_ERROR` naming the id); a
+ * `status` outside `workStatusSchema` (`SCHEMA_VALIDATION`).
+ */
+export function setSliceStatus(body: string, sliceId: string, status: string): Result<string> {
+  const parsedStatus = workStatusSchema.safeParse(status);
+  if (!parsedStatus.success) {
+    return fail(
+      'SCHEMA_VALIDATION',
+      `Invalid status "${status}" for slice "${sliceId}": ${parsedStatus.error.issues.map(i => i.message).join('; ')}`,
+    );
+  }
+
+  const ranges = htmlCommentRanges(body);
+  const headingRe = /^##\s+Slices\s*$/gm;
+  let headingMatch: RegExpExecArray | null = null;
+  let candidate: RegExpExecArray | null;
+  while ((candidate = headingRe.exec(body)) !== null) {
+    if (!insideAnyRange(candidate.index, ranges)) {
+      headingMatch = candidate;
+      break;
+    }
+  }
+  if (!headingMatch) {
+    return fail('PARSE_ERROR', 'Section "## Slices" not found');
+  }
+
+  const sectionStart = headingMatch.index + headingMatch[0].length;
+  let sectionEnd = body.indexOf('\n## ', sectionStart);
+  while (sectionEnd !== -1 && insideAnyRange(sectionEnd, ranges)) {
+    sectionEnd = body.indexOf('\n## ', sectionEnd + 1);
+  }
+  if (sectionEnd === -1) sectionEnd = body.length;
+
+  const section = body.slice(sectionStart, sectionEnd);
+  const lines = section.split('\n');
+  const tableLineIdx: number[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i]!.trim().startsWith('|')) tableLineIdx.push(i);
+  }
+  if (tableLineIdx.length < 2) {
+    return fail('PARSE_ERROR', 'No markdown table found under "## Slices"');
+  }
+
+  const headerLineIdx = tableLineIdx[0]!;
+  const header = splitTableRow(lines[headerLineIdx]!);
+  const expected = [...SLICE_COLUMNS];
+  const headerMatches = header.length === expected.length && header.every((cell, i) => cell === expected[i]);
+  if (!headerMatches) {
+    return fail(
+      'PARSE_ERROR',
+      `Header mismatch under "## Slices": expected "${expected.join(' | ')}", got "${header.join(' | ')}"`,
+    );
+  }
+
+  const dataLineIdxs = tableLineIdx.slice(2);
+  const matches: number[] = [];
+  for (const idx of dataLineIdxs) {
+    const cells = splitTableRow(lines[idx]!);
+    if (cells[0] === sliceId) matches.push(idx);
+  }
+  if (matches.length !== 1) {
+    return fail(
+      'PARSE_ERROR',
+      `"## Slices" has ${matches.length} row(s) with id "${sliceId}"; expected exactly one`,
+    );
+  }
+
+  const lineIdx = matches[0]!;
+  lines[lineIdx] = replaceStatusCell(lines[lineIdx]!, parsedStatus.data);
+  const newSection = lines.join('\n');
+  return ok(body.slice(0, sectionStart) + newSection + body.slice(sectionEnd));
 }

@@ -10,7 +10,9 @@ const orchestratorText = fs.readFileSync(path.join(repoRoot, 'contract/roles/orc
 const SLICES_RULE_PHRASE =
   'in a repo where dispatch is set up, every work item that will be built declares it, one row included; in a wiki-only repo it is optional';
 const SLICE_STATUS_SENTENCE =
-  '`status` reuses the WK status enum; the orchestrator sets each row to `done` after the chain merges (no tool writes it).';
+  '`status` reuses the WK status enum; `merge-delivery` writes `done` into each row the chain delivered when it ' +
+  'merges. No dispatch gate reads `done` from this cell: a row is delivered only by its delivery. A closed status, ' +
+  'set on the operator\'s ruling, drops the row.';
 const PLANNER_SLICE_SIZE_SENTENCE =
   'Keep each work item small enough that one code review covers all its slices thoroughly; split a work item that is not into several work items.';
 const ORCHESTRATOR_SLICE_SIZE_SENTENCE =
@@ -32,8 +34,8 @@ describe('slices contract text', () => {
     expect(countOccurrences(templateText, SLICES_RULE_PHRASE)).toBeGreaterThanOrEqual(2);
   });
 
-  // Why: no tool writes a slice row's status, so the template must say the orchestrator sets it after the merge.
-  it('says the orchestrator sets each row status after the chain merges', () => {
+  // Why: no dispatch gate reads a slice row's status cell, so the template must say merge-delivery writes it as a copy.
+  it('says merge-delivery writes a row\'s done status and no gate reads it', () => {
     expect(templateText).toContain(SLICE_STATUS_SENTENCE);
   });
 

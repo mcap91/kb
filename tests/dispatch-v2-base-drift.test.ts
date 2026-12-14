@@ -382,13 +382,14 @@ describe('createHandoff stamping (WK-0152)', () => {
   });
 
   // Why: chained HOs are exempt from the gate, so they carry no stamp.
-  // A slice chains on the work item's last unmerged delivery; code sets base_ref now,
-  // so the caller no longer passes it — give the work item a real delivered head instead.
+  // A slice row already delivered by the chain head refuses as already_delivered (WK-0412 s1), so
+  // the chained call here is a fix-up of that same row — it still sets base_ref and still carries no
+  // stamp, which is what this test pins.
   it('writes no stamp for a chained HO', async () => {
     initRepo(repo);
     commitAll(repo, 'init');
     const head = await makeDeliveredHead({ dir: repo, hoId: 'HO-0001', workItem: 'WK-9152', slice: SLICE_ID });
-    const created = await createHandoff(handoffOpts(repo));
+    const created = await createHandoff(handoffOpts(repo, { base_ref: head.branch, fixup_context: 'F1: fix it' }));
     expect(created.ok).toBe(true);
     if (!created.ok) return;
     const parsed = await parseHandoff(created.data.handoffPath);

@@ -1999,6 +1999,9 @@ describe('mergeDelivery: every slice row of the work item must be in the chain',
     await writeSlicesWorkItem(repoDir, 'WK-0001', [{ id: 's1' }, { id: 's2' }]);
     await setupTwoRowChain();
     await writeSlicesWorkItem(repoDir, 'WK-0001', [{ id: 's1' }, { id: 's2' }, { id: 's3', status: 'cancelled' }]);
+    // The merge now writes the delivered rows' status into this record after it merges, and refuses
+    // DIRTY_REPO while it has uncommitted edits — commit the row-3 edit so the merge can proceed.
+    await writeAndCommit(repoDir, {}, 'add row s3');
 
     const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0002' });
     expect(result.ok).toBe(true);
@@ -2014,6 +2017,193 @@ describe('mergeDelivery: every slice row of the work item must be in the chain',
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
     expect(result.data.slicesNotRequired).toEqual([]);
+  });
+
+  it("a third row's cell done with no delivery refuses SLICES_UNDELIVERED and nothing is merged", async () => {
+    await writeSlicesWorkItem(repoDir, 'WK-0001', [{ id: 's1' }, { id: 's2' }]);
+    await setupTwoRowChain();
+    await writeSlicesWorkItem(repoDir, 'WK-0001', [{ id: 's1' }, { id: 's2' }, { id: 's3', status: 'done' }]);
+    await writeAndCommit(repoDir, {}, 'add row s3 as done');
+
+    const before = await headSha(repoDir);
+    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0002' });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('SLICES_UNDELIVERED');
+    expect(result.message).toContain('s3');
+    expect(await headSha(repoDir)).toBe(before);
+    expect(await branchExists(repoDir, 'dispatch/HO-0002')).toBe(true);
+  });
+
+  it('a third row with a closed status and a review with no findings merges, and the committed judgments record holds slices_not_required with that row and its status', async () => {
+    await writeSlicesWorkItem(repoDir, 'WK-0001', [{ id: 's1' }, { id: 's2' }]);
+    await setupTwoRowChain();
+    await writeSlicesWorkItem(repoDir, 'WK-0001', [{ id: 's1' }, { id: 's2' }, { id: 's3', status: 'cancelled' }]);
+    await writeAndCommit(repoDir, {}, 'add row s3');
+
+    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0002' });
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
+    expect(result.data.judgmentsRecord).toBe('wiki/handoffs/HO-0002.judgments.json');
+    const judgmentsText = await readFile(join(repoDir, result.data.judgmentsRecord!), 'utf-8');
+    const judgments = JSON.parse(judgmentsText);
+    expect(judgments.slices_not_required).toEqual([{ work_item: 'WK-0001', slice: 's3', status: 'cancelled' }]);
+    expect(judgments.reviews).toEqual([]);
+  });
+
+  it('after a two-row chain merges, both cells read done, one new commit with the message of point 5 changes only the record, and sliceStatus.written lists both rows', async () => {
+    await writeSlicesWorkItem(repoDir, 'WK-0001', [{ id: 's1' }, { id: 's2' }]);
+    await setupTwoRowChain();
+
+    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0002' });
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
+    expect(result.data.sliceStatus.written).toEqual([
+      { work_item: 'WK-0001', slice: 's1', status: 'done' },
+      { work_item: 'WK-0001', slice: 's2', status: 'done' },
+    ]);
+    expect(result.data.sliceStatus.error).toBeUndefined();
+    expect(result.data.sliceStatus.commit).not.toBeNull();
+    expect(result.data.sliceStatus.commit).not.toBe(result.data.mergeSha);
+
+    const recordText = await readFile(join(repoDir, 'wiki', 'issues', 'WK-0001.md'), 'utf-8');
+    expect(recordText).toContain('| s1 | Fixture row | | | npm test | done |');
+    expect(recordText).toContain('| s2 | Fixture row | | | npm test | done |');
+
+    const commitSha = result.data.sliceStatus.commit!;
+    const { stdout: subject } = await execFile('git', ['log', '-1', '--format=%s', commitSha], { cwd: repoDir });
+    expect(subject.trim()).toBe('chore: merge-delivery slice status for HO-0002');
+    const { stdout: changed } = await execFile('git', ['diff', '--name-only', `${commitSha}^`, commitSha], { cwd: repoDir });
+    expect(changed.trim().split('\n')).toEqual(['wiki/issues/WK-0001.md']);
+    expect(await headSha(repoDir)).toBe(commitSha);
+  });
+
+  it('a record with uncommitted edits and a cell to write refuses DIRTY_REPO, HEAD does not move, and no judgments or override record is committed', async () => {
+    await writeSlicesWorkItem(repoDir, 'WK-0001', [{ id: 's1' }, { id: 's2' }]);
+    await setupTwoRowChain();
+    const recordPath = join(repoDir, 'wiki', 'issues', 'WK-0001.md');
+    await writeFile(recordPath, `${await readFile(recordPath, 'utf-8')}\nUncommitted edit.\n`);
+
+    const before = await headSha(repoDir);
+    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0002' });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('DIRTY_REPO');
+    expect(result.message).toContain('wiki/issues/WK-0001.md');
+    expect(await headSha(repoDir)).toBe(before);
+    expect(await branchExists(repoDir, 'dispatch/HO-0002')).toBe(true);
+    await expect(readFile(join(repoDir, 'wiki', 'handoffs', 'HO-0002.judgments.json'), 'utf-8')).rejects.toThrow();
+    await expect(readFile(join(repoDir, 'wiki', 'handoffs', 'HO-0002.merge-override.json'), 'utf-8')).rejects.toThrow();
+  });
+
+  it('a record with uncommitted edits whose cells are already done merges and writes nothing', async () => {
+    await writeSlicesWorkItem(repoDir, 'WK-0001', [{ id: 's1', status: 'done' }, { id: 's2', status: 'done' }]);
+    await setupTwoRowChain();
+    const recordPath = join(repoDir, 'wiki', 'issues', 'WK-0001.md');
+    await writeFile(recordPath, `${await readFile(recordPath, 'utf-8')}\nUncommitted edit.\n`);
+
+    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0002' });
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
+    expect(result.data.sliceStatus.written).toEqual([]);
+    expect(result.data.sliceStatus.commit).toBeNull();
+  });
+
+  it('with wiki/ as its own git repository ignored by the main one, the status commit lands in the wiki repository', async () => {
+    await writeFile(join(repoDir, '.gitignore'), '.agent-runs/\nwiki/\n');
+    await execFile('git', ['rm', '--cached', '-q', 'wiki/.dispatch/validation.json'], { cwd: repoDir });
+    await execFile('git', ['commit', '-q', '-a', '-m', 'ignore nested wiki'], { cwd: repoDir });
+    const wikiDir = join(repoDir, 'wiki');
+    await execFile('git', ['init', '-q', wikiDir]);
+    await execFile('git', ['config', 'user.email', 'test@test.com'], { cwd: wikiDir });
+    await execFile('git', ['config', 'user.name', 'Test'], { cwd: wikiDir });
+    await mkdir(join(wikiDir, 'issues'), { recursive: true });
+    await writeAndCommit(
+      wikiDir,
+      {
+        'issues/WK-0001.md': [
+          '---',
+          'id: "WK-0001"',
+          'title: "Fixture work item"',
+          'type: feature',
+          'status: todo',
+          '---',
+          '',
+          '# WK-0001: Fixture work item',
+          '',
+          '## Slices',
+          '',
+          '| id | title | write_scope | depends_on | validation | status |',
+          '|----|-------|-------------|------------|------------|--------|',
+          '| s1 | Fixture row | | | npm test | todo |',
+          '',
+        ].join('\n'),
+        'handoffs/HO-0001.md': makeImplementHO('HO-0001', 'Implement thing', 'WK-0001', undefined, 's1'),
+        'handoffs/HO-0002.md': makeReviewHO('HO-0002', 'Code review: Implement thing', 'dispatch/HO-0001', 'WK-0001'),
+        'handoffs/HO-0002.response.md': makeReviewResponse('no_findings', 'HO-0001', false),
+      },
+      'add implement + review HOs + work item',
+    );
+    const branchName = 'dispatch/HO-0001';
+    const base = (await execFile('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: repoDir })).stdout.trim();
+    await execFile('git', ['checkout', '-q', '-b', branchName], { cwd: repoDir });
+    await writeAndCommit(repoDir, { 'delivered-file.ts': 'export const x = 1;\n' }, 'dispatch: HO-0001');
+    const deliverySha = await headSha(repoDir);
+    await execFile('git', ['checkout', '-q', base], { cwd: repoDir });
+    const reviewPath = join(wikiDir, 'handoffs', 'HO-0002.md');
+    await writeFile(reviewPath, (await readFile(reviewPath, 'utf8')).replace(REVIEWED_SHA_STAMP, deliverySha));
+    await execFile('git', ['commit', '-q', '-a', '-m', 'stamp'], { cwd: wikiDir });
+    await writeDeliveredRun(repoDir, 'HO-0001');
+    await writeEvidence(repoDir, 'HO-0001', {});
+
+    const wikiHeadBefore = (await execFile('git', ['rev-parse', 'HEAD'], { cwd: wikiDir })).stdout.trim();
+
+    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
+    expect(result.data.sliceStatus.written).toEqual([{ work_item: 'WK-0001', slice: 's1', status: 'done' }]);
+    expect(result.data.sliceStatus.commit).not.toBeNull();
+
+    const wikiHeadAfter = (await execFile('git', ['rev-parse', 'HEAD'], { cwd: wikiDir })).stdout.trim();
+    expect(wikiHeadAfter).toBe(result.data.sliceStatus.commit);
+    expect(wikiHeadAfter).not.toBe(wikiHeadBefore);
+  });
+
+  it('a work item whose first row was merged in an earlier chain and whose second row is this chain merges', async () => {
+    await writeSlicesWorkItem(repoDir, 'WK-0001', [{ id: 's1' }]);
+    await writeAndCommit(
+      repoDir,
+      {
+        'wiki/handoffs/HO-0001.md': makeImplementHO('HO-0001', 'Implement s1', 'WK-0001', undefined, 's1'),
+        'wiki/handoffs/HO-0002.md': makeReviewHO('HO-0002', 'Code review: s1', 'dispatch/HO-0001', 'WK-0001'),
+        'wiki/handoffs/HO-0002.response.md': makeReviewResponse('no_findings', 'HO-0001', false),
+      },
+      'add first chain HOs',
+    );
+    await createDeliveryBranch(repoDir, 'HO-0001');
+    const first = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+    expect(first.ok).toBe(true);
+    if (!first.ok) throw new Error(`expected ok, got: ${first.error}: ${first.message}`);
+
+    // A later chain adds row s2; s1's cell is left stale (todo) to prove delivered-ness is read from
+    // git, not the cell — s1 is already merged into HEAD, so only s2 needs its own delivery.
+    await writeSlicesWorkItem(repoDir, 'WK-0001', [{ id: 's1' }, { id: 's2' }]);
+    await writeAndCommit(
+      repoDir,
+      {
+        'wiki/handoffs/HO-0003.md': makeImplementHO('HO-0003', 'Implement s2', 'WK-0001', undefined, 's2'),
+        'wiki/handoffs/HO-0004.md': makeReviewHO('HO-0004', 'Code review: s2', 'dispatch/HO-0003', 'WK-0001'),
+        'wiki/handoffs/HO-0004.response.md': makeReviewResponse('no_findings', 'HO-0003', false),
+      },
+      'add second chain HOs',
+    );
+    await createDeliveryBranch(repoDir, 'HO-0003', { 'delivered-file-2.ts': 'export const y = 2;\n' });
+
+    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0003' });
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
+    expect(result.data.slicesNotRequired).toEqual([]);
+    expect(result.data.sliceStatus.written).toEqual([{ work_item: 'WK-0001', slice: 's2', status: 'done' }]);
   });
 });
 
