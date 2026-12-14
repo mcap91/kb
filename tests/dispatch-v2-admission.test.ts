@@ -230,11 +230,11 @@ describe('admission.ts — S4 full admission gate (new refusal codes)', () => {
     });
   });
 
-  // HO-0404: a write_scope entry at or under a path the jail masks
+  // A write_scope entry at or under a path the jail masks
   // (SECRET_MASK_PATHS, jail.ts) is refused the same WRITE_SCOPE_UNCAPTURABLE
   // code, before WORK_ITEM_NOT_FOUND would otherwise fire -- proving the rule
   // runs, not just the gitignore rule above.
-  describe('WRITE_SCOPE_UNCAPTURABLE (HO-0404 masked-path refusal)', () => {
+  describe('WRITE_SCOPE_UNCAPTURABLE (masked-path refusal)', () => {
     it('refuses a write_scope entry that is a tracked, non-ignored masked path, naming ".claude" and a host step', async () => {
       await mkdir(join(tempDir, '.claude'), { recursive: true });
       await writeFile(join(tempDir, '.claude', 'settings.json'), '{}\n');

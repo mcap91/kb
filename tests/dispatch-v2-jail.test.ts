@@ -449,7 +449,7 @@ describe('buildJailArgs — full combined recipe', () => {
 });
 
 // ---------------------------------------------------------------------------
-// buildJailArgs -- secret-mask binds (HO-0404: SECRET_MASK_PATHS, the one
+// buildJailArgs -- secret-mask binds (SECRET_MASK_PATHS, the one
 // list jail.ts, clone.ts and write-scope-chain.ts all read).
 // ---------------------------------------------------------------------------
 

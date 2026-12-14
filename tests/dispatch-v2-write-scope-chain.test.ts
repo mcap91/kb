@@ -275,7 +275,7 @@ describe('WK-0163: ancestor-chain write_scope validation', () => {
     });
   });
 
-  // HO-0404: an entry at or under a path the jail masks (SECRET_MASK_PATHS,
+  // An entry at or under a path the jail masks (SECRET_MASK_PATHS,
   // jail.ts) is refused WRITE_SCOPE_UNCAPTURABLE, as written or through a
   // symlinked ancestor, regardless of whether the masked path actually
   // exists on disk.
