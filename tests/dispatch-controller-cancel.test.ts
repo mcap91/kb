@@ -21,6 +21,7 @@ import {
   CANCEL_SALVAGE_TIMEOUT_MS,
   createCancelHandleSlot,
   installCancelHandler,
+  resolveCancelledKeptClone,
   signalOwnGroup,
   type CancelHandlerDeps,
   type CancelHandleSlot,
@@ -306,6 +307,23 @@ describe('installCancelHandler', () => {
     await second;
     expect(record.order.filter((entry) => entry === 'cleanup')).toHaveLength(1);
     expect(record.logs.some((line) => line.includes('already running'))).toBe(true);
+  });
+});
+
+describe('resolveCancelledKeptClone', () => {
+  it("a report's own kept_clone wins outright, whether or not the clone directory exists", () => {
+    expect(resolveCancelledKeptClone({ kept_clone: '/clones/RUN-x' }, '/clones/RUN-x', true)).toBe('/clones/RUN-x');
+    expect(resolveCancelledKeptClone({ kept_clone: '/clones/RUN-x' }, '/clones/RUN-x', false)).toBe('/clones/RUN-x');
+  });
+
+  it('no kept_clone on the report: the run clone directory, only when it still exists', () => {
+    expect(resolveCancelledKeptClone({}, '/clones/RUN-y', true)).toBe('/clones/RUN-y');
+    expect(resolveCancelledKeptClone({}, '/clones/RUN-y', false)).toBeUndefined();
+  });
+
+  it('an undefined report (no handle ever registered): same existence rule as an empty report', () => {
+    expect(resolveCancelledKeptClone(undefined, '/clones/RUN-z', true)).toBe('/clones/RUN-z');
+    expect(resolveCancelledKeptClone(undefined, '/clones/RUN-z', false)).toBeUndefined();
   });
 });
 

@@ -21,10 +21,12 @@
  * explicitly).
  */
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+import { getClonePathForRun } from './clone.js';
 import type { DispatchResult } from './errors.js';
 import {
   FORWARDER_EXIT_TIMEOUT_MS,
@@ -487,6 +489,27 @@ function secondsBetween(earlier: string, later: string): number {
 }
 
 /**
+ * `kept_clone` for the SIGTERM handler's own cancelled write (WK-0414 s2):
+ * the cleanup report's own value when it carries one; otherwise the run's
+ * clone directory, but only when it still exists at the moment this handler
+ * writes — a stop after the worker finished (whose cleanup report never ran
+ * a salvage at all) and a stop whose pipeline did not settle within its
+ * bound both leave a clone behind with no `kept_clone` of their own, and
+ * this is the one place that names it instead of leaving the stop silent
+ * until the 24h orphan sweep. Exported — and taking the existence check as a
+ * plain boolean rather than probing the filesystem itself — so this mapping
+ * is directly testable without running `main()`.
+ */
+export function resolveCancelledKeptClone(
+  report: CancelCleanupReport | undefined,
+  clonePath: string,
+  clonePathExists: boolean,
+): string | undefined {
+  if (report?.kept_clone !== undefined) return report.kept_clone;
+  return clonePathExists ? clonePath : undefined;
+}
+
+/**
  * Map a `runDispatch()` result (or a thrown pipeline error) to the terminal
  * `state.json` fields. Pure and exported for direct unit testing — this is
  * the "controller state-writing logic" the S1 Wave 2a unit tests exercise
@@ -657,9 +680,15 @@ async function main(): Promise<void> {
   // The handler's own terminal write, deliberately bypassing the `cancelled`
   // guard above — the same `status`/`heartbeat_at`/`completed_at` fields
   // `stopRun` (stop-run.ts) writes, plus the cleanup's salvage fields when it
-  // attempted one.
+  // attempted one. `kept_clone` falls back to this run's own clone directory
+  // (WK-0414 s2, `resolveCancelledKeptClone`) when the report carries none —
+  // a stop after the worker finished, or one whose pipeline did not settle,
+  // reaches this write with no salvage fields of its own, so the clone it
+  // leaves behind would otherwise go unnamed until the 24h orphan sweep.
   const writeCancelled = (report: CancelCleanupReport | undefined): void => {
     const now = new Date().toISOString();
+    const clonePath = getClonePathForRun(runId);
+    const keptClone = resolveCancelledKeptClone(report, clonePath, existsSync(clonePath));
     state = {
       ...state,
       status: 'cancelled',
@@ -667,7 +696,7 @@ async function main(): Promise<void> {
       completed_at: now,
       ...(report?.salvage_status !== undefined ? { salvage_status: report.salvage_status } : {}),
       ...(report?.salvage_branch !== undefined ? { salvage_branch: report.salvage_branch } : {}),
-      ...(report?.kept_clone !== undefined ? { kept_clone: report.kept_clone } : {}),
+      ...(keptClone !== undefined ? { kept_clone: keptClone } : {}),
       ...(report?.worker_exit_confirmed !== undefined ? { worker_exit_confirmed: report.worker_exit_confirmed } : {}),
     };
     writeChain = writeChain.then(() => writeJsonAtomic(statePath, state)).catch((err) => {

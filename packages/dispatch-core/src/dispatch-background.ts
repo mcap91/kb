@@ -124,7 +124,7 @@ function sleep(ms: number): Promise<void> {
  * unconditional terminal write, since that write can never run if the
  * process itself is killed ungracefully).
  */
-function isRunActive(state: Record<string, unknown>): boolean {
+export function isRunActive(state: Record<string, unknown>): boolean {
   if (state.status !== 'running') return false;
 
   const heartbeatAt = typeof state.heartbeat_at === 'string' ? Date.parse(state.heartbeat_at) : NaN;

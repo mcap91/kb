@@ -548,6 +548,38 @@ while the base has not moved — and the conflict run's own artifact commit (the
 provenance write-back auto-commit below) moves `HEAD` in a repo whose wiki is tracked, so that resume
 window is already closed by the time the conflict run itself finishes.
 
+Before any of that, each dispatch of an implement handoff first recovers the kept clones its OTHER
+runs left behind (WK-0414 s2): a failed salvage, a stop after the worker had already finished (the
+controller's own 15s cleanup bound usually beats the pipeline's own `finally` to the punch, so the
+clone survives uncleaned), a stop whose pipeline did not settle within its bound, and a controller
+that died outright (killed, out of memory, a host restart — its `state.json` stays `running` forever)
+all leave a clone at `$HOME/.kb-dispatch/clones/<run id>` with nothing to show for it until something
+recovers it. Candidates are every OTHER run directory under `.agent-runs/runs/<handoff id>/` whose
+kept clone directory still exists, oldest `state.json` `started_at` first (a run with no readable
+`started_at` last); a run still active by the same liveness rule `ACTIVE_RUN_EXISTS` uses, a run whose
+`state.json` reads `worker_exit_confirmed: false` (a process may still be writing to it), a `delivered`
+run, and a run whose kept clone's `HEAD` is the parent of an existing `dispatch/<handoff id>` (a
+delivery on that base supersedes it) are all skipped outright — no salvage, no removal, nothing
+written; the 24h orphan sweep removes the clone instead. A kept clone whose `state.json` is missing or
+does not parse is skipped the same way, since none of the rules above can be read for it. Everything
+else runs the same stage -> check -> land protocol a watchdog kill uses, lands on
+`salvage/<handoff id>/<run id>` exactly as before (or, when that branch already exists, is simply
+removed and recorded against it), and writes the outcome back onto THAT run's own `state.json`
+(`salvage_status`, `salvage_branch`, `recovered_by_run: <the recovering run's id>`, and `kept_clone`
+set to the clone path when kept or removed from the object when the clone was removed); a run whose
+`state.json` still read `status: running` (the dead-controller case) also gets `status: failed`, a
+fresh `completed_at`, and an error naming the recovering run. The scan list this recovery checks a
+clone's diff against is its own, built once per dispatch and only when a candidate exists —
+`loadKnownSecretValues` (every profile variable and backend key the repo's tables name) plus the
+snapshot of every family login file (`claude`, `codex`) that exists on the host, never the dispatching
+run's own value list, since an earlier run may have carried other grants, another backend key, or
+another family entirely; a value rotated since that earlier run's launch, or no longer named by the
+repo's tables, is not in this scan (a rotated login's old token is revoked by the rotation, so this is
+not a live leak). Recovery never fails the dispatch that runs it: a `git` failure, an unreadable file,
+or a failed salvage is written to that candidate's own `state.json` and logged, and the dispatch
+continues to its own salvage-resume selection below — a branch a recovery just created is resumed
+exactly like any other.
+
 Re-dispatching the same implement handoff resumes automatically from its newest salvage on the same
 base: before the clone is created, the pipeline lists `salvage/<handoff id>/*`, newest committer date
 first (ties broken by refname, descending), and takes the first branch whose commit has exactly one
@@ -859,8 +891,8 @@ What the controller's SIGTERM handler does depends on whether the worker had alr
   the state flips before the scrub finishes, wait for the controller process to exit before reading the run
   dir — a still-running controller may still be rewriting those files. A delivery that lands before the
   controller exits can leave a `dispatch/<handoff id>` branch while `state.json` still says `cancelled`
-  (the cancel handler's own write wins the race); the clone in that case waits for the 24h orphan sweep
-  rather than being removed immediately.
+  (the cancel handler's own write wins the race); the clone in that case stays, named in `kept_clone`, until
+  the next dispatch of the handoff recovers it, or the 24 h orphan sweep removes it.
 
 Either way, `state.json`'s cancelled write carries `salvage_status` and `salvage_branch` when a salvage
 was attempted — the same two fields a watchdog kill writes (see "Model and Backend Configuration" above)

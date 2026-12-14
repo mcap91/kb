@@ -61,6 +61,7 @@ import { spawnIsolated, type SpawnResult } from './spawn-isolated.js';
 import {
   buildSecretValueList,
   createSecretMatcher,
+  loadKnownSecretValues,
   MIN_VALUE_LENGTH,
   namesInListOrder,
   readCredentialLine,
@@ -72,7 +73,8 @@ import {
 } from './secret-scrub.js';
 import { attachStreamErrorHandlers } from './stream-utils.js';
 import { buildWorkerEnv } from './env-policy.js';
-import { createClone, removeClone, sweepOrphanClones, checkMaskPathsNotSymlinks } from './clone.js';
+import { createClone, getClonePathForRun, removeClone, sweepOrphanClones, checkMaskPathsNotSymlinks } from './clone.js';
+import { isRunActive } from './dispatch-background.js';
 import { probeWikiSource } from './wiki-source.js';
 import {
   runStageScript,
@@ -90,6 +92,7 @@ import { commitArtifacts, hostPathRoots, redactHostPaths } from './commit-artifa
 import { stageReviewEvidence, validateDelivery, type HostValidationSummary } from './host-validation.js';
 import { runPreflight, gateGitVersion } from './preflight.js';
 import { getRunDir, isRunId } from './paths.js';
+import { writeJsonAtomic } from './run-state.js';
 import { getHostConfigPath, loadHostConfig } from './host-config.js';
 import { loadProfilesConfig, loadBackendsTable, loadLimitsConfig, DEFAULT_WORKER_TIMEOUT_SECS, type BackendFamily, type EffortMapping } from './repo-config.js';
 import {
@@ -1085,6 +1088,310 @@ export async function checkSalvageAgainstWriteScope(opts: {
   return ok(scopeCheck.ok ? [] : scopeCheck.offendingPaths);
 }
 
+// ---------------------------------------------------------------------------
+// WK-0414 s2: recovery of a handoff's earlier runs' kept clones, run once per
+// dispatch right before step 6c picks a salvage branch to resume from, so a
+// recovered branch on the same base is resumed exactly like any other salvage
+// branch. Implement handoffs only: an advisory mode grants no write
+// authority (salvageClone's own `skipped_advisory` short-circuit), so there
+// is never a kept clone from one to recover.
+// ---------------------------------------------------------------------------
+
+/** One earlier run of this handoff whose kept clone (`getClonePathForRun`, clone.ts) still exists on disk. */
+interface RecoveryCandidate {
+  runId: string;
+  runDir: string;
+  statePath: string;
+  clonePath: string;
+  /** `NaN` when `state.json`'s `started_at` is missing, unparseable, or the file itself could not be read — sorted last. */
+  startedAtMs: number;
+}
+
+/**
+ * List every OTHER run directory under `.agent-runs/runs/<handoffId>/` whose
+ * kept clone directory still exists, sorted ascending by `state.json`'s
+ * `started_at` (a run with no readable `started_at` last) — the recovery's
+ * candidate list. A missing `.agent-runs/runs/<handoffId>/` (no earlier run
+ * ever happened) is zero candidates, not a failure.
+ * @internal pipeline.ts internal — exported only for direct unit testing.
+ */
+export async function listKeptCloneCandidates(
+  dir: string,
+  handoffId: string,
+  thisRunId: string,
+): Promise<RecoveryCandidate[]> {
+  const handoffRunsDir = join(dir, '.agent-runs', 'runs', handoffId);
+  let entries: string[];
+  try {
+    entries = await readdir(handoffRunsDir);
+  } catch {
+    return [];
+  }
+
+  const candidates: RecoveryCandidate[] = [];
+  for (const entry of entries) {
+    if (entry === thisRunId) continue;
+    const clonePath = getClonePathForRun(entry);
+    if (!existsSync(clonePath)) continue;
+
+    const runDir = join(handoffRunsDir, entry);
+    const statePath = join(runDir, 'state.json');
+    let startedAtMs = NaN;
+    try {
+      const raw = JSON.parse(await readFile(statePath, 'utf8')) as Record<string, unknown>;
+      const parsed = typeof raw.started_at === 'string' ? Date.parse(raw.started_at) : NaN;
+      if (Number.isFinite(parsed)) startedAtMs = parsed;
+    } catch {
+      // Missing or unparseable state.json — sorts last; whether this
+      // candidate is recoverable at all is decided later, when it is read
+      // again (recoverOneKeptClone skips it the same way).
+    }
+    candidates.push({ runId: entry, runDir, statePath, clonePath, startedAtMs });
+  }
+
+  candidates.sort((a, b) => {
+    const aNaN = Number.isNaN(a.startedAtMs);
+    const bNaN = Number.isNaN(b.startedAtMs);
+    if (aNaN && bNaN) return 0;
+    if (aNaN) return 1;
+    if (bNaN) return -1;
+    return a.startedAtMs - b.startedAtMs;
+  });
+  return candidates;
+}
+
+/**
+ * The recovery's own scan list: built once per dispatch, only when a
+ * candidate exists, never from this run's own `ctx.secretValues` — an
+ * earlier run may have carried other grants, another backend key, or another
+ * family (point 1, WK-0414 s2). `loadKnownSecretValues` (secret-scrub.ts)
+ * already filters/dedupes through `buildSecretValueList`; its output is fed
+ * back in as plain pairs alongside the snapshot of every family login file
+ * that exists on the host, read here through this function's own call —
+ * never through step 3d's loop above, and never with the literal expression
+ * that loop's own check greps for (see step 3d-ii's comment).
+ */
+async function buildRecoveryScanList(dir: string): Promise<DispatchResult<SecretValue[]>> {
+  const known = await loadKnownSecretValues(dir);
+  if (!known.ok) return known;
+
+  const snapshots: CredentialFileSnapshot[] = [];
+  for (const family of ['claude', 'codex'] as const) {
+    for (const leaf of buildAuthLeafBinds(family)) {
+      if (!existsSync(leaf.path)) continue;
+      let bytes: string;
+      try {
+        bytes = await readFile(leaf.path, 'utf8');
+      } catch (err) {
+        return fail('CREDENTIAL_NOT_CONFIGURED', `Recovery could not read login file "${leaf.path}".`, err);
+      }
+      snapshots.push({ label: leaf.label, bytes });
+    }
+  }
+
+  return buildSecretValueList({
+    values: known.data.map((entry) => ({ name: entry.name, value: entry.value })),
+    snapshots,
+  });
+}
+
+/**
+ * The recovery's own skeleton-path list for one recovered clone: write_scope
+ * file entries that exist in the clone but are absent from its own HEAD tree
+ * (the files the earlier run's own step 9b created) — mirrors what
+ * `precreateWriteScopeSkeleton` itself returned for that run, without
+ * re-running that step.
+ */
+async function computeRecoverySkeletonPaths(clonePath: string, headSha: string, writeScope: string[]): Promise<string[]> {
+  const skeletonPaths: string[] = [];
+  for (const rel of writeScope) {
+    const trimmed = rel.replace(/^\/+/, '').replace(/\/+$/, '');
+    if (!trimmed) continue;
+    const absPath = join(clonePath, trimmed);
+    if (classifyEntry(absPath, trimmed) !== 'file') continue;
+    if (!existsSync(absPath)) continue;
+    const lsTree = await spawnAndWait('git', [...frozenGitArgs(), 'ls-tree', headSha, '--', trimmed], { cwd: clonePath });
+    if (lsTree.code === 0 && lsTree.stdout.trim().length === 0) {
+      skeletonPaths.push(trimmed);
+    }
+  }
+  return skeletonPaths;
+}
+
+/**
+ * Merge a recovery outcome onto an earlier run's own `state.json`:
+ * `salvage_status`/`salvage_branch`/`recovered_by_run` always; `kept_clone`
+ * set to the clone path when it was kept, removed from the object when it
+ * was not (point 3, WK-0414 s2). A `status: running` record (its own
+ * controller died without ever writing a terminal result) also gets
+ * `status: failed`, a fresh `completed_at`, and the fixed error text naming
+ * this run as the one that recovered it.
+ */
+async function writeRecoveredRunState(
+  statePath: string,
+  state: Record<string, unknown>,
+  thisRunId: string,
+  outcome: { status: string; branch: string | null; keptClonePath?: string },
+): Promise<void> {
+  const next: Record<string, unknown> = { ...state };
+  next.salvage_status = outcome.status;
+  next.salvage_branch = outcome.branch;
+  next.recovered_by_run = thisRunId;
+  if (outcome.keptClonePath !== undefined) {
+    next.kept_clone = outcome.keptClonePath;
+  } else {
+    delete next.kept_clone;
+  }
+  if (state.status === 'running') {
+    next.status = 'failed';
+    next.completed_at = new Date().toISOString();
+    next.error =
+      `PIPELINE_FAILED: The run's controller ended without writing a result; run ${thisRunId} recovered its clone.`;
+  }
+  await writeJsonAtomic(statePath, next);
+}
+
+/**
+ * Recover one kept clone (point 3, WK-0414 s2). Never throws, and never
+ * fails the run calling it: an unreadable/unparseable `state.json` skips the
+ * candidate outright (none of the skip rules below can be read for it, so it
+ * is left exactly as it is — the 24h orphan sweep is its only path forward);
+ * any other failure (a `git` failure, a failed scan-list build, a failed
+ * `salvageClone`) is written to the CANDIDATE's own `state.json` as
+ * `salvage_status: 'failed'` with `kept_clone`, and logged verbose-only —
+ * never surfaced on this run's own result.
+ */
+async function recoverOneKeptClone(opts: {
+  dir: string;
+  handoffId: string;
+  thisRunId: string;
+  attrSha: string;
+  writeScope: string[];
+  verbose: boolean | undefined;
+  candidate: RecoveryCandidate;
+  scanListResult: DispatchResult<SecretValue[]>;
+}): Promise<void> {
+  const { dir, handoffId, thisRunId, attrSha, writeScope, verbose, candidate, scanListResult } = opts;
+
+  let state: Record<string, unknown>;
+  try {
+    state = JSON.parse(await readFile(candidate.statePath, 'utf8')) as Record<string, unknown>;
+  } catch {
+    return;
+  }
+
+  const recordFailure = async (cause: string): Promise<void> => {
+    logVerbose(verbose, `warning: recovery of ${handoffId} ${candidate.runId}'s kept clone failed: ${cause}`);
+    try {
+      await writeRecoveredRunState(candidate.statePath, state, thisRunId, {
+        status: 'failed',
+        branch: null,
+        keptClonePath: candidate.clonePath,
+      });
+    } catch (err) {
+      logVerbose(verbose, `warning: recovery of ${handoffId} ${candidate.runId} could not write its state.json: ${err}`);
+    }
+  };
+
+  try {
+    if (isRunActive(state)) return;
+    if (state.worker_exit_confirmed === false) return;
+    if (state.status === 'delivered') return;
+
+    const head = await spawnAndWait('git', [...frozenGitArgs(), 'rev-parse', 'HEAD'], { cwd: candidate.clonePath });
+    if (head.code !== 0) {
+      await recordFailure(`could not resolve the kept clone's HEAD (git exited ${head.code}).`);
+      return;
+    }
+    const cloneHead = head.stdout.trim();
+
+    const dispatchParent = await spawnAndWait(
+      'git',
+      [...frozenGitArgs(), 'rev-parse', '--verify', `refs/heads/dispatch/${handoffId}^`],
+      { cwd: dir },
+    );
+    if (dispatchParent.code === 0 && dispatchParent.stdout.trim() === cloneHead) {
+      // A delivery already landed on this exact base — it supersedes this clone.
+      return;
+    }
+
+    const branch = `salvage/${handoffId}/${candidate.runId}`;
+    const existingBranch = await spawnAndWait(
+      'git',
+      [...frozenGitArgs(), 'rev-parse', '--verify', `refs/heads/${branch}`],
+      { cwd: dir },
+    );
+    if (existingBranch.code === 0) {
+      await removeClone(candidate.clonePath).catch(() => undefined);
+      await writeRecoveredRunState(candidate.statePath, state, thisRunId, { status: 'saved', branch });
+      return;
+    }
+
+    if (!scanListResult.ok) {
+      await recordFailure(`could not build the recovery scan list (${scanListResult.message}).`);
+      return;
+    }
+
+    const skeletonPaths = await computeRecoverySkeletonPaths(candidate.clonePath, cloneHead, writeScope);
+    const salvage = await salvageClone({
+      dir,
+      clonePath: candidate.clonePath,
+      baseSha: cloneHead,
+      attrSha,
+      writeScope,
+      skeletonPaths,
+      secretValues: scanListResult.data,
+      runDir: candidate.runDir,
+      handoffId,
+      runId: candidate.runId,
+      mode: 'implement',
+    });
+
+    if (salvage.status === 'failed') {
+      await writeRecoveredRunState(candidate.statePath, state, thisRunId, {
+        status: salvage.status,
+        branch: salvage.branch,
+        keptClonePath: candidate.clonePath,
+      });
+      return;
+    }
+    await removeClone(candidate.clonePath).catch(() => undefined);
+    await writeRecoveredRunState(candidate.statePath, state, thisRunId, { status: salvage.status, branch: salvage.branch });
+  } catch (err) {
+    await recordFailure(err instanceof Error ? err.message : String(err));
+  }
+}
+
+/**
+ * Recover every kept clone of this handoff's OTHER runs before the
+ * salvage-resume selection at step 6c below (point 3, WK-0414 s2).
+ * Implement only; never fails this run — see `recoverOneKeptClone`'s own
+ * doc.
+ *
+ * shortcut: a value that changed between an earlier run's launch and this
+ * recovery (a rotated login, a re-issued profile value), or that the repo's
+ * tables no longer name, is not in the scan list this builds — a rotated
+ * login's old token is revoked by the rotation, so this is not a live leak.
+ * Upgrade when a recovered salvage branch is found to hold a credential
+ * value, or when a granted credential stays valid after it is replaced.
+ */
+async function recoverKeptClones(opts: {
+  dir: string;
+  handoffId: string;
+  thisRunId: string;
+  attrSha: string;
+  writeScope: string[];
+  verbose: boolean | undefined;
+}): Promise<void> {
+  const candidates = await listKeptCloneCandidates(opts.dir, opts.handoffId, opts.thisRunId);
+  if (candidates.length === 0) return;
+
+  const scanListResult = await buildRecoveryScanList(opts.dir);
+  for (const candidate of candidates) {
+    await recoverOneKeptClone({ ...opts, candidate, scanListResult });
+  }
+}
+
 /**
  * Build the Claude settings.json content injected at
  * `/tmp/.claude-settings/settings.json`. `Edit`, `Write`
@@ -1881,6 +2188,24 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
   // shapes. The merge gate reads only the host original.
   const stagedEvidence = await stageReviewEvidence({ dir, handoff, runDir });
   if (!stagedEvidence.ok) return stagedEvidence;
+
+  // 6b-ii. Recover each kept clone of this handoff's earlier runs (WK-0414
+  // s2) — before 6c picks a salvage branch to resume from, so a clone a
+  // failed salvage, an unconfirmed worker exit, a cut-short stop, or a dead
+  // controller left behind gets one more chance to reach a salvage branch
+  // (or be removed outright) instead of only waiting out the 24h orphan
+  // sweep. Implement only; never fails this run (see `recoverKeptClones`'s
+  // own doc).
+  if (handoff.mode === 'implement') {
+    await recoverKeptClones({
+      dir,
+      handoffId: handoff.id,
+      thisRunId: runId,
+      attrSha: admission.data.attrSha,
+      writeScope: handoff.write_scope,
+      verbose,
+    });
+  }
 
   // 6c. Salvage resume selection (implement only, same base_sha only) — runs
   // in the mother repo, before step 7 (so a matched resume's prompt carries

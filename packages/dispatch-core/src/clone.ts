@@ -54,6 +54,24 @@ export const DEFAULT_CLONE_ROOT = '~/.kb-dispatch/clones';
 // 24h — best-effort orphan sweep (spec §8 decision R5), not a hard guarantee.
 const ORPHAN_THRESHOLD_SECONDS = 24 * 60 * 60;
 
+/**
+ * The clone directory `createClone` makes for a run id —
+ * `$HOME/.kb-dispatch/clones/<run id>`, `$HOME` read from the process
+ * environment AT CALL TIME (WK-0414 s2): the same variable `buildCloneScript`'s
+ * `toShellPath` rewrite of `DEFAULT_CLONE_ROOT` hands to the spawned bash
+ * (`exec-direct.ts` merges `process.env` into the child's env), never
+ * `os.homedir()` (which `CANONICAL_CLONE_ROOT` below freezes once, at module
+ * load). This keeps the helper in step with `createClone`'s own script even
+ * under a test's throwaway `HOME` override; `removeClone`'s structural guard
+ * stays pinned to the real `CANONICAL_CLONE_ROOT`, so it still refuses every
+ * clone made under that throwaway `HOME`, exactly as it already refuses every
+ * clone there today.
+ */
+export function getClonePathForRun(runId: string, cloneRoot: string = DEFAULT_CLONE_ROOT): string {
+  const root = cloneRoot.startsWith('~/') ? join(process.env.HOME ?? '', cloneRoot.slice(2)) : cloneRoot;
+  return join(root, runId);
+}
+
 // removeClone hardening (mid_project_review_rulings.md ruling 6, "Ruling 6 —
 // D2-remainder"; D6 component 12). The one canonical clone root every real
 // run uses — removeClone refuses to delete anything whose resolved (symlink-

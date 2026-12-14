@@ -2804,6 +2804,649 @@ describe('pipeline.ts — salvage resume (same base_sha only)', () => {
 });
 
 // ---------------------------------------------------------------------------
+// pipeline.ts — WK-0414 s2: the next dispatch of a handoff recovers each
+// kept clone its earlier runs left behind, before step 6c picks a salvage
+// branch to resume from. Same stubbed-clock seam as the suites above
+// (mocked spawnIsolated, fixed runIds); every earlier run's `state.json` is
+// hand-written by the fixture itself (a direct `runDispatch` call writes
+// none of these — only the real controller does), and a kept clone is a
+// real `git clone` of the fixture repo at its base, made directly at
+// `getClonePathForRun(runId)` (clone.ts) under the throwaway `HOME` — never
+// through `createClone`, so no second real run is actually dispatched for
+// it.
+//
+// Read First (why only a `removeClone` spy proves a removal here, same as
+// the watchdog-kill salvage suite above): under the throwaway `HOME` this
+// suite sets, `removeClone`'s structural guard refuses every clone
+// (`CANONICAL_CLONE_ROOT` was resolved from the real `HOME` at module
+// import) — so a kept clone directory's own continued presence on disk
+// proves nothing about whether the pipeline chose to remove it; only the
+// spy call does.
+// ---------------------------------------------------------------------------
+
+describe('pipeline.ts — recovery of kept clones (mocked spawnIsolated, fixed runIds)', () => {
+  let savedHome: string | undefined;
+  let testHome: string | undefined;
+
+  beforeEach(async () => {
+    savedHome = process.env.HOME;
+    testHome = await makeTempDir('kb-dispatch-home-');
+    await mkdir(join(testHome, '.claude'), { recursive: true });
+    await writeFile(
+      join(testHome, '.claude', '.credentials.json'),
+      JSON.stringify({ claudeAiOauth: { accessToken: 'planted-claude-access-0123456789' } }),
+      'utf8',
+    );
+    process.env.HOME = testHome;
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    if (savedHome === undefined) delete process.env.HOME;
+    else process.env.HOME = savedHome;
+    if (testHome) await rm(testHome, { recursive: true, force: true });
+    testHome = undefined;
+  });
+
+  /** Minimal valid `claude -p --output-format json` success payload, so parseClaudeOutput resolves `completed` rather than ADAPTER_FAILED. */
+  const FAKE_CLAUDE_JSON = JSON.stringify({ result: 'done', is_error: false, num_turns: 1 });
+
+  function earlierRunDir(repoRoot: string, runId: string): string {
+    return join(repoRoot, '.agent-runs', 'runs', 'HO-TIMEOUT', runId);
+  }
+
+  async function writeEarlierRunState(repoRoot: string, runId: string, state: Record<string, unknown>): Promise<void> {
+    const runDir = earlierRunDir(repoRoot, runId);
+    await mkdir(runDir, { recursive: true });
+    await writeFile(join(runDir, 'state.json'), `${JSON.stringify(state, null, 2)}\n`, 'utf8');
+  }
+
+  async function readEarlierRunState(repoRoot: string, runId: string): Promise<Record<string, unknown>> {
+    const raw = await readFile(join(earlierRunDir(repoRoot, runId), 'state.json'), 'utf8');
+    return JSON.parse(raw) as Record<string, unknown>;
+  }
+
+  /** A real `git clone` of the fixture repo, checked out at `baseSha`, made directly at the clone directory `getClonePathForRun` names — never through `createClone` (no real run for it). */
+  async function makeKeptClone(runId: string, repoRoot: string, baseSha: string, writeFiles: Record<string, string> = {}): Promise<string> {
+    const clonePath = cloneModule.getClonePathForRun(runId);
+    await mkdir(dirname(clonePath), { recursive: true });
+    execFileSync('git', ['clone', repoRoot, clonePath], { stdio: 'ignore' });
+    execFileSync('git', ['checkout', baseSha], { cwd: clonePath, stdio: 'ignore' });
+    for (const [relPath, fileContent] of Object.entries(writeFiles)) {
+      const fullPath = join(clonePath, relPath);
+      await mkdir(dirname(fullPath), { recursive: true });
+      await writeFile(fullPath, fileContent, 'utf8');
+    }
+    return clonePath;
+  }
+
+  /** A kept clone directory that exists but holds no git repository at all (case h) — or that recovery never needs to run `git` inside at all (cases c, i). */
+  async function makeEmptyKeptCloneDir(runId: string): Promise<string> {
+    const clonePath = cloneModule.getClonePathForRun(runId);
+    await mkdir(clonePath, { recursive: true });
+    return clonePath;
+  }
+
+  function branchExists(repoRoot: string, branch: string): boolean {
+    try {
+      execFileSync('git', ['rev-parse', '--verify', `refs/heads/${branch}`], { cwd: repoRoot, stdio: 'ignore' });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * One plumbing commit on an arbitrary branch ref, parented on `parentSha`
+   * — mirrors `createSalvageBranch` above, but for refs outside
+   * `salvage/<handoff id>/` (an existing `dispatch/<handoff id>`, point 3's
+   * superseded check), or for a pre-existing `salvage/<handoff id>/<run id>`
+   * whose commit must read unambiguously OLDER than one `salvageClone`
+   * creates live during the test (point 3's "when the branch already
+   * exists" short-circuit never runs `salvageClone` at all, so this is only
+   * about keeping `findLatestMatchingSalvage`'s own `--sort=-committerdate`
+   * from tie-breaking on refname between two commits made in the same
+   * wall-clock second).
+   */
+  function createCommitOnRef(
+    repoRoot: string,
+    branchRef: string,
+    parentSha: string,
+    files: Record<string, string>,
+    committerDate = '1700000000 +0000',
+  ): string {
+    const indexPath = join(repoRoot, '.git', `tmp-recovery-index-${randomUUID()}`);
+    const indexEnv = { ...process.env, GIT_INDEX_FILE: indexPath };
+    execFileSync('git', ['read-tree', parentSha], { cwd: repoRoot, env: indexEnv });
+    for (const [relPath, fileContent] of Object.entries(files)) {
+      const blobSha = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: repoRoot, input: fileContent })
+        .toString()
+        .trim();
+      execFileSync('git', ['update-index', '--add', '--cacheinfo', `100644,${blobSha},${relPath}`], {
+        cwd: repoRoot,
+        env: indexEnv,
+      });
+    }
+    const tree = execFileSync('git', ['write-tree'], { cwd: repoRoot, env: indexEnv }).toString().trim();
+    unlinkSync(indexPath);
+    const commitEnv = {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'kb-dispatch-test',
+      GIT_AUTHOR_EMAIL: 'test@example.com',
+      GIT_COMMITTER_NAME: 'kb-dispatch-test',
+      GIT_COMMITTER_EMAIL: 'test@example.com',
+      GIT_AUTHOR_DATE: committerDate,
+      GIT_COMMITTER_DATE: committerDate,
+    };
+    const commit = execFileSync('git', ['commit-tree', tree, '-p', parentSha, '-m', 'test commit'], {
+      cwd: repoRoot,
+      env: commitEnv,
+    })
+      .toString()
+      .trim();
+    execFileSync('git', ['update-ref', branchRef, commit], { cwd: repoRoot });
+    return commit;
+  }
+
+  it('(a)-(h): recovers a dead controller, a failed salvage, a cancelled stop, a secret in the diff (both credential families), and an existing branch, skips a live run, and resumes from the newly recovered branch', async () => {
+    const RUN0 = 'RUN-00000000-0000-4000-8000-0000000000e0'; // (b) dead controller
+    const RUN1 = 'RUN-00000000-0000-4000-8000-0000000000e1'; // (a) failed salvage's kept clone
+    const RUN2 = 'RUN-00000000-0000-4000-8000-0000000000e2'; // (c) live run
+    const RUN3 = 'RUN-00000000-0000-4000-8000-0000000000e3'; // (d) stop after worker finished
+    const RUN4 = 'RUN-00000000-0000-4000-8000-0000000000e4'; // (e) claude accessToken in diff
+    const RUN_F = 'RUN-00000000-0000-4000-8000-0000000000e5'; // (f) codex auth.json in diff
+    const RUN5 = 'RUN-00000000-0000-4000-8000-0000000000e6'; // (g) existing salvage branch
+    const RUN6 = 'RUN-00000000-0000-4000-8000-0000000000e7'; // (h) git rev-parse fails
+    const THIS_RUN = 'RUN-00000000-0000-4000-8000-0000000000eb';
+
+    const repoRoot = await setupTimeoutRepo();
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    const baseSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot }).toString().trim();
+    const removeCloneSpy = vi.spyOn(cloneModule, 'removeClone');
+
+    const oldHeartbeat = new Date(Date.now() - 400_000).toISOString();
+    const deadPid = 999999999;
+
+    // (b) a controller that died: status running, a stale heartbeat, a dead pid.
+    const run0ClonePath = await makeKeptClone(RUN0, repoRoot, baseSha, {});
+    await writeEarlierRunState(repoRoot, RUN0, {
+      schema_version: 2,
+      run_id: RUN0,
+      handoff_id: 'HO-TIMEOUT',
+      model: 'claude-sonnet-5',
+      status: 'running',
+      pid: deadPid,
+      pgid: deadPid,
+      started_at: '2024-01-01T00:00:00.000Z',
+      heartbeat_at: oldHeartbeat,
+      completed_at: null,
+      outcome: null,
+      delivery_status: null,
+      branch: null,
+      error: null,
+    });
+
+    // (a) a failed salvage's kept clone (s1's case (i)).
+    const run1ClonePath = await makeKeptClone(RUN1, repoRoot, baseSha, { 'src/partial.ts': 'export const partial = 1;\n' });
+    await writeEarlierRunState(repoRoot, RUN1, {
+      schema_version: 2,
+      run_id: RUN1,
+      handoff_id: 'HO-TIMEOUT',
+      model: 'claude-sonnet-5',
+      status: 'failed',
+      pid: deadPid,
+      pgid: deadPid,
+      started_at: '2024-01-01T00:01:00.000Z',
+      heartbeat_at: '2024-01-01T00:01:05.000Z',
+      completed_at: '2024-01-01T00:01:05.000Z',
+      outcome: 'failed',
+      delivery_status: null,
+      branch: null,
+      error: 'PIPELINE_FAILED: stage always fails for watchdog salvage; the clone is kept.',
+      salvage_status: 'failed',
+      salvage_branch: null,
+      kept_clone: run1ClonePath,
+    });
+
+    // (c) a live run: status running, THIS test process's own pid.
+    const run2ClonePath = await makeKeptClone(RUN2, repoRoot, baseSha, { 'src/live.ts': 'export const live = 1;\n' });
+    const run2StateBefore = {
+      schema_version: 2,
+      run_id: RUN2,
+      handoff_id: 'HO-TIMEOUT',
+      model: 'claude-sonnet-5',
+      status: 'running',
+      pid: process.pid,
+      pgid: process.pid,
+      started_at: '2024-01-01T00:02:00.000Z',
+      heartbeat_at: oldHeartbeat,
+      completed_at: null,
+      outcome: null,
+      delivery_status: null,
+      branch: null,
+      error: null,
+    };
+    await writeEarlierRunState(repoRoot, RUN2, run2StateBefore);
+
+    // (d) a stop after the worker finished: cancelled, no salvage fields.
+    const run3ClonePath = await makeKeptClone(RUN3, repoRoot, baseSha, {});
+    await writeEarlierRunState(repoRoot, RUN3, {
+      schema_version: 2,
+      run_id: RUN3,
+      handoff_id: 'HO-TIMEOUT',
+      model: 'claude-sonnet-5',
+      status: 'cancelled',
+      pid: deadPid,
+      pgid: deadPid,
+      started_at: '2024-01-01T00:03:00.000Z',
+      heartbeat_at: '2024-01-01T00:03:05.000Z',
+      completed_at: '2024-01-01T00:03:05.000Z',
+      outcome: null,
+      delivery_status: null,
+      branch: null,
+      error: null,
+    });
+
+    // (e) a kept clone that holds the planted claude accessToken.
+    const run4ClonePath = await makeKeptClone(RUN4, repoRoot, baseSha, {
+      'src/leak.ts': 'export const t = "planted-claude-access-0123456789";\n',
+    });
+    await writeEarlierRunState(repoRoot, RUN4, {
+      schema_version: 2,
+      run_id: RUN4,
+      handoff_id: 'HO-TIMEOUT',
+      model: 'claude-sonnet-5',
+      status: 'cancelled',
+      pid: deadPid,
+      pgid: deadPid,
+      started_at: '2024-01-01T00:04:00.000Z',
+      heartbeat_at: '2024-01-01T00:04:05.000Z',
+      completed_at: '2024-01-01T00:04:05.000Z',
+      outcome: null,
+      delivery_status: null,
+      branch: null,
+      error: null,
+    });
+
+    // (f) a kept clone that holds a planted codex auth.json value, while this run is claude.
+    await mkdir(join(testHome!, '.codex'), { recursive: true });
+    await writeFile(
+      join(testHome!, '.codex', 'auth.json'),
+      JSON.stringify({ tokens: { access_token: 'planted-codex-secret-0123456789' } }),
+      'utf8',
+    );
+    const runFClonePath = await makeKeptClone(RUN_F, repoRoot, baseSha, {
+      'src/leak-codex.ts': 'export const t = "planted-codex-secret-0123456789";\n',
+    });
+    await writeEarlierRunState(repoRoot, RUN_F, {
+      schema_version: 2,
+      run_id: RUN_F,
+      handoff_id: 'HO-TIMEOUT',
+      model: 'claude-sonnet-5',
+      status: 'cancelled',
+      pid: deadPid,
+      pgid: deadPid,
+      started_at: '2024-01-01T00:04:30.000Z',
+      heartbeat_at: '2024-01-01T00:04:35.000Z',
+      completed_at: '2024-01-01T00:04:35.000Z',
+      outcome: null,
+      delivery_status: null,
+      branch: null,
+      error: null,
+    });
+
+    // (g) an existing salvage branch for this run — different content than the
+    // kept clone's own current diff, so a re-salvage landing over it would
+    // show up as a changed branch tip.
+    const run5BranchRef = `refs/heads/salvage/HO-TIMEOUT/${RUN5}`;
+    const run5ExistingCommit = createCommitOnRef(repoRoot, run5BranchRef, baseSha, {
+      'src/already-saved.ts': 'export const saved = 1;\n',
+    });
+    const run5ClonePath = await makeKeptClone(RUN5, repoRoot, baseSha, {
+      'src/already-saved.ts': 'export const saved = 2;\n',
+    });
+    await writeEarlierRunState(repoRoot, RUN5, {
+      schema_version: 2,
+      run_id: RUN5,
+      handoff_id: 'HO-TIMEOUT',
+      model: 'claude-sonnet-5',
+      status: 'failed',
+      pid: deadPid,
+      pgid: deadPid,
+      started_at: '2024-01-01T00:05:00.000Z',
+      heartbeat_at: '2024-01-01T00:05:05.000Z',
+      completed_at: '2024-01-01T00:05:05.000Z',
+      outcome: 'failed',
+      delivery_status: null,
+      branch: null,
+      error: 'PIPELINE_FAILED: boom',
+    });
+
+    // (h) a kept clone directory that holds no git repository at all.
+    const run6ClonePath = await makeEmptyKeptCloneDir(RUN6);
+    await writeEarlierRunState(repoRoot, RUN6, {
+      schema_version: 2,
+      run_id: RUN6,
+      handoff_id: 'HO-TIMEOUT',
+      model: 'claude-sonnet-5',
+      status: 'failed',
+      pid: deadPid,
+      pgid: deadPid,
+      started_at: '2024-01-01T00:06:00.000Z',
+      heartbeat_at: '2024-01-01T00:06:05.000Z',
+      completed_at: '2024-01-01T00:06:05.000Z',
+      outcome: 'failed',
+      delivery_status: null,
+      branch: null,
+      error: 'PIPELINE_FAILED: boom',
+    });
+
+    // The recovering dispatch itself: mocked worker completes normally, and
+    // reads the resumed branch's own content out of ITS OWN fresh clone
+    // (never one of the kept clones above) before writing success output.
+    let sawPartial: string | undefined;
+    vi.spyOn(spawnIsolatedModule, 'spawnIsolated').mockImplementation(async (plan, spawnOpts) => {
+      sawPartial = await readFile(join(plan.cwd, 'src', 'partial.ts'), 'utf8').catch(() => undefined);
+      if (spawnOpts?.stdoutLogPath) await writeFile(spawnOpts.stdoutLogPath, FAKE_CLAUDE_JSON, 'utf8');
+      return dispatchOk({
+        stdout: '',
+        stderr: '',
+        exitCode: 0,
+        signal: null,
+        truncated: false,
+        timedOut: false,
+        streamDrainTimedOut: false,
+      });
+    });
+
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId: THIS_RUN,
+      });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.data.delivery.status).toBe('delivered');
+      expect(sawPartial).toBe('export const partial = 1;\n');
+      const responseContent = await readFile(result.data.responsePath, 'utf8');
+      expect(responseContent).toContain(`resumed_from: salvage/HO-TIMEOUT/${RUN1}`);
+
+      // (b)
+      const run0After = await readEarlierRunState(repoRoot, RUN0);
+      expect(run0After.status).toBe('failed');
+      expect(run0After.salvage_status).toBe('no_delta');
+      expect(run0After.salvage_branch).toBeNull();
+      expect(run0After.recovered_by_run).toBe(THIS_RUN);
+      expect(run0After.kept_clone).toBeUndefined();
+      expect(run0After.error).toBe(
+        `PIPELINE_FAILED: The run's controller ended without writing a result; run ${THIS_RUN} recovered its clone.`,
+      );
+      expect(removeCloneSpy).toHaveBeenCalledWith(run0ClonePath);
+
+      // (a)
+      const run1After = await readEarlierRunState(repoRoot, RUN1);
+      const run1Branch = `salvage/HO-TIMEOUT/${RUN1}`;
+      expect(run1After.status).toBe('failed');
+      expect(run1After.salvage_status).toBe('saved');
+      expect(run1After.salvage_branch).toBe(run1Branch);
+      expect(run1After.recovered_by_run).toBe(THIS_RUN);
+      expect(run1After.kept_clone).toBeUndefined();
+      expect(branchExists(repoRoot, run1Branch)).toBe(true);
+      const run1Shown = execFileSync('git', ['show', `${run1Branch}:src/partial.ts`], { cwd: repoRoot }).toString();
+      expect(run1Shown).toBe('export const partial = 1;\n');
+      expect(removeCloneSpy).toHaveBeenCalledWith(run1ClonePath);
+
+      // (c)
+      const run2After = await readEarlierRunState(repoRoot, RUN2);
+      expect(run2After).toEqual(run2StateBefore);
+      expect(removeCloneSpy).not.toHaveBeenCalledWith(run2ClonePath);
+      expect(branchExists(repoRoot, `salvage/HO-TIMEOUT/${RUN2}`)).toBe(false);
+
+      // (d)
+      const run3After = await readEarlierRunState(repoRoot, RUN3);
+      expect(run3After.status).toBe('cancelled');
+      expect(run3After.salvage_status).toBe('no_delta');
+      expect(run3After.salvage_branch).toBeNull();
+      expect(run3After.recovered_by_run).toBe(THIS_RUN);
+      expect(run3After.kept_clone).toBeUndefined();
+      expect(removeCloneSpy).toHaveBeenCalledWith(run3ClonePath);
+
+      // (e)
+      const run4After = await readEarlierRunState(repoRoot, RUN4);
+      expect(run4After.salvage_status).toBe('secret_in_diff');
+      expect(run4After.salvage_branch).toBeNull();
+      expect(run4After.recovered_by_run).toBe(THIS_RUN);
+      expect(run4After.kept_clone).toBeUndefined();
+      expect(branchExists(repoRoot, `salvage/HO-TIMEOUT/${RUN4}`)).toBe(false);
+      expect(removeCloneSpy).toHaveBeenCalledWith(run4ClonePath);
+      const run4Quarantine = await readFile(join(earlierRunDir(repoRoot, RUN4), 'quarantine.diff'), 'utf8');
+      expect(run4Quarantine).not.toContain('planted-claude-access-0123456789');
+
+      // (f)
+      const runFAfter = await readEarlierRunState(repoRoot, RUN_F);
+      expect(runFAfter.salvage_status).toBe('secret_in_diff');
+      expect(runFAfter.salvage_branch).toBeNull();
+      expect(removeCloneSpy).toHaveBeenCalledWith(runFClonePath);
+      const runFQuarantine = await readFile(join(earlierRunDir(repoRoot, RUN_F), 'quarantine.diff'), 'utf8');
+      expect(runFQuarantine).not.toContain('planted-codex-secret-0123456789');
+
+      // (g)
+      const run5After = await readEarlierRunState(repoRoot, RUN5);
+      expect(run5After.salvage_status).toBe('saved');
+      expect(run5After.salvage_branch).toBe(`salvage/HO-TIMEOUT/${RUN5}`);
+      expect(run5After.recovered_by_run).toBe(THIS_RUN);
+      expect(run5After.kept_clone).toBeUndefined();
+      expect(removeCloneSpy).toHaveBeenCalledWith(run5ClonePath);
+      const run5CommitAfter = execFileSync('git', ['rev-parse', run5BranchRef], { cwd: repoRoot }).toString().trim();
+      expect(run5CommitAfter).toBe(run5ExistingCommit);
+
+      // (h)
+      const run6After = await readEarlierRunState(repoRoot, RUN6);
+      expect(run6After.salvage_status).toBe('failed');
+      expect(run6After.salvage_branch).toBeNull();
+      expect(run6After.recovered_by_run).toBe(THIS_RUN);
+      expect(run6After.kept_clone).toBe(run6ClonePath);
+      expect(removeCloneSpy).not.toHaveBeenCalledWith(run6ClonePath);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('(i): skips a run with worker_exit_confirmed: false, a delivered run, and a run superseded by an existing dispatch/<handoff id>', async () => {
+    const RUN7 = 'RUN-00000000-0000-4000-8000-0000000000e8'; // worker_exit_confirmed: false
+    const RUN8 = 'RUN-00000000-0000-4000-8000-0000000000e9'; // delivered
+    const RUN9 = 'RUN-00000000-0000-4000-8000-0000000000ea'; // superseded
+    const THIS_RUN = 'RUN-00000000-0000-4000-8000-0000000000ec';
+
+    const repoRoot = await setupTimeoutRepo();
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    const baseSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot }).toString().trim();
+    const removeCloneSpy = vi.spyOn(cloneModule, 'removeClone');
+    const deadPid = 999999999;
+
+    const run7ClonePath = await makeEmptyKeptCloneDir(RUN7);
+    const run7StateBefore = {
+      schema_version: 2,
+      run_id: RUN7,
+      handoff_id: 'HO-TIMEOUT',
+      model: 'claude-sonnet-5',
+      status: 'failed',
+      pid: deadPid,
+      pgid: deadPid,
+      started_at: '2024-01-01T00:07:00.000Z',
+      heartbeat_at: '2024-01-01T00:07:05.000Z',
+      completed_at: '2024-01-01T00:07:05.000Z',
+      outcome: 'failed',
+      delivery_status: null,
+      branch: null,
+      error: 'PIPELINE_FAILED: worker exit not confirmed; the clone is kept.',
+      kept_clone: run7ClonePath,
+      worker_exit_confirmed: false as const,
+    };
+    await writeEarlierRunState(repoRoot, RUN7, run7StateBefore);
+
+    const run8ClonePath = await makeEmptyKeptCloneDir(RUN8);
+    const run8StateBefore = {
+      schema_version: 2,
+      run_id: RUN8,
+      handoff_id: 'HO-TIMEOUT',
+      model: 'claude-sonnet-5',
+      status: 'delivered',
+      pid: deadPid,
+      pgid: deadPid,
+      started_at: '2024-01-01T00:08:00.000Z',
+      heartbeat_at: '2024-01-01T00:08:05.000Z',
+      completed_at: '2024-01-01T00:08:05.000Z',
+      outcome: 'delivered',
+      delivery_status: 'delivered',
+      branch: 'dispatch/HO-TIMEOUT',
+      error: null,
+    };
+    await writeEarlierRunState(repoRoot, RUN8, run8StateBefore);
+
+    // superseded: the kept clone's own HEAD equals the parent of an existing dispatch/<handoff id>.
+    const run9ClonePath = await makeKeptClone(RUN9, repoRoot, baseSha, {});
+    createCommitOnRef(repoRoot, 'refs/heads/dispatch/HO-TIMEOUT', baseSha, { 'README.md': 'delivered content\n' });
+    const run9StateBefore = {
+      schema_version: 2,
+      run_id: RUN9,
+      handoff_id: 'HO-TIMEOUT',
+      model: 'claude-sonnet-5',
+      status: 'failed',
+      pid: deadPid,
+      pgid: deadPid,
+      started_at: '2024-01-01T00:09:00.000Z',
+      heartbeat_at: '2024-01-01T00:09:05.000Z',
+      completed_at: '2024-01-01T00:09:05.000Z',
+      outcome: 'failed',
+      delivery_status: null,
+      branch: null,
+      error: 'PIPELINE_FAILED: boom',
+    };
+    await writeEarlierRunState(repoRoot, RUN9, run9StateBefore);
+
+    // This run's own worker never runs: dispatch/HO-TIMEOUT already exists
+    // (from run8/run9's own fixture setup above) and this run plants nothing,
+    // so its own delivery outcome is irrelevant to this test — only the
+    // (i)-skipped candidates above are under test.
+    vi.spyOn(spawnIsolatedModule, 'spawnIsolated').mockImplementation(async (_plan, spawnOpts) => {
+      if (spawnOpts?.stdoutLogPath) await writeFile(spawnOpts.stdoutLogPath, FAKE_CLAUDE_JSON, 'utf8');
+      return dispatchOk({
+        stdout: '',
+        stderr: '',
+        exitCode: 0,
+        signal: null,
+        truncated: false,
+        timedOut: false,
+        streamDrainTimedOut: false,
+      });
+    });
+
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId: THIS_RUN,
+      });
+      expect(result.ok).toBe(true);
+
+      const run7After = await readEarlierRunState(repoRoot, RUN7);
+      expect(run7After).toEqual(run7StateBefore);
+      expect(removeCloneSpy).not.toHaveBeenCalledWith(run7ClonePath);
+
+      const run8After = await readEarlierRunState(repoRoot, RUN8);
+      expect(run8After).toEqual(run8StateBefore);
+      expect(removeCloneSpy).not.toHaveBeenCalledWith(run8ClonePath);
+
+      const run9After = await readEarlierRunState(repoRoot, RUN9);
+      expect(run9After).toEqual(run9StateBefore);
+      expect(removeCloneSpy).not.toHaveBeenCalledWith(run9ClonePath);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('(j) a profiles.json that fails to load during recovery salvages no candidate, records each failed with kept_clone, and this run still delivers', async () => {
+    const RUN_A = 'RUN-00000000-0000-4000-8000-0000000000f1';
+    const THIS_RUN = 'RUN-00000000-0000-4000-8000-0000000000f2';
+
+    const repoRoot = await setupTimeoutRepo();
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    const baseSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot }).toString().trim();
+    const removeCloneSpy = vi.spyOn(cloneModule, 'removeClone');
+
+    const runAClonePath = await makeKeptClone(RUN_A, repoRoot, baseSha, { 'src/partial.ts': 'export const partial = 1;\n' });
+    await writeEarlierRunState(repoRoot, RUN_A, {
+      schema_version: 2,
+      run_id: RUN_A,
+      handoff_id: 'HO-TIMEOUT',
+      model: 'claude-sonnet-5',
+      status: 'failed',
+      pid: 999999999,
+      pgid: 999999999,
+      started_at: '2024-01-01T00:00:00.000Z',
+      heartbeat_at: '2024-01-01T00:00:05.000Z',
+      completed_at: '2024-01-01T00:00:05.000Z',
+      outcome: 'failed',
+      delivery_status: null,
+      branch: null,
+      error: 'PIPELINE_FAILED: boom',
+      salvage_status: 'failed',
+      salvage_branch: null,
+      kept_clone: runAClonePath,
+    });
+
+    // Malformed fixture written AFTER the first run — the recovery's own
+    // scan-list build (loadKnownSecretValues -> loadProfilesConfig) fails on it.
+    await writeFile(join(repoRoot, 'wiki', '.dispatch', 'profiles.json'), '{ not valid json', 'utf8');
+
+    vi.spyOn(spawnIsolatedModule, 'spawnIsolated').mockImplementation(async (plan, spawnOpts) => {
+      await writeFile(join(plan.cwd, 'src', 'fresh.ts'), 'export const fresh = 1;\n', 'utf8');
+      if (spawnOpts?.stdoutLogPath) await writeFile(spawnOpts.stdoutLogPath, FAKE_CLAUDE_JSON, 'utf8');
+      return dispatchOk({
+        stdout: '',
+        stderr: '',
+        exitCode: 0,
+        signal: null,
+        truncated: false,
+        timedOut: false,
+        streamDrainTimedOut: false,
+      });
+    });
+
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId: THIS_RUN,
+      });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.data.delivery.status).toBe('delivered');
+
+      const runAAfter = await readEarlierRunState(repoRoot, RUN_A);
+      expect(runAAfter.salvage_status).toBe('failed');
+      expect(runAAfter.kept_clone).toBe(runAClonePath);
+      expect(runAAfter.recovered_by_run).toBe(THIS_RUN);
+      expect(removeCloneSpy).not.toHaveBeenCalledWith(runAClonePath);
+      expect(branchExists(repoRoot, `salvage/HO-TIMEOUT/${RUN_A}`)).toBe(false);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
 // pipeline.ts — stop-run's cancel handle: the worker spawn call
 // gets an AbortController signal; `registerCancelCleanup` now hands the
 // caller a `CancelHandle` (`latch()` + `cleanup()`) instead of a bare
