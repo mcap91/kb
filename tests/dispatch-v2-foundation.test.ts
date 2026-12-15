@@ -746,7 +746,9 @@ describe('adapters/pi.ts — facts-only Pi adapter', () => {
     if (!result.ok) return;
     expect(result.data.outcome).toBe('completed');
     expect(result.data.usage.totalTokens).toBe(125);
-    expect(result.data.usage.costUsd).toBeCloseTo(0.0012, 6);
+    // parsePiOutput no longer sums the stream's own usage.cost — Pi's one
+    // billed-cost source is the forwarder's provider-usage tap (pipeline.ts).
+    expect(result.data.usage).not.toHaveProperty('costUsd');
   });
 
   it('parsePiOutput detects a stopReason:"error" event and reports outcome error', () => {

@@ -117,13 +117,13 @@ describe('summarizeProviderUsage — cost_usd all-or-nothing rule (WK-0266 rulin
     const summary = summarizeProviderUsage(records);
     expect(summary.coverage.n).toBe(2);
     expect(summary.coverage.k).toBe(1);
-    expect(summary.coverage.costUsd).toBe(0); // never a partial sum (ruling 3: all-or-nothing)
+    expect(summary.coverage.costUsd).toBeNull(); // never a partial sum, and never an evidenced 0 (ruling 3: all-or-nothing)
     expect(summary.coverage.billedPartialSum).toBe(0.5);
   });
 
-  it('zero 2xx records: n=0, k=0, cost_usd=0 (falls back to the rate table upstream)', () => {
+  it('zero 2xx records: n=0, k=0, cost_usd is null (falls back to the rate table upstream)', () => {
     const summary = summarizeProviderUsage([]);
-    expect(summary.coverage).toEqual({ n: 0, k: 0, costUsd: 0, billedPartialSum: 0 });
+    expect(summary.coverage).toEqual({ n: 0, k: 0, costUsd: null, billedPartialSum: 0 });
   });
 
   it('non-2xx records (429/5xx) are kept for forensics but excluded from n/k (ruling 3)', () => {
@@ -232,7 +232,7 @@ describe('readProviderUsageFile', () => {
       const summary = summarizeProviderUsage(records);
       expect(summary.coverage.n).toBe(2);
       expect(summary.coverage.k).toBe(1); // the cut line never counts as covered
-      expect(summary.coverage.costUsd).toBe(0);
+      expect(summary.coverage.costUsd).toBeNull();
     },
   );
 
@@ -269,7 +269,7 @@ describe('readProviderUsageFile', () => {
       const summary = summarizeProviderUsage(withTimeout);
       expect(summary.coverage.n).toBe(2);
       expect(summary.coverage.k).toBe(1);
-      expect(summary.coverage.costUsd).toBe(0); // the timeout turns full coverage into partial
+      expect(summary.coverage.costUsd).toBeNull(); // the timeout turns full coverage into partial — unknown, never an evidenced 0
     },
   );
 
@@ -329,7 +329,7 @@ describe('capture.ts — provider_cost_coverage row (WK-0266 ruling 7)', () => {
     return result.data.responseContent;
   }
 
-  it('full coverage (k === n): renders "k/n" with no billed-partial note, cost_usd equals the sum, est_cost_usd mirrors it (ruling 4, unchanged)', async () => {
+  it('full coverage (k === n): renders "k/n" with no billed-partial note; cost_usd is the record sum and est_cost_usd is the independently-computed table figure — picked here so the two differ ($0.0000093 billed vs $0.0000091 estimated)', async () => {
     const usage: WorkerUsageDetail = {
       inputTokens: 37,
       outputTokens: 13,
@@ -342,11 +342,12 @@ describe('capture.ts — provider_cost_coverage row (WK-0266 ruling 7)', () => {
     const content = await renderWithCoverage(usage, { n: 1, k: 1, costUsd: 0.00000928, billedPartialSum: 0.00000928 });
     expect(content).toContain('| provider_cost_coverage | 1/1 |');
     expect(content).toContain('cost_usd: 0.00000928');
-    expect(content).toContain('| cost_usd | $0.0000 |');
-    expect(content).toContain('| est_cost_usd | $0.0000 |');
+    expect(content).toContain('| cost_usd | $0.0000093 |');
+    expect(content).toContain('| est_cost_usd | $0.0000091 |');
+    expect(content).toContain('- Cost: billed $0.0000093; estimate $0.0000091');
   });
 
-  it('partial coverage (k < n): renders "k/n ($X billed)", cost_usd is 0, est_cost_usd rate-table-derived (AC6 case 1)', async () => {
+  it('partial coverage (k < n): renders "k/n ($X billed)", cost_usd is null (incomplete_coverage), est_cost_usd rate-table-derived (AC6 case 1)', async () => {
     const usage: WorkerUsageDetail = {
       inputTokens: 1_000_000,
       outputTokens: 1_000_000,
@@ -354,13 +355,14 @@ describe('capture.ts — provider_cost_coverage row (WK-0266 ruling 7)', () => {
       cacheWriteTokens: null,
       reasoningTokens: null,
       totalTokens: 2_000_000,
-      costUsd: 0, // pipeline.ts's override: partial coverage never sums to cost_usd
+      costUsd: null, // partial coverage never sums to a billed amount — unknown, never an evidenced 0
     };
-    const content = await renderWithCoverage(usage, { n: 2, k: 1, costUsd: 0, billedPartialSum: 1.2345 });
+    const content = await renderWithCoverage(usage, { n: 2, k: 1, costUsd: null, billedPartialSum: 1.2345 });
     expect(content).toContain('| provider_cost_coverage | 1/2 ($1.2345 billed) |');
-    expect(content).toContain('cost_usd: 0');
-    expect(content).toContain('| cost_usd | $0.0000 |');
-    // deepseek/deepseek-v4.1-flash via openrouter/ prefix: rate-table estimate, not $0.0000.
+    expect(content).toContain('cost_usd: null');
+    expect(content).toContain('cost_usd_reason: incomplete_coverage');
+    expect(content).toContain('| cost_usd | — (incomplete_coverage) |');
+    // deepseek/deepseek-v4.1-flash via openrouter/ prefix: rate-table estimate, never $0.0000 or the billed figure.
     expect(content).not.toContain('| est_cost_usd | $0.0000 |');
   });
 
@@ -372,7 +374,7 @@ describe('capture.ts — provider_cost_coverage row (WK-0266 ruling 7)', () => {
       cacheWriteTokens: 7638,
       reasoningTokens: null,
       totalTokens: 589,
-      costUsd: 0.0847032,
+      costUsd: null, // Claude/Codex never carry a real bill — pipeline.ts never passes one for them
     };
     const content = await renderWithCoverage(usage, undefined);
     expect(content).not.toContain('provider_cost_coverage');
@@ -386,9 +388,9 @@ describe('capture.ts — provider_cost_coverage row (WK-0266 ruling 7)', () => {
       cacheWriteTokens: null,
       reasoningTokens: null,
       totalTokens: 0,
-      costUsd: 0,
+      costUsd: null,
     };
-    const content = await renderWithCoverage(usage, { n: 0, k: 0, costUsd: 0, billedPartialSum: 0 });
+    const content = await renderWithCoverage(usage, { n: 0, k: 0, costUsd: null, billedPartialSum: 0 });
     expect(content).toContain('| provider_cost_coverage | 0/0 |');
   });
 
@@ -400,11 +402,12 @@ describe('capture.ts — provider_cost_coverage row (WK-0266 ruling 7)', () => {
       cacheWriteTokens: null,
       reasoningTokens: null,
       totalTokens: 2_000_000,
-      costUsd: 0,
+      costUsd: null, // k = 0 (no record ever carried a cost) — not_reported, never an evidenced 0
     };
-    const content = await renderWithCoverage(usage, { n: 1, k: 0, costUsd: 0, billedPartialSum: 0 });
+    const content = await renderWithCoverage(usage, { n: 1, k: 0, costUsd: null, billedPartialSum: 0 });
     expect(content).toContain('| rate_key | openrouter/deepseek/deepseek-v4.1-flash |');
     expect(content).toContain('| est_cost_usd | $0.6662 |');
+    expect(content).toContain('| cost_usd | — (not_reported) |');
     // k < n (literal ruling 7: the billed-partial note shows whenever k < n, even k=0).
     expect(content).toContain('| provider_cost_coverage | 0/1 ($0.0000 billed) |');
   });

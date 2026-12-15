@@ -224,7 +224,9 @@ describe('adapters/claude.ts — parseClaudeOutput (S6c, golden fixtures)', () =
     if (!result.ok) return;
 
     expect(result.data.outcome).toBe('completed');
-    expect(result.data.usage.costUsd).toBeGreaterThan(0);
+    // adapters/claude.ts no longer reads a dollar figure at all (total_cost_usd
+    // is the CLI's own list-price estimate, not a bill) — the field is gone.
+    expect(result.data.usage).not.toHaveProperty('costUsd');
     expect(result.data.usage.outputTokens).toBeGreaterThan(0);
     expect(result.data.lastAssistantText.length).toBeGreaterThan(0);
     expect(result.data.lastAssistantText).toContain('Files created');

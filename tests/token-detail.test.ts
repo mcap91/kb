@@ -54,21 +54,97 @@ function rateTableLoad(rows: Record<string, Partial<TokenRateEntry>>): RateTable
 // contract/token-rates.json — loadTokenRates
 // ---------------------------------------------------------------------------
 
-describe('capture.ts — loadTokenRates (WK-0123)', () => {
-  it('loads the vendored contract/token-rates.json, skipping metadata keys', () => {
-    const table = loadTokenRates();
-    expect(table['claude-sonnet-5']).toEqual({
+describe('capture.ts — loadTokenRates', () => {
+  it('loads the vendored contract/token-rates.json, skipping metadata keys, and reports its own captured date', () => {
+    const load = loadTokenRates();
+    expect(load.state).toBe('ok');
+    if (load.state !== 'ok') return;
+    expect(load.captured).toBe('2026-09-28');
+    expect(load.rows['claude-sonnet-5']).toEqual({
       input_per_1m: 2.0,
       output_per_1m: 10.0,
       cache_read_per_1m: 0.2,
       cache_write_per_1m: 2.5,
       cache_write_1h_per_1m: null,
     });
-    expect(table['gpt-5.6-terra']).toBeDefined();
-    expect(table['deepseek-v4-flash']).toBeDefined();
+    expect(load.rows['gpt-5.6-terra']).toBeDefined();
+    expect(load.rows['deepseek-v4-flash']).toBeDefined();
     // Metadata keys (_source/_captured/_notes) must not surface as model rows.
-    expect(table['_source']).toBeUndefined();
-    expect(table['_captured']).toBeUndefined();
+    expect(load.rows['_source']).toBeUndefined();
+    expect(load.rows['_captured']).toBeUndefined();
+  });
+
+  it('an unreadable table (missing or malformed) never throws, and the response doc names the cause instead of silently pricing to unavailable', async () => {
+    const missing: RateTableLoad = { state: 'unreadable', cause: 'missing' };
+    const malformed: RateTableLoad = { state: 'unreadable', cause: 'malformed' };
+    const usage: WorkerUsageDetail = {
+      inputTokens: 100,
+      outputTokens: 50,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      cacheWrite1hTokens: null,
+      reasoningTokens: null,
+      totalTokens: 150,
+      costUsd: null,
+    };
+    expect(computeEstCostUsd(usage, 'claude-sonnet-5', 'api', undefined, missing)).toBe('unavailable (table_unreadable)');
+    expect(computeEstCostUsd(usage, 'claude-sonnet-5', 'api', undefined, malformed)).toBe('unavailable (table_unreadable)');
+
+    const runDir = await createTempDir('kb-token-detail-table-unreadable-');
+    try {
+      const result = await writeResponseDoc({
+        runDir,
+        handoff: { id: 'HO-9999', title: 'unreadable rate table', mode: 'implement' },
+        delivery: NO_OP_DELIVERY,
+        piResult: { outcome: 'completed', usage },
+        modelId: 'claude-sonnet-5',
+        billing: 'api',
+        isolationBackend: 'bwrap',
+        rateTableLoad: missing,
+      });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.data.responseContent).toContain('| rate_table | unreadable (missing) |');
+      expect(result.data.responseContent).toContain('| est_cost_usd | unavailable (table_unreadable) |');
+    } finally {
+      await rm(runDir, { recursive: true, force: true });
+    }
+  });
+
+  it('a readable table names its own capture date in the rate_table row', async () => {
+    const readable: RateTableLoad = {
+      state: 'ok',
+      captured: '2026-11-03',
+      rows: { 'claude-sonnet-5': { input_per_1m: 2, output_per_1m: 10, cache_read_per_1m: 0.2, cache_write_per_1m: 2.5, cache_write_1h_per_1m: null } },
+    };
+    const usage: WorkerUsageDetail = {
+      inputTokens: 100,
+      outputTokens: 50,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      cacheWrite1hTokens: null,
+      reasoningTokens: null,
+      totalTokens: 150,
+      costUsd: null,
+    };
+    const runDir = await createTempDir('kb-token-detail-table-readable-');
+    try {
+      const result = await writeResponseDoc({
+        runDir,
+        handoff: { id: 'HO-9999', title: 'readable rate table', mode: 'implement' },
+        delivery: NO_OP_DELIVERY,
+        piResult: { outcome: 'completed', usage },
+        modelId: 'claude-sonnet-5',
+        billing: 'api',
+        isolationBackend: 'bwrap',
+        rateTableLoad: readable,
+      });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.data.responseContent).toContain('| rate_table | captured 2026-11-03 |');
+    } finally {
+      await rm(runDir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -106,7 +182,7 @@ describe('WK-0123 — Codex family per-field token capture', () => {
     'gpt-5.6-terra': { input_per_1m: 2.0, output_per_1m: 12.0, cache_read_per_1m: 0.2, cache_write_per_1m: 2.5 },
   });
 
-  it('writeResponseDoc renders every Codex field in ## Token Detail via the one mapping function — every category counted once ($0.0542, not the old double-counted $0.2214)', async () => {
+  it('writeResponseDoc renders every Codex field in ## Token Detail via the one mapping function — every category counted once ($0.0542, not the old double-counted $0.2214); Codex never reports a bill, so cost_usd is null (not_reported), never an evidenced 0', async () => {
     const stdout = readFileSync(join(FIXTURES_DIR, 'codex-exec-output-stream-json.jsonl'), 'utf8');
     const parsed = parseCodexOutput(stdout);
     expect(parsed.ok).toBe(true);
@@ -116,6 +192,9 @@ describe('WK-0123 — Codex family per-field token capture', () => {
     const usage = mapCodexUsageToWorkerUsageDetail(parsed.data.usage);
     expect(usage.inputTokens).toBe(8783); // 92367 - 83584 - 0, not the raw 92367
     expect(usage.totalTokens).toBe(92367 + 1659);
+    // pipeline.ts overrides the mapping's own costUsd placeholder to null —
+    // Codex's CLI reports no bill at all.
+    usage.costUsd = null;
 
     runDir = await createTempDir('kb-token-detail-codex-');
     const result = await writeResponseDoc({
@@ -133,9 +212,9 @@ describe('WK-0123 — Codex family per-field token capture', () => {
     if (!result.ok) return;
 
     const { responseContent } = result.data;
-    // Frontmatter keeps the rolled-up pair unchanged (backward compat).
     expect(responseContent).toContain(`total_tokens: ${92367 + 1659}`);
-    expect(responseContent).toContain('cost_usd: 0');
+    expect(responseContent).toContain('cost_usd: null');
+    expect(responseContent).toContain('cost_usd_reason: not_reported');
 
     expect(responseContent).toContain('## Token Detail');
     expect(responseContent).toContain('| input_tokens | 8,783 |');
@@ -145,7 +224,7 @@ describe('WK-0123 — Codex family per-field token capture', () => {
     expect(responseContent).toContain('| cache_write_1h_tokens | — |');
     expect(responseContent).toContain('| reasoning_tokens | 558 |');
     expect(responseContent).toContain(`| total_tokens | ${(92367 + 1659).toLocaleString('en-US')} |`);
-    expect(responseContent).toContain('| cost_usd | $0.0000 |');
+    expect(responseContent).toContain('| cost_usd | — (not_reported) |');
     // (8,783 x 2.00 + 83,584 x 0.20 + 0 x 2.50 + 1,659 x 12.00) / 1,000,000.
     expect(responseContent).toContain('| est_cost_usd | $0.0542 |');
   });
@@ -279,7 +358,6 @@ describe('WK-0123 — Claude family per-field token capture', () => {
     expect(result.data.usage.outputTokens).toBe(583);
     expect(result.data.usage.cacheCreationEphemeral1hInputTokens).toBe(7638);
     expect(result.data.usage.thinkingTokens).toBeNull();
-    expect(result.data.usage.costUsd).toBeCloseTo(0.0847032, 6);
   });
 
   let runDir: string | undefined;
@@ -288,7 +366,7 @@ describe('WK-0123 — Claude family per-field token capture', () => {
     runDir = undefined;
   });
 
-  it('writeResponseDoc renders every Claude field, and est_cost_usd = provider cost_usd (real cost is authoritative)', async () => {
+  it('writeResponseDoc renders every Claude field; cost_usd is null (not_reported — the CLI never reports a bill), and est_cost_usd is the rate-table figure', async () => {
     const stdout = readFileSync(join(FIXTURES_DIR, 'claude-p-output.txt'), 'utf8');
     const parsed = parseClaudeOutput(stdout);
     expect(parsed.ok).toBe(true);
@@ -296,7 +374,8 @@ describe('WK-0123 — Claude family per-field token capture', () => {
 
     // Mirrors pipeline.ts's Claude normalization branch exactly: total is the
     // sum of the four disjoint categories (Claude's own input excludes cache,
-    // unlike Codex — item 1/4).
+    // unlike Codex — item 1/4). pipeline.ts never reads a dollar figure from
+    // the Claude CLI, so costUsd is always null here.
     const usage: WorkerUsageDetail = {
       inputTokens: parsed.data.usage.inputTokens,
       outputTokens: parsed.data.usage.outputTokens,
@@ -305,8 +384,14 @@ describe('WK-0123 — Claude family per-field token capture', () => {
       cacheWrite1hTokens: parsed.data.usage.cacheCreationEphemeral1hInputTokens,
       reasoningTokens: parsed.data.usage.thinkingTokens,
       totalTokens: 6 + 100374 + 7638 + 583,
-      costUsd: parsed.data.usage.costUsd,
+      costUsd: null,
     };
+    // A pinned table (test seam) carrying a one-hour rate, so the estimate
+    // resolves to a figure rather than unavailable (the vendored row has no
+    // one-hour rate, and this usage's cache writes are all at that tier).
+    const pinnedRates = rateTableLoad({
+      'claude-sonnet-5': { input_per_1m: 2.0, output_per_1m: 10.0, cache_read_per_1m: 0.2, cache_write_per_1m: 2.5, cache_write_1h_per_1m: 2.5 },
+    });
 
     runDir = await createTempDir('kb-token-detail-claude-');
     const result = await writeResponseDoc({
@@ -318,12 +403,15 @@ describe('WK-0123 — Claude family per-field token capture', () => {
       modelId: 'claude-sonnet-5',
       billing: 'api',
       isolationBackend: 'bwrap',
+      rateTableLoad: pinnedRates,
     });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
 
     const { responseContent } = result.data;
     expect(responseContent).toContain(`total_tokens: ${6 + 100374 + 7638 + 583}`);
+    expect(responseContent).toContain('cost_usd: null');
+    expect(responseContent).toContain('cost_usd_reason: not_reported');
 
     expect(responseContent).toContain('## Token Detail');
     expect(responseContent).toContain('| input_tokens | 6 |');
@@ -332,12 +420,12 @@ describe('WK-0123 — Claude family per-field token capture', () => {
     expect(responseContent).toContain('| cache_write_tokens | 7,638 |');
     expect(responseContent).toContain('| cache_write_1h_tokens | 7,638 |');
     expect(responseContent).toContain('| reasoning_tokens | — |');
-    expect(responseContent).toContain('| cost_usd | $0.0847 |');
-    // Provider reported a real cost -> est_cost_usd mirrors it exactly, not a rate-table recompute.
-    expect(responseContent).toContain('| est_cost_usd | $0.0847 |');
+    expect(responseContent).toContain('| cost_usd | — (not_reported) |');
+    // Rate-table figure, never the old provider-reported $0.0847.
+    expect(responseContent).toContain('| est_cost_usd | $0.0450 |');
   });
 
-  it('billing: "seat" overrides a real provider cost_usd with the rate-table estimate (subscription seats have no true per-token cost)', () => {
+  it('computeEstCostUsd always returns the rate-table estimate, for both billing kinds, even when usage carries a billed cost_usd (the estimate never copies the bill)', () => {
     const usage: WorkerUsageDetail = {
       inputTokens: 6,
       outputTokens: 583,
@@ -345,14 +433,14 @@ describe('WK-0123 — Claude family per-field token capture', () => {
       cacheWriteTokens: 7638,
       reasoningTokens: null,
       totalTokens: 589,
-      costUsd: 0.0847032, // provider-reported, but must be ignored for a seat backend
+      costUsd: 0.0847032, // a real billed figure — must still never appear in the estimate
     };
     const seatEstimate = computeEstCostUsd(usage, 'claude-sonnet-5', 'seat');
-    expect(seatEstimate).toBe('$0.0450');
-    expect(seatEstimate).not.toBe(`$${usage.costUsd.toFixed(4)}`);
-
     const apiEstimate = computeEstCostUsd(usage, 'claude-sonnet-5', 'api');
-    expect(apiEstimate).toBe('$0.0847');
+    expect(seatEstimate).toBe('$0.0450');
+    expect(apiEstimate).toBe('$0.0450');
+    expect(apiEstimate).toBe(seatEstimate);
+    expect(apiEstimate).not.toBe(`$${usage.costUsd!.toFixed(4)}`);
   });
 
   it('billing: "seat" with no one-hour rate on the row: a nonzero cache_write_1h_tokens count never prices at 0 (unavailable, not $-whatever)', async () => {
@@ -369,7 +457,7 @@ describe('WK-0123 — Claude family per-field token capture', () => {
       cacheWrite1hTokens: parsed.data.usage.cacheCreationEphemeral1hInputTokens,
       reasoningTokens: parsed.data.usage.thinkingTokens,
       totalTokens: 6 + 100374 + 7638 + 583,
-      costUsd: parsed.data.usage.costUsd,
+      costUsd: null, // Claude's CLI reports no bill; adapters/claude.ts no longer even parses one.
     };
     expect(usage.cacheWrite1hTokens).toBe(7638);
     expect(usage.totalTokens).toBe(108601);
@@ -418,7 +506,7 @@ describe('WK-0123 — Claude family per-field token capture', () => {
         (parsed.data.usage.cacheReadInputTokens ?? 0) +
         (parsed.data.usage.cacheCreationInputTokens ?? 0) +
         (parsed.data.usage.outputTokens ?? 0),
-      costUsd: parsed.data.usage.costUsd,
+      costUsd: null, // Claude's CLI reports no bill; adapters/claude.ts no longer even parses one.
     };
     expect(usage.reasoningTokens).toBe(1344);
 
@@ -495,7 +583,7 @@ describe('WK-0123 — Claude family per-field token capture', () => {
       cacheWrite1hTokens: parsed.data.usage.cacheCreationEphemeral1hInputTokens,
       reasoningTokens: parsed.data.usage.thinkingTokens,
       totalTokens: 0,
-      costUsd: parsed.data.usage.costUsd,
+      costUsd: null, // Claude's CLI reports no bill; adapters/claude.ts no longer even parses one.
     };
     expect(computeEstCostUsd(usage, 'claude-sonnet-5', 'api')).toBe('unavailable (no_usage)');
   });
@@ -532,17 +620,20 @@ describe('WK-0123 — Pi family: DEC-0009 capture-first ruling', () => {
     if (!result.ok) return;
 
     expect(result.data.usage.totalTokens).toBe(1550);
-    expect(result.data.usage.costUsd).toBeCloseTo(0.01, 6);
     expect(result.data.usage.inputTokens).toBe(1000);
     expect(result.data.usage.outputTokens).toBe(500);
     expect(result.data.usage.cacheReadTokens).toBe(200);
     expect(result.data.usage.cacheWriteTokens).toBe(0);
     expect(result.data.usage.reasoningTokens).toBe(50);
+    // parsePiOutput no longer sums the stream's own usage.cost at all — Pi's
+    // one billed-cost source is the forwarder's provider-usage tap
+    // (pipeline.ts), not this adapter.
+    expect(result.data.usage).not.toHaveProperty('costUsd');
 
-    // Real reported cost -> est_cost_usd is the provider's own point figure,
-    // never a blended/invented one — Pi "joins the real-numbers path".
+    // The estimate is always the rate-table figure — never the stream's own
+    // reported cost (0.01), which this adapter no longer even reads.
     const estimate = computeEstCostUsd(result.data.usage, 'deepseek-v4-flash', 'api');
-    expect(estimate).toBe('$0.0100');
+    expect(estimate).toBe('$0.0009');
   });
 
   it('falls back to a bounded floor–ceiling range when the split is genuinely absent (never a single blended number)', () => {
@@ -563,7 +654,7 @@ describe('WK-0123 — Pi family: DEC-0009 capture-first ruling', () => {
     if (!result.ok) return;
 
     expect(result.data.usage.totalTokens).toBe(1000);
-    expect(result.data.usage.costUsd).toBe(0);
+    expect(result.data.usage).not.toHaveProperty('costUsd');
     expect(result.data.usage.inputTokens).toBeNull();
     expect(result.data.usage.outputTokens).toBeNull();
     expect(result.data.usage.cacheReadTokens).toBeNull();
@@ -659,8 +750,11 @@ describe('WK-0266 — rate_key_prefix: exact prefixed rate lookup (AC2, AC4 bite
     ['openai/gpt-6-sol', '$12.2000'],
   ])('resolves est_cost_usd for "%s" via its openrouter/-prefixed rate-table row', (modelId, expected) => {
     // No bare-id row exists — only the prefixed key does (real vendored table).
-    expect(loadTokenRates()[modelId]).toBeUndefined();
-    expect(loadTokenRates()[OPENROUTER_PREFIX + modelId]).toBeDefined();
+    const load = loadTokenRates();
+    expect(load.state).toBe('ok');
+    if (load.state !== 'ok') return;
+    expect(load.rows[modelId]).toBeUndefined();
+    expect(load.rows[OPENROUTER_PREFIX + modelId]).toBeDefined();
 
     const usage = ONE_MILLION_SPLIT_USAGE();
     expect(computeEstCostUsd(usage, modelId, 'api', OPENROUTER_PREFIX)).toBe(expected);
@@ -718,7 +812,7 @@ describe('WK-0266 — rate_key_prefix: exact prefixed rate lookup (AC2, AC4 bite
     expect(result.data.responseContent).toContain('| est_cost_usd | $0.6662 |');
   });
 
-  it('writeResponseDoc renders the rate_key row even when a non-zero billed cost_usd makes the rate-table lookup unnecessary', async () => {
+  it('writeResponseDoc renders the rate_key row and the rate-table estimate even when usage carries a billed cost_usd — the estimate never copies the bill', async () => {
     const usage: WorkerUsageDetail = {
       inputTokens: 1000,
       outputTokens: 500,
@@ -744,7 +838,10 @@ describe('WK-0266 — rate_key_prefix: exact prefixed rate lookup (AC2, AC4 bite
     if (!result.ok) return;
 
     expect(result.data.responseContent).toContain('| rate_key | openrouter/openai/gpt-6-sol |');
-    expect(result.data.responseContent).toContain('| est_cost_usd | $0.5000 |');
+    expect(result.data.responseContent).toContain('cost_usd: 0.5');
+    expect(result.data.responseContent).toContain('| cost_usd | $0.5000 |');
+    // Rate-table figure for 1000 input + 500 output tokens — not the billed $0.5000.
+    expect(result.data.responseContent).toContain('| est_cost_usd | $0.0070 |');
   });
 
   it('writeResponseDoc with no modelId at all renders the unknown marker for rate_key', async () => {

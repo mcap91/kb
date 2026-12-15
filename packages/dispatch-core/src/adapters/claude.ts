@@ -51,7 +51,6 @@ export interface ClaudeUsage {
   cacheCreationEphemeral1hInputTokens: number | null;
   /** `usage.output_tokens_details.thinking_tokens`; `null` when absent. */
   thinkingTokens: number | null;
-  costUsd: number;
 }
 
 export interface ClaudeResult {
@@ -152,19 +151,19 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /**
  * Extract usage numbers from the parsed result object — `usage.*` token
- * counts plus the sibling top-level `total_cost_usd`. A result line with NO
- * `usage` object at all reports every token category `null` (item 4's
- * `no_usage` case) rather than a fabricated 0; `costUsd` always comes from
- * the sibling `total_cost_usd` regardless, since that field doesn't live
- * under `usage`. When `usage` IS present, each of its own known fields
- * defaults to 0 when missing/non-numeric — defensive, since a hand-derived
- * edge-case fixture (DEC-0009 §3: mutated from a real capture) may carry a
- * partial object — except `cache_creation.ephemeral_1h_input_tokens` and
+ * counts only; the sibling top-level `total_cost_usd` is never read (it is
+ * the CLI's own list-price estimate, not a bill — the only billed-cost
+ * source is the forwarder's provider-usage tap, pipeline.ts). A result line
+ * with NO `usage` object at all reports every token category `null` (item
+ * 4's `no_usage` case) rather than a fabricated 0. When `usage` IS present,
+ * each of its own known fields defaults to 0 when missing/non-numeric —
+ * defensive, since a hand-derived edge-case fixture (DEC-0009 §3: mutated
+ * from a real capture) may carry a partial object — except
+ * `cache_creation.ephemeral_1h_input_tokens` and
  * `output_tokens_details.thinking_tokens`, which are `null` when absent
  * (never reported, never fabricated).
  */
 function extractUsage(event: Record<string, unknown>): ClaudeUsage {
-  const costUsd = typeof event.total_cost_usd === 'number' ? event.total_cost_usd : 0;
   const usage = isRecord(event.usage) ? event.usage : null;
   if (usage === null) {
     return {
@@ -174,7 +173,6 @@ function extractUsage(event: Record<string, unknown>): ClaudeUsage {
       outputTokens: null,
       cacheCreationEphemeral1hInputTokens: null,
       thinkingTokens: null,
-      costUsd,
     };
   }
   const cacheCreation = isRecord(usage.cache_creation) ? usage.cache_creation : null;
@@ -193,7 +191,6 @@ function extractUsage(event: Record<string, unknown>): ClaudeUsage {
       outputTokensDetails && typeof outputTokensDetails.thinking_tokens === 'number'
         ? outputTokensDetails.thinking_tokens
         : null,
-    costUsd,
   };
 }
 

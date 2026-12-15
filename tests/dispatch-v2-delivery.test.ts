@@ -143,7 +143,9 @@ describe('capture.ts — writeResponseDoc', () => {
     expect(responseContent).toContain('- src/slugify.mjs');
     expect(responseContent).toContain('## Usage');
     expect(responseContent).toContain('- Tokens: 125');
-    expect(responseContent).toContain('- Cost: $0.0012');
+    // No modelId was passed, so the estimate is unavailable; the billed
+    // figure (a real, non-null WorkerUsageDetail.costUsd here) still renders.
+    expect(responseContent).toContain('- Cost: billed $0.0012; estimate unavailable (no_model_id)');
 
     const onDisk = await readFile(result.data.responsePath, 'utf8');
     expect(onDisk).toBe(responseContent);
