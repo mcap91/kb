@@ -5,10 +5,18 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { parseCodexOutput } from '../packages/dispatch-core/src/adapters/codex.js';
+import { parseCodexOutput, mapCodexUsageToWorkerUsageDetail } from '../packages/dispatch-core/src/adapters/codex.js';
 import { parseClaudeOutput } from '../packages/dispatch-core/src/adapters/claude.js';
 import { parsePiOutput } from '../packages/dispatch-core/src/adapters/pi.js';
-import { writeResponseDoc, computeEstCostUsd, loadTokenRates, resolveRateKey, type WorkerUsageDetail } from '../packages/dispatch-core/src/capture.js';
+import {
+  writeResponseDoc,
+  computeEstCostUsd,
+  loadTokenRates,
+  resolveRateKey,
+  type WorkerUsageDetail,
+  type TokenRateEntry,
+  type RateTableLoad,
+} from '../packages/dispatch-core/src/capture.js';
 import { loadBackendsTable } from '../packages/dispatch-core/src/repo-config.js';
 import type { DeliveryOutcome } from '../packages/dispatch-core/src/delivery.js';
 
@@ -26,6 +34,22 @@ const NO_OP_DELIVERY: DeliveryOutcome = {
   changedFiles: ['src/foo.ts'],
 };
 
+// Test seam (item 6): a pinned, explicit rate table so a vendored-table
+// refresh never changes one of these tests' expected figures.
+function rateTableLoad(rows: Record<string, Partial<TokenRateEntry>>): RateTableLoad {
+  const full: Record<string, TokenRateEntry> = {};
+  for (const [key, entry] of Object.entries(rows)) {
+    full[key] = {
+      input_per_1m: entry.input_per_1m ?? null,
+      output_per_1m: entry.output_per_1m ?? null,
+      cache_read_per_1m: entry.cache_read_per_1m ?? null,
+      cache_write_per_1m: entry.cache_write_per_1m ?? null,
+      cache_write_1h_per_1m: entry.cache_write_1h_per_1m ?? null,
+    };
+  }
+  return { state: 'ok', captured: null, rows: full };
+}
+
 // ---------------------------------------------------------------------------
 // contract/token-rates.json — loadTokenRates
 // ---------------------------------------------------------------------------
@@ -38,6 +62,7 @@ describe('capture.ts — loadTokenRates (WK-0123)', () => {
       output_per_1m: 10.0,
       cache_read_per_1m: 0.2,
       cache_write_per_1m: 2.5,
+      cache_write_1h_per_1m: null,
     });
     expect(table['gpt-5.6-terra']).toBeDefined();
     expect(table['deepseek-v4-flash']).toBeDefined();
@@ -57,13 +82,16 @@ describe('WK-0123 — Codex family per-field token capture', () => {
     const result = parseCodexOutput(stdout);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
+    const { usage } = result.data;
+    if (!usage) throw new Error('expected a turn.completed usage object');
 
     // Verbatim from the real capture (also asserted, less exhaustively, by
     // dispatch-v2-adapters.test.ts).
-    expect(result.data.usage.inputTokens).toBe(92367);
-    expect(result.data.usage.cachedInputTokens).toBe(83584);
-    expect(result.data.usage.outputTokens).toBe(1659);
-    expect(result.data.usage.reasoningOutputTokens).toBe(558);
+    expect(usage.inputTokens).toBe(92367);
+    expect(usage.cachedInputTokens).toBe(83584);
+    expect(usage.cacheWriteInputTokens).toBe(0);
+    expect(usage.outputTokens).toBe(1659);
+    expect(usage.reasoningOutputTokens).toBe(558);
   });
 
   let runDir: string | undefined;
@@ -72,24 +100,22 @@ describe('WK-0123 — Codex family per-field token capture', () => {
     runDir = undefined;
   });
 
-  it('writeResponseDoc renders every Codex field in ## Token Detail, with cache_write_tokens as unreported (—) and est_cost_usd rate-table-derived (Codex never reports cost)', async () => {
+  // gpt-5.6-terra rates pinned via the test seam (item 6) so a vendored-table
+  // refresh never changes this test's expected figures.
+  const GPT_5_6_TERRA_RATES = rateTableLoad({
+    'gpt-5.6-terra': { input_per_1m: 2.0, output_per_1m: 12.0, cache_read_per_1m: 0.2, cache_write_per_1m: 2.5 },
+  });
+
+  it('writeResponseDoc renders every Codex field in ## Token Detail via the one mapping function — every category counted once ($0.0542, not the old double-counted $0.2214)', async () => {
     const stdout = readFileSync(join(FIXTURES_DIR, 'codex-exec-output-stream-json.jsonl'), 'utf8');
     const parsed = parseCodexOutput(stdout);
     expect(parsed.ok).toBe(true);
     if (!parsed.ok) return;
 
-    // Mirrors pipeline.ts's Codex normalization branch exactly (no
-    // cache-write field for Codex; costUsd always 0 — adapters/codex.ts
-    // reports no cost figure).
-    const usage: WorkerUsageDetail = {
-      inputTokens: parsed.data.usage.inputTokens,
-      outputTokens: parsed.data.usage.outputTokens,
-      cacheReadTokens: parsed.data.usage.cachedInputTokens,
-      cacheWriteTokens: null,
-      reasoningTokens: parsed.data.usage.reasoningOutputTokens,
-      totalTokens: parsed.data.usage.inputTokens + parsed.data.usage.outputTokens,
-      costUsd: 0,
-    };
+    // No hand-rolled mapping — the one exported function pipeline.ts also calls.
+    const usage = mapCodexUsageToWorkerUsageDetail(parsed.data.usage);
+    expect(usage.inputTokens).toBe(8783); // 92367 - 83584 - 0, not the raw 92367
+    expect(usage.totalTokens).toBe(92367 + 1659);
 
     runDir = await createTempDir('kb-token-detail-codex-');
     const result = await writeResponseDoc({
@@ -101,6 +127,7 @@ describe('WK-0123 — Codex family per-field token capture', () => {
       modelId: 'gpt-5.6-terra',
       billing: 'api',
       isolationBackend: 'bwrap',
+      rateTableLoad: GPT_5_6_TERRA_RATES,
     });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
@@ -111,15 +138,127 @@ describe('WK-0123 — Codex family per-field token capture', () => {
     expect(responseContent).toContain('cost_usd: 0');
 
     expect(responseContent).toContain('## Token Detail');
-    expect(responseContent).toContain('| input_tokens | 92,367 |');
+    expect(responseContent).toContain('| input_tokens | 8,783 |');
     expect(responseContent).toContain('| output_tokens | 1,659 |');
     expect(responseContent).toContain('| cache_read_tokens | 83,584 |');
-    expect(responseContent).toContain('| cache_write_tokens | — |');
+    expect(responseContent).toContain('| cache_write_tokens | 0 |');
+    expect(responseContent).toContain('| cache_write_1h_tokens | — |');
     expect(responseContent).toContain('| reasoning_tokens | 558 |');
     expect(responseContent).toContain(`| total_tokens | ${(92367 + 1659).toLocaleString('en-US')} |`);
     expect(responseContent).toContain('| cost_usd | $0.0000 |');
-    // Rate-table-derived (gpt-5.6-terra: input 2.00, output 12.00, cache_read 0.20 per 1M).
-    expect(responseContent).toContain('| est_cost_usd | $0.2214 |');
+    // (8,783 x 2.00 + 83,584 x 0.20 + 0 x 2.50 + 1,659 x 12.00) / 1,000,000.
+    expect(responseContent).toContain('| est_cost_usd | $0.0542 |');
+  });
+
+  it('bite proof: using the raw (pre-subtraction) input_tokens as input instead of the normalized figure inflates est_cost_usd far past $0.0542', () => {
+    const stdout = readFileSync(join(FIXTURES_DIR, 'codex-exec-output-stream-json.jsonl'), 'utf8');
+    const parsed = parseCodexOutput(stdout);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    const raw = parsed.data.usage;
+    if (!raw) throw new Error('expected usage');
+
+    // The bug this slice fixes: pricing the RAW (cache-inclusive) input_tokens
+    // instead of the normalized (cache-subtracted) figure.
+    const doubleCountedUsage: WorkerUsageDetail = {
+      inputTokens: raw.inputTokens,
+      outputTokens: raw.outputTokens,
+      cacheReadTokens: raw.cachedInputTokens,
+      cacheWriteTokens: raw.cacheWriteInputTokens,
+      cacheWrite1hTokens: null,
+      reasoningTokens: raw.reasoningOutputTokens,
+      totalTokens: raw.inputTokens + raw.outputTokens,
+      costUsd: 0,
+    };
+    const inflatedEstimate = computeEstCostUsd(doubleCountedUsage, 'gpt-5.6-terra', 'api', undefined, GPT_5_6_TERRA_RATES);
+    expect(inflatedEstimate).toBe('$0.2214'); // observed: the old double-counted figure
+
+    const correctedUsage = mapCodexUsageToWorkerUsageDetail(raw);
+    const correctedEstimate = computeEstCostUsd(correctedUsage, 'gpt-5.6-terra', 'api', undefined, GPT_5_6_TERRA_RATES);
+    expect(correctedEstimate).toBe('$0.0542'); // observed: after restoring the normalized mapping
+  });
+
+  it('renders the real-capture-derived cache-write edge-case fixture correctly ($9.4613, not a double count)', async () => {
+    // codex-exec-output-cache-write.jsonl is codex-exec-output-stream-json.jsonl
+    // with only the turn.completed usage numbers hand-edited, to exercise a
+    // large cache-write count the other golden fixture doesn't carry.
+    const stdout = readFileSync(join(FIXTURES_DIR, 'codex-exec-output-cache-write.jsonl'), 'utf8');
+    const parsed = parseCodexOutput(stdout);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+
+    const usage = mapCodexUsageToWorkerUsageDetail(parsed.data.usage);
+    expect(usage.inputTokens).toBe(2885); // 40713816 - 40434752 - 276179
+    expect(usage.cacheReadTokens).toBe(40434752);
+    expect(usage.cacheWriteTokens).toBe(276179);
+    expect(usage.cacheWrite1hTokens).toBeNull();
+    expect(usage.totalTokens).toBe(40713816 + 67810);
+
+    runDir = await createTempDir('kb-token-detail-codex-cache-write-');
+    const result = await writeResponseDoc({
+      runDir,
+      handoff: { id: 'HO-9999', title: 'Codex cache-write edge case', mode: 'implement' },
+      delivery: NO_OP_DELIVERY,
+      piResult: { outcome: 'completed', usage },
+      model: 'codex-saas/gpt-6-sol',
+      modelId: 'gpt-6-sol',
+      billing: 'api',
+      isolationBackend: 'bwrap',
+      rateTableLoad: rateTableLoad({
+        'gpt-6-sol': { input_per_1m: 2.0, output_per_1m: 10.0, cache_read_per_1m: 0.2, cache_write_per_1m: 2.5 },
+      }),
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    const { responseContent } = result.data;
+    expect(responseContent).toContain('| input_tokens | 2,885 |');
+    expect(responseContent).toContain('| cache_read_tokens | 40,434,752 |');
+    expect(responseContent).toContain('| cache_write_tokens | 276,179 |');
+    expect(responseContent).toContain('| cache_write_1h_tokens | — |');
+    expect(responseContent).toContain('| total_tokens | 40,781,626 |');
+    expect(responseContent).toContain('| est_cost_usd | $9.4613 |');
+  });
+
+  it('a Codex usage object without cache_write_input_tokens estimates unavailable (counters_inconsistent)', () => {
+    const usage = mapCodexUsageToWorkerUsageDetail({
+      inputTokens: 92367,
+      cachedInputTokens: 83584,
+      cacheWriteInputTokens: null,
+      outputTokens: 1659,
+      reasoningOutputTokens: 558,
+    });
+    expect(usage.inputTokens).toBeNull();
+    expect(computeEstCostUsd(usage, 'gpt-5.6-terra', 'api', undefined, GPT_5_6_TERRA_RATES)).toBe(
+      'unavailable (counters_inconsistent)',
+    );
+  });
+
+  it('a Codex usage object whose cached + written counters exceed input estimates unavailable (counters_inconsistent)', () => {
+    const usage = mapCodexUsageToWorkerUsageDetail({
+      inputTokens: 1000,
+      cachedInputTokens: 900,
+      cacheWriteInputTokens: 200,
+      outputTokens: 500,
+      reasoningOutputTokens: 0,
+    });
+    expect(usage.inputTokens).toBeNull();
+    expect(computeEstCostUsd(usage, 'gpt-5.6-terra', 'api', undefined, GPT_5_6_TERRA_RATES)).toBe(
+      'unavailable (counters_inconsistent)',
+    );
+  });
+
+  it('an empty Codex stream estimates unavailable (no_usage), never $0.0000', () => {
+    const emptyResult = parseCodexOutput('');
+    expect(emptyResult.ok).toBe(true);
+    if (!emptyResult.ok) return;
+    expect(emptyResult.data.usage).toBeNull();
+
+    const usage = mapCodexUsageToWorkerUsageDetail(emptyResult.data.usage);
+    expect(usage.totalTokens).toBe(0);
+    expect(computeEstCostUsd(usage, 'gpt-5.6-terra', 'api', undefined, GPT_5_6_TERRA_RATES)).toBe(
+      'unavailable (no_usage)',
+    );
   });
 });
 
@@ -138,6 +277,8 @@ describe('WK-0123 — Claude family per-field token capture', () => {
     expect(result.data.usage.cacheCreationInputTokens).toBe(7638);
     expect(result.data.usage.cacheReadInputTokens).toBe(100374);
     expect(result.data.usage.outputTokens).toBe(583);
+    expect(result.data.usage.cacheCreationEphemeral1hInputTokens).toBe(7638);
+    expect(result.data.usage.thinkingTokens).toBeNull();
     expect(result.data.usage.costUsd).toBeCloseTo(0.0847032, 6);
   });
 
@@ -153,14 +294,17 @@ describe('WK-0123 — Claude family per-field token capture', () => {
     expect(parsed.ok).toBe(true);
     if (!parsed.ok) return;
 
-    // Mirrors pipeline.ts's Claude normalization branch exactly.
+    // Mirrors pipeline.ts's Claude normalization branch exactly: total is the
+    // sum of the four disjoint categories (Claude's own input excludes cache,
+    // unlike Codex — item 1/4).
     const usage: WorkerUsageDetail = {
       inputTokens: parsed.data.usage.inputTokens,
       outputTokens: parsed.data.usage.outputTokens,
       cacheReadTokens: parsed.data.usage.cacheReadInputTokens,
       cacheWriteTokens: parsed.data.usage.cacheCreationInputTokens,
-      reasoningTokens: null,
-      totalTokens: parsed.data.usage.inputTokens + parsed.data.usage.outputTokens,
+      cacheWrite1hTokens: parsed.data.usage.cacheCreationEphemeral1hInputTokens,
+      reasoningTokens: parsed.data.usage.thinkingTokens,
+      totalTokens: 6 + 100374 + 7638 + 583,
       costUsd: parsed.data.usage.costUsd,
     };
 
@@ -179,13 +323,14 @@ describe('WK-0123 — Claude family per-field token capture', () => {
     if (!result.ok) return;
 
     const { responseContent } = result.data;
-    expect(responseContent).toContain(`total_tokens: ${6 + 583}`);
+    expect(responseContent).toContain(`total_tokens: ${6 + 100374 + 7638 + 583}`);
 
     expect(responseContent).toContain('## Token Detail');
     expect(responseContent).toContain('| input_tokens | 6 |');
     expect(responseContent).toContain('| output_tokens | 583 |');
     expect(responseContent).toContain('| cache_read_tokens | 100,374 |');
     expect(responseContent).toContain('| cache_write_tokens | 7,638 |');
+    expect(responseContent).toContain('| cache_write_1h_tokens | 7,638 |');
     expect(responseContent).toContain('| reasoning_tokens | — |');
     expect(responseContent).toContain('| cost_usd | $0.0847 |');
     // Provider reported a real cost -> est_cost_usd mirrors it exactly, not a rate-table recompute.
@@ -208,6 +353,151 @@ describe('WK-0123 — Claude family per-field token capture', () => {
 
     const apiEstimate = computeEstCostUsd(usage, 'claude-sonnet-5', 'api');
     expect(apiEstimate).toBe('$0.0847');
+  });
+
+  it('billing: "seat" with no one-hour rate on the row: a nonzero cache_write_1h_tokens count never prices at 0 (unavailable, not $-whatever)', async () => {
+    const stdout = readFileSync(join(FIXTURES_DIR, 'claude-p-output.txt'), 'utf8');
+    const parsed = parseClaudeOutput(stdout);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+
+    const usage: WorkerUsageDetail = {
+      inputTokens: parsed.data.usage.inputTokens,
+      outputTokens: parsed.data.usage.outputTokens,
+      cacheReadTokens: parsed.data.usage.cacheReadInputTokens,
+      cacheWriteTokens: parsed.data.usage.cacheCreationInputTokens,
+      cacheWrite1hTokens: parsed.data.usage.cacheCreationEphemeral1hInputTokens,
+      reasoningTokens: parsed.data.usage.thinkingTokens,
+      totalTokens: 6 + 100374 + 7638 + 583,
+      costUsd: parsed.data.usage.costUsd,
+    };
+    expect(usage.cacheWrite1hTokens).toBe(7638);
+    expect(usage.totalTokens).toBe(108601);
+
+    // Same rates as the real claude-sonnet-5 row, minus a one-hour rate.
+    const noOneHourRate = rateTableLoad({
+      'claude-sonnet-5': { input_per_1m: 2.0, output_per_1m: 10.0, cache_read_per_1m: 0.2, cache_write_per_1m: 2.5 },
+    });
+
+    runDir = await createTempDir('kb-token-detail-claude-no-1h-rate-');
+    const result = await writeResponseDoc({
+      runDir,
+      handoff: { id: 'HO-9999', title: 'Claude, no one-hour rate', mode: 'implement' },
+      delivery: NO_OP_DELIVERY,
+      piResult: { outcome: 'completed', usage },
+      model: 'claude-saas/claude-sonnet-5',
+      modelId: 'claude-sonnet-5',
+      billing: 'seat',
+      isolationBackend: 'bwrap',
+      rateTableLoad: noOneHourRate,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    const { responseContent } = result.data;
+    expect(responseContent).toContain('| cache_write_1h_tokens | 7,638 |');
+    expect(responseContent).toContain(`| total_tokens | ${(108601).toLocaleString('en-US')} |`);
+    expect(responseContent).toContain('| est_cost_usd | unavailable (no_rate:cache_write_1h_tokens) |');
+  });
+
+  it('billing: "seat", a full rate row including a one-hour rate: $0.4574, with reasoning_tokens reported from output_tokens_details.thinking_tokens', async () => {
+    const stdout = readFileSync(join(FIXTURES_DIR, 'claude-p-output-json-schema-report.json'), 'utf8');
+    const parsed = parseClaudeOutput(stdout);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+
+    const usage: WorkerUsageDetail = {
+      inputTokens: parsed.data.usage.inputTokens,
+      outputTokens: parsed.data.usage.outputTokens,
+      cacheReadTokens: parsed.data.usage.cacheReadInputTokens,
+      cacheWriteTokens: parsed.data.usage.cacheCreationInputTokens,
+      cacheWrite1hTokens: parsed.data.usage.cacheCreationEphemeral1hInputTokens,
+      reasoningTokens: parsed.data.usage.thinkingTokens,
+      totalTokens:
+        (parsed.data.usage.inputTokens ?? 0) +
+        (parsed.data.usage.cacheReadInputTokens ?? 0) +
+        (parsed.data.usage.cacheCreationInputTokens ?? 0) +
+        (parsed.data.usage.outputTokens ?? 0),
+      costUsd: parsed.data.usage.costUsd,
+    };
+    expect(usage.reasoningTokens).toBe(1344);
+
+    const fullRate = rateTableLoad({
+      'claude-sonnet-5': {
+        input_per_1m: 4.0,
+        output_per_1m: 20.0,
+        cache_read_per_1m: 0.2,
+        cache_write_per_1m: 5.0,
+        cache_write_1h_per_1m: 8.0,
+      },
+    });
+
+    runDir = await createTempDir('kb-token-detail-claude-1h-rate-');
+    const result = await writeResponseDoc({
+      runDir,
+      handoff: { id: 'HO-9999', title: 'Claude, full rate row', mode: 'implement' },
+      delivery: NO_OP_DELIVERY,
+      piResult: { outcome: 'completed', usage },
+      model: 'claude-saas/claude-sonnet-5',
+      modelId: 'claude-sonnet-5',
+      billing: 'seat',
+      isolationBackend: 'bwrap',
+      rateTableLoad: fullRate,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    const { responseContent } = result.data;
+    expect(responseContent).toContain('| reasoning_tokens | 1,344 |');
+    expect(responseContent).toContain('| est_cost_usd | $0.4574 |');
+  });
+
+  it('a nonzero count with a null rate estimates unavailable (no_rate:<row>); with two such rows, the first in Token Detail order is named', () => {
+    const table = rateTableLoad({
+      'some-model': { input_per_1m: 2.0, output_per_1m: null, cache_read_per_1m: null, cache_write_per_1m: 2.5 },
+    });
+    const usage: WorkerUsageDetail = {
+      inputTokens: 100,
+      outputTokens: 50,
+      cacheReadTokens: 10,
+      cacheWriteTokens: 0,
+      cacheWrite1hTokens: null,
+      reasoningTokens: null,
+      totalTokens: 160,
+      costUsd: 0,
+    };
+    // output_tokens and cache_read_tokens both have nonzero counts and null
+    // rates — output_tokens comes first in Token Detail order.
+    expect(computeEstCostUsd(usage, 'some-model', 'api', undefined, table)).toBe('unavailable (no_rate:output_tokens)');
+  });
+
+  it('a Claude result line with no usage object at all estimates unavailable (no_usage), never $0.0000', () => {
+    const noUsageStdout = JSON.stringify({
+      type: 'result',
+      is_error: false,
+      total_cost_usd: 0,
+      result: 'done',
+    });
+    const parsed = parseClaudeOutput(noUsageStdout);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+
+    expect(parsed.data.usage.inputTokens).toBeNull();
+    expect(parsed.data.usage.outputTokens).toBeNull();
+    expect(parsed.data.usage.cacheReadInputTokens).toBeNull();
+    expect(parsed.data.usage.cacheCreationInputTokens).toBeNull();
+
+    const usage: WorkerUsageDetail = {
+      inputTokens: parsed.data.usage.inputTokens,
+      outputTokens: parsed.data.usage.outputTokens,
+      cacheReadTokens: parsed.data.usage.cacheReadInputTokens,
+      cacheWriteTokens: parsed.data.usage.cacheCreationInputTokens,
+      cacheWrite1hTokens: parsed.data.usage.cacheCreationEphemeral1hInputTokens,
+      reasoningTokens: parsed.data.usage.thinkingTokens,
+      totalTokens: 0,
+      costUsd: parsed.data.usage.costUsd,
+    };
+    expect(computeEstCostUsd(usage, 'claude-sonnet-5', 'api')).toBe('unavailable (no_usage)');
   });
 });
 
@@ -285,7 +575,7 @@ describe('WK-0123 — Pi family: DEC-0009 capture-first ruling', () => {
     expect(estimate).toBe('$0.0003–$0.0012');
   });
 
-  it('reports "unavailable" rather than a fabricated rate when the model has no rate-table row', () => {
+  it('reports "unavailable (<reason>)" rather than a fabricated rate when the model has no rate-table row, or no model id at all', () => {
     const usage: WorkerUsageDetail = {
       inputTokens: null,
       outputTokens: null,
@@ -295,8 +585,8 @@ describe('WK-0123 — Pi family: DEC-0009 capture-first ruling', () => {
       totalTokens: 1000,
       costUsd: 0,
     };
-    expect(computeEstCostUsd(usage, 'some-unknown-model-id', 'api')).toBe('unavailable');
-    expect(computeEstCostUsd(usage, undefined, 'api')).toBe('unavailable');
+    expect(computeEstCostUsd(usage, 'some-unknown-model-id', 'api')).toBe('unavailable (no_row)');
+    expect(computeEstCostUsd(usage, undefined, 'api')).toBe('unavailable (no_model_id)');
   });
 });
 
@@ -385,7 +675,7 @@ describe('WK-0266 — rate_key_prefix: exact prefixed rate lookup (AC2, AC4 bite
 
   it('a mismatched prefix misses even though the model exists under a different prefix (no pattern/alias matching)', () => {
     const usage = ONE_MILLION_SPLIT_USAGE();
-    expect(computeEstCostUsd(usage, 'deepseek/deepseek-v4.1-flash', 'api', 'azure_ai/')).toBe('unavailable');
+    expect(computeEstCostUsd(usage, 'deepseek/deepseek-v4.1-flash', 'api', 'azure_ai/')).toBe('unavailable (no_row)');
   });
 
   it('a backend with no rate_key_prefix behaves identically whether the 4th arg is undefined or omitted', () => {

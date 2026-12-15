@@ -48,6 +48,7 @@
 import type { DispatchResult } from '../errors.js';
 import { ok } from '../errors.js';
 import type { ResolvedModel } from '../model-registry.js';
+import { normalizeRawTokenCounts, type WorkerUsageDetail } from '../capture.js';
 
 export interface CodexInvocation {
   cmd: string;
@@ -61,6 +62,8 @@ export interface CodexInvocation {
 export interface CodexUsage {
   inputTokens: number;
   cachedInputTokens: number;
+  /** `cache_write_input_tokens` from the `turn.completed` usage object, as given; `null` when the object lacks that field. */
+  cacheWriteInputTokens: number | null;
   outputTokens: number;
   reasoningOutputTokens: number;
 }
@@ -68,7 +71,8 @@ export interface CodexUsage {
 export interface CodexResult {
   outcome: 'completed' | 'failed' | 'error';
   stopReason?: string;
-  usage: CodexUsage;
+  /** `null` when the stream carried no `turn.completed` usage object at all (empty stream, no turn completed, or a failed turn with no prior usage) — distinct from a usage object whose fields are individually zero. */
+  usage: CodexUsage | null;
   /**
    * `.text` of the LAST `item.completed` event with `item.type ===
    * "agent_message"` in the stream — the worker's final reply. `''` when the
@@ -146,21 +150,21 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * Extract the `turn.completed` `usage` object's known numeric fields,
- * defaulting any missing/non-numeric field to 0 — defensive, since a
- * hand-derived edge-case fixture (DEC-0009 §3: mutated from a real capture)
- * may carry a partial object.
+ * Extract the `turn.completed` `usage` object's known numeric fields.
+ * `cache_write_input_tokens` is reported as given, `null` when the object
+ * lacks that field (item 3) — every other field keeps the old defensive
+ * default-to-0 parsing, since a hand-derived edge-case fixture (DEC-0009 §3:
+ * mutated from a real capture) may carry a partial object.
  */
 function extractUsage(usage: Record<string, unknown>): CodexUsage {
   return {
     inputTokens: typeof usage.input_tokens === 'number' ? usage.input_tokens : 0,
     cachedInputTokens: typeof usage.cached_input_tokens === 'number' ? usage.cached_input_tokens : 0,
+    cacheWriteInputTokens: typeof usage.cache_write_input_tokens === 'number' ? usage.cache_write_input_tokens : null,
     outputTokens: typeof usage.output_tokens === 'number' ? usage.output_tokens : 0,
     reasoningOutputTokens: typeof usage.reasoning_output_tokens === 'number' ? usage.reasoning_output_tokens : 0,
   };
 }
-
-const ZERO_USAGE: CodexUsage = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0 };
 
 /**
  * Parse Codex's JSON-lines stdout (`codex exec --json`). Non-JSON lines are
@@ -179,7 +183,9 @@ export function parseCodexOutput(stdout: string): DispatchResult<CodexResult> {
 
   let parsedCount = 0;
   let lastAssistantText = '';
-  let usage: CodexUsage = ZERO_USAGE;
+  // `null` until a `turn.completed` usage object is actually seen — distinct
+  // from a usage object whose fields are individually zero (item 3).
+  let usage: CodexUsage | null = null;
   let lastTurnEnd: 'turn.completed' | 'turn.failed' | undefined;
 
   for (const line of lines) {
@@ -220,7 +226,7 @@ export function parseCodexOutput(stdout: string): DispatchResult<CodexResult> {
     return ok({
       outcome: 'failed',
       stopReason: 'empty_stream',
-      usage: ZERO_USAGE,
+      usage: null,
       lastAssistantText: '',
     });
   }
@@ -241,4 +247,53 @@ export function parseCodexOutput(stdout: string): DispatchResult<CodexResult> {
     usage,
     lastAssistantText,
   });
+}
+
+/**
+ * Map Codex's raw `turn.completed` counters to `WorkerUsageDetail` (item 3)
+ * — the one place this arithmetic happens; `pipeline.ts`'s codex branch and
+ * this slice's tests both call this function rather than hand-rolling it.
+ *
+ * Codex's own `input_tokens` already includes the cache read/write counts
+ * (`normalizeRawTokenCounts`'s `includesCache: true`), so disjoint input is
+ * `input_tokens - cached_input_tokens - cache_write_input_tokens`; a `null`
+ * `cache_write_input_tokens` or a negative remainder makes input `null`
+ * (`computeEstCostUsd` turns that into `unavailable (counters_inconsistent)`).
+ * `cacheWrite1hTokens` is always `null` — the stream names no cache tier.
+ * `totalTokens` is `input_tokens + output_tokens` — the RAW, pre-subtraction
+ * input count, since that count already covers the cache figures; it is
+ * never the sum of the disjoint categories returned here (contrast Claude).
+ * `usage === null` (no `turn.completed` usage object was ever seen) maps to
+ * every category `null` with `totalTokens: 0` (`unavailable (no_usage)`,
+ * never `$0.0000`). Codex reports no cost figure, so `costUsd` is always 0.
+ */
+export function mapCodexUsageToWorkerUsageDetail(usage: CodexUsage | null): WorkerUsageDetail {
+  if (usage === null) {
+    return {
+      inputTokens: null,
+      outputTokens: null,
+      cacheReadTokens: null,
+      cacheWriteTokens: null,
+      cacheWrite1hTokens: null,
+      reasoningTokens: null,
+      totalTokens: 0,
+      costUsd: 0,
+    };
+  }
+  const normalized = normalizeRawTokenCounts(
+    {
+      inputTokens: usage.inputTokens,
+      cacheReadTokens: usage.cachedInputTokens,
+      cacheWriteTokens: usage.cacheWriteInputTokens,
+      cacheWrite1hTokens: null,
+      outputTokens: usage.outputTokens,
+      reasoningTokens: usage.reasoningOutputTokens,
+    },
+    true,
+  );
+  return {
+    ...normalized,
+    totalTokens: usage.inputTokens + usage.outputTokens,
+    costUsd: 0,
+  };
 }

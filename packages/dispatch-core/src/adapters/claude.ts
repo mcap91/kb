@@ -43,10 +43,14 @@ export interface ClaudeInvocation {
 }
 
 export interface ClaudeUsage {
-  inputTokens: number;
-  cacheCreationInputTokens: number;
-  cacheReadInputTokens: number;
-  outputTokens: number;
+  inputTokens: number | null;
+  cacheCreationInputTokens: number | null;
+  cacheReadInputTokens: number | null;
+  outputTokens: number | null;
+  /** `usage.cache_creation.ephemeral_1h_input_tokens` — the part of `cacheCreationInputTokens` written at the one-hour tier; `null` when `cache_creation` is absent (or carries no such field). */
+  cacheCreationEphemeral1hInputTokens: number | null;
+  /** `usage.output_tokens_details.thinking_tokens`; `null` when absent. */
+  thinkingTokens: number | null;
   costUsd: number;
 }
 
@@ -148,20 +152,48 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /**
  * Extract usage numbers from the parsed result object — `usage.*` token
- * counts plus the sibling top-level `total_cost_usd` — defaulting any
- * missing/non-numeric field to 0. Defensive, since a hand-derived edge-case
- * fixture (DEC-0009 §3: mutated from a real capture) may carry a partial
- * object.
+ * counts plus the sibling top-level `total_cost_usd`. A result line with NO
+ * `usage` object at all reports every token category `null` (item 4's
+ * `no_usage` case) rather than a fabricated 0; `costUsd` always comes from
+ * the sibling `total_cost_usd` regardless, since that field doesn't live
+ * under `usage`. When `usage` IS present, each of its own known fields
+ * defaults to 0 when missing/non-numeric — defensive, since a hand-derived
+ * edge-case fixture (DEC-0009 §3: mutated from a real capture) may carry a
+ * partial object — except `cache_creation.ephemeral_1h_input_tokens` and
+ * `output_tokens_details.thinking_tokens`, which are `null` when absent
+ * (never reported, never fabricated).
  */
 function extractUsage(event: Record<string, unknown>): ClaudeUsage {
-  const usage: Record<string, unknown> = isRecord(event.usage) ? event.usage : {};
+  const costUsd = typeof event.total_cost_usd === 'number' ? event.total_cost_usd : 0;
+  const usage = isRecord(event.usage) ? event.usage : null;
+  if (usage === null) {
+    return {
+      inputTokens: null,
+      cacheCreationInputTokens: null,
+      cacheReadInputTokens: null,
+      outputTokens: null,
+      cacheCreationEphemeral1hInputTokens: null,
+      thinkingTokens: null,
+      costUsd,
+    };
+  }
+  const cacheCreation = isRecord(usage.cache_creation) ? usage.cache_creation : null;
+  const outputTokensDetails = isRecord(usage.output_tokens_details) ? usage.output_tokens_details : null;
   return {
     inputTokens: typeof usage.input_tokens === 'number' ? usage.input_tokens : 0,
     cacheCreationInputTokens:
       typeof usage.cache_creation_input_tokens === 'number' ? usage.cache_creation_input_tokens : 0,
     cacheReadInputTokens: typeof usage.cache_read_input_tokens === 'number' ? usage.cache_read_input_tokens : 0,
     outputTokens: typeof usage.output_tokens === 'number' ? usage.output_tokens : 0,
-    costUsd: typeof event.total_cost_usd === 'number' ? event.total_cost_usd : 0,
+    cacheCreationEphemeral1hInputTokens:
+      cacheCreation && typeof cacheCreation.ephemeral_1h_input_tokens === 'number'
+        ? cacheCreation.ephemeral_1h_input_tokens
+        : null,
+    thinkingTokens:
+      outputTokensDetails && typeof outputTokensDetails.thinking_tokens === 'number'
+        ? outputTokensDetails.thinking_tokens
+        : null,
+    costUsd,
   };
 }
 
