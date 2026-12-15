@@ -1314,7 +1314,7 @@ no implement delivery after the review, while the chain has no finished review, 
 delivered after the review, or while the host validation of the last delivery is not green.
 Each fix adds a test that fails before the fix and passes after it. `derive-review` on the fix-up HO then
 reviews only the fix-up; skip it only for a trivial fix-up. One budget covers every fix-up on a chain,
-review-driven or not: at most two; past that, the orchestrator stops and reports to the operator,
+review-driven or not: at most three; past that, the orchestrator stops and reports to the operator,
 because the slice or the spec is wrong.
 Red tests: send a fix-up, or report. An override of red or missing test evidence needs an explicit
 operator instruction. The orchestrator does not ask the operator to approve a fix-up.

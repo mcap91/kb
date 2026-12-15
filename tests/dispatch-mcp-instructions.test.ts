@@ -19,7 +19,7 @@ const dispatchBlockPath = path.join(repoRoot, 'contract/agent-instructions/dispa
 // The MCP client delivers only the first 2,048 characters of the server instructions.
 const DELIVERED_CHARS = 2048;
 const HEAD_LAST_SENTENCE =
-  'Return to the operator only for: the completion report, a chain past two fix-ups, a merge conflict, a refusal or run outcome that needs operator action, a dead credential, or a new design decision.';
+  'Return to the operator only for: the completion report, a chain past three fix-ups, a merge conflict, a refusal or run outcome that needs operator action, a dead credential, or a new design decision.';
 
 const MOVED_HEADINGS = [
   '## Tools',
@@ -57,7 +57,7 @@ describe('kb-dispatch MCP instructions', () => {
   it('states the fix-up budget, the merge-conflict exit and the judgment entry shape inside the first 2,048 characters', () => {
     const delivered = INSTRUCTIONS.slice(0, DELIVERED_CHARS);
     for (const phrase of [
-      'At most two fix-ups on one chain; past that, stop and report to the operator: the slice or the spec is wrong.',
+      'At most three fix-ups on one chain; past that, stop and report to the operator: the slice or the spec is wrong.',
       'a merge conflict',
       'Finding ids come from the review response; each entry is `{finding, judgment, reason}` (plus `review` with several reviews)',
       'while the chain has no finished review',
@@ -71,7 +71,7 @@ describe('kb-dispatch MCP instructions', () => {
     for (const text of [INSTRUCTIONS, REFERENCE]) {
       expect(text).not.toContain('≤2 fix-up dispatches per implement');
     }
-    expect(REFERENCE).toContain('at most two fix-ups on one chain, review-driven or not');
+    expect(REFERENCE).toContain('at most three fix-ups on one chain, review-driven or not');
     expect(REFERENCE).toContain("carries the slice row's write scope");
   });
 
