@@ -960,11 +960,16 @@ describe.skipIf(!BWRAP_FUNCTIONAL)('derive-review -> merge-delivery with a real 
     const derived = await deriveReview({ dir: repo, handoff_id: id });
     expect(derived.ok).toBe(true);
     if (!derived.ok) return;
-    expect(derived.data.validation).toMatchObject({ delivery_sha: deliverySha, run_id: RUN_ID, outcome: 'fail' });
-    expect(derived.data.validation.commands.map((c) => [c.name, c.result, c.exit_code])).toEqual([
+    expect(derived.data.hostValidation).toMatchObject({ status: 'fail', failedCommands: ['fails'] });
+    const evidence = JSON.parse(await readFile(join(repo, derived.data.evidenceRelativePath), 'utf8'));
+    expect(evidence).toMatchObject({ delivery_sha: deliverySha, run_id: RUN_ID, outcome: 'fail' });
+    expect(evidence.commands.map((c: { name: string; result: string; exit_code: number }) => [c.name, c.result, c.exit_code])).toEqual([
       ['passes', 'pass', 0],
       ['fails', 'fail', 4],
     ]);
+    const serializedDerived = JSON.stringify(derived, null, 2);
+    expect(serializedDerived).not.toContain('boom: 1 test failed');
+    expect(serializedDerived.length).toBeLessThan(2_000);
     const reviewHo = await readFile(derived.data.reviewPath, 'utf8');
     expect(reviewHo).toContain('boom: 1 test failed');
     expect(reviewHo).toContain(deliverySha);

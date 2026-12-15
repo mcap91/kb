@@ -37,7 +37,7 @@
  */
 import { execFile as execFileCb } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
 
 import { allocate } from '@kb/wiki-core';
@@ -50,7 +50,7 @@ import { renderHandoff } from './create-handoff.js';
 import type { CreateHandoffOpts } from './types.js';
 import type { DispatchResult } from './errors.js';
 import { ok, fail } from './errors.js';
-import { evidenceForDelivery, renderValidationEvidence, type ValidationEvidence } from './host-validation.js';
+import { evidenceForDelivery, renderValidationEvidence, summarizeValidation, validationEvidencePath, type HostValidationSummary } from './host-validation.js';
 import { loadValidationRegistry } from './repo-config.js';
 import { DISPATCH_COMMIT_SUBJECT, latestDeliveredRun, undeliveredSlices, walkChain, type ChainMember } from './work-item-chain.js';
 
@@ -240,8 +240,10 @@ export interface DeriveReviewResult {
   reviewRelativePath: string;
   implementId: string;
   reviewedRunId: string;
-  /** Host validation evidence written to the implement run dir (WK-0294). */
-  validation: ValidationEvidence;
+  /** Pass/fail summary of the host validation evidence, never the step output. */
+  hostValidation: HostValidationSummary;
+  /** Path of validation-evidence.json, holding every step's full output, relative to the repo root. */
+  evidenceRelativePath: string;
   /** `fixup` when a finished review already covers the earlier commits, `whole_chain` otherwise. */
   kind: 'whole_chain' | 'fixup';
   /** The range the review covers: `<rangeBase>..<head>` for the whole chain, `<earlier reviewed sha>..<head>` for a fix-up. */
@@ -363,6 +365,10 @@ export async function deriveReview(opts: DeriveReviewOpts): Promise<DispatchResu
   });
   if (!validation.ok) return validation;
 
+  const evidencePath = validationEvidencePath(targetDir, implement.id, reviewedRunId);
+  if (!evidencePath.ok) return evidencePath;
+  const evidenceRelativePath = relative(targetDir, evidencePath.data);
+
   // WK-0270 Specification 4: union of every member's read_first (head first, then older members).
   const { readFirst, dropped } = await buildFilteredReadFirst(
     reviewMembersNewestFirst.map((m) => m.handoff.read_first),
@@ -454,7 +460,8 @@ export async function deriveReview(opts: DeriveReviewOpts): Promise<DispatchResu
     reviewRelativePath,
     implementId: implement.id,
     reviewedRunId,
-    validation: validation.data,
+    hostValidation: summarizeValidation(validation.data),
+    evidenceRelativePath,
     kind: covering.data === null ? 'whole_chain' : 'fixup',
     range: covering.data === null ? `${rangeBase}..${deliverySha}` : `${covering.data.sha}..${deliverySha}`,
     ...(covering.data === null ? {} : { earlierReviewId: covering.data.id }),

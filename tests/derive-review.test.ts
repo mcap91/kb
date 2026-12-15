@@ -1122,12 +1122,11 @@ describe('deriveReview — WK-0132 Slice 2', () => {
       const result = await deriveReview({ dir: tempDir, handoff_id: implement.handoffId });
       expect(result.ok).toBe(true);
       if (!result.ok) return;
-      expect(result.data.validation).toMatchObject({ run_id: DELIVERED_RUN, delivery_sha: sha, outcome: 'pass', commands: [] });
+      expect(result.data.hostValidation).toEqual({ status: 'pass', commandCount: 0 });
+      expect(result.data.evidenceRelativePath).toBe(`.agent-runs/runs/${implement.handoffId}/${DELIVERED_RUN}/validation-evidence.json`);
 
-      const evidence = JSON.parse(
-        await readFile(join(tempDir, '.agent-runs', 'runs', implement.handoffId, DELIVERED_RUN, 'validation-evidence.json'), 'utf8'),
-      );
-      expect(evidence.delivery_sha).toBe(sha);
+      const evidence = JSON.parse(await readFile(join(tempDir, result.data.evidenceRelativePath), 'utf8'));
+      expect(evidence).toMatchObject({ run_id: DELIVERED_RUN, delivery_sha: sha, outcome: 'pass', commands: [] });
       const content = await readFile(result.data.reviewPath, 'utf8');
       expect(content).toContain('### Host Validation Evidence');
       expect(content).toContain(sha);
@@ -1145,19 +1144,23 @@ describe('deriveReview — WK-0132 Slice 2', () => {
       const first = await deriveReview({ dir: tempDir, handoff_id: implement.handoffId });
       expect(first.ok).toBe(true);
       if (!first.ok) return;
+      const firstEvidenceText = await readFile(join(tempDir, first.data.evidenceRelativePath), 'utf8');
 
       const second = await deriveReview({ dir: tempDir, handoff_id: implement.handoffId });
       expect(second.ok).toBe(true);
       if (!second.ok) return;
-      expect(second.data.validation).toEqual(first.data.validation);
+      const secondEvidenceText = await readFile(join(tempDir, second.data.evidenceRelativePath), 'utf8');
+      expect(secondEvidenceText).toBe(firstEvidenceText);
 
       await mkdir(join(tempDir, 'wiki', '.dispatch'), { recursive: true });
       await writeFile(join(tempDir, 'wiki', '.dispatch', 'validation.json'), JSON.stringify({ schema_version: 1, commands: [] }), 'utf-8');
       const third = await deriveReview({ dir: tempDir, handoff_id: implement.handoffId });
       expect(third.ok).toBe(true);
       if (!third.ok) return;
-      expect(third.data.validation.registry_fingerprint).not.toBe(first.data.validation.registry_fingerprint);
-      expect(third.data.validation.started_at).not.toBe(first.data.validation.started_at);
+      const firstEvidence = JSON.parse(firstEvidenceText);
+      const thirdEvidence = JSON.parse(await readFile(join(tempDir, third.data.evidenceRelativePath), 'utf8'));
+      expect(thirdEvidence.registry_fingerprint).not.toBe(firstEvidence.registry_fingerprint);
+      expect(thirdEvidence.started_at).not.toBe(firstEvidence.started_at);
     });
 
     // The host-run evidence embedded in Context can hold the home folder or the
@@ -1268,13 +1271,90 @@ describe('deriveReview — WK-0132 Slice 2', () => {
 
         const evidenceAfter = await readFile(pathCheck.data, 'utf8');
         expect(evidenceAfter).toBe(evidenceBefore);
-        expect(result.data.validation.setup?.argv[0]).toBe(pythonPath);
-        expect(JSON.stringify(result.data.validation)).toContain(CANONICAL_CLONE_ROOT);
+        expect(JSON.parse(evidenceAfter).setup.argv[0]).toBe(pythonPath);
+        expect(evidenceAfter).toContain(CANONICAL_CLONE_ROOT);
+        expect(JSON.stringify(result)).not.toContain(pythonPath);
+        expect(JSON.stringify(result)).not.toContain(CANONICAL_CLONE_ROOT);
       } finally {
         if (originalHome === undefined) delete process.env.HOME;
         else process.env.HOME = originalHome;
         await rm(fakeHome, { recursive: true, force: true });
       }
+    });
+
+    it('returns the summary and the evidence path, never the output tails', async () => {
+      const created = await createFixtureHandoff(baseImplementOpts({ dir: tempDir }));
+      if (!created.ok) throw new Error(created.message);
+      const handoffId = created.data.handoffId;
+      await writeResponseDoc(tempDir, handoffId);
+      await markDelivered(tempDir, handoffId);
+      const deliveryBranch = `dispatch/${handoffId}`;
+      const deliverySha = execFileSync('git', ['rev-parse', `refs/heads/${deliveryBranch}`], { cwd: tempDir }).toString().trim();
+
+      await mkdir(join(tempDir, 'wiki', '.dispatch'), { recursive: true });
+      await writeFile(
+        join(tempDir, 'wiki', '.dispatch', 'validation.json'),
+        JSON.stringify({ schema_version: 1, commands: [{ name: 'test', argv: ['bash', '-c', 'exit 0'], timeout_ms: 30_000 }] }),
+        'utf-8',
+      );
+      const loadedRegistry = await loadValidationRegistry(tempDir);
+      if (!loadedRegistry.ok) throw new Error(loadedRegistry.message);
+      const registryFingerprint = validationRegistryFingerprint(loadedRegistry.data);
+
+      const pathCheck = validationEvidencePath(tempDir, handoffId, DELIVERED_RUN);
+      if (!pathCheck.ok) throw new Error(pathCheck.message);
+      await mkdir(join(pathCheck.data, '..'), { recursive: true });
+
+      const stdoutTail = `${'a'.repeat(16_384 - 'STDOUT-TAIL-TOKEN'.length)}STDOUT-TAIL-TOKEN`;
+      const stderrTail = `${'b'.repeat(16_384 - 'STDERR-TAIL-TOKEN'.length)}STDERR-TAIL-TOKEN`;
+      await writeFile(
+        pathCheck.data,
+        JSON.stringify({
+          schema_version: 1,
+          handoff_id: handoffId,
+          run_id: DELIVERED_RUN,
+          delivery_branch: deliveryBranch,
+          delivery_sha: deliverySha,
+          registry_fingerprint: registryFingerprint,
+          started_at: '2026-11-09T00:00:00.000Z',
+          completed_at: '2026-11-09T00:00:01.000Z',
+          setup: null,
+          commands: [
+            {
+              name: 'test',
+              argv: ['bash', '-c', 'exit 0'],
+              network: false,
+              exit_code: 0,
+              signal: null,
+              timed_out: false,
+              duration_ms: 1,
+              stdout_tail: stdoutTail,
+              stderr_tail: stderrTail,
+              output_truncated: true,
+              result: 'pass',
+            },
+          ],
+          outcome: 'pass',
+        }),
+      );
+
+      const result = await deriveReview({ dir: tempDir, handoff_id: handoffId });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.data.hostValidation).toEqual({ status: 'pass', commandCount: 1 });
+
+      const serialized = JSON.stringify(result, null, 2);
+      expect(serialized).not.toContain('STDOUT-TAIL-TOKEN');
+      expect(serialized).not.toContain('STDERR-TAIL-TOKEN');
+      expect(serialized.length).toBeLessThan(2_000);
+
+      const evidenceText = await readFile(join(tempDir, result.data.evidenceRelativePath), 'utf8');
+      expect(evidenceText).toContain('STDOUT-TAIL-TOKEN');
+      expect(evidenceText).toContain('STDERR-TAIL-TOKEN');
+
+      const reviewText = await readFile(result.data.reviewPath, 'utf8');
+      expect(reviewText).toContain('STDOUT-TAIL-TOKEN');
+      expect(reviewText).toContain('STDERR-TAIL-TOKEN');
     });
 
     // Why: HO validation strings are untrusted input — the host never runs them (A1 ruling 1, A2 R6).

@@ -241,7 +241,7 @@ export type { BackendEntry, BackendFamily, ModelTableEntry, ProfileEntry, Profil
 export { loadModelsTable, loadBackendsTable, loadProfilesConfig } from './repo-config.js';
 export type { ValidationCommand, ValidationRegistry } from './repo-config.js';
 export { loadValidationRegistry, validationRegistryFingerprint } from './repo-config.js';
-export type { ValidationEvidence, ValidationStepResult } from './host-validation.js';
+export type { ValidationEvidence, ValidationStepResult, HostValidationSummary, HostValidationBaselineSummary } from './host-validation.js';
 export { VALIDATION_EVIDENCE_FILE, readValidationEvidence, renderValidationEvidence, runHostValidation } from './host-validation.js';
 
 // ---------------------------------------------------------------------------

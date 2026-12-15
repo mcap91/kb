@@ -996,6 +996,13 @@ sha is not an ancestor of the head, or is not a commit in the repository, is ign
 `DeriveReviewResult` reports `kind` (`whole_chain` or `fixup`), the `range` covered, and for a fix-up the
 `earlierReviewId`. `merge-delivery` still requires one judgment per finding of every review on the chain.
 
+`DeriveReviewResult` carries no test output. `hostValidation` is the summary a dispatch run result also
+carries: `{ "status": "pass", "commandCount": <n> }`, or `{ "status": "fail", "failedCommands": [...] }`
+with a `baseline` entry when the evidence holds a baseline (`{ "status": "ran", "alsoFailing": [...] }` or
+`{ "status": "not_run", "reason": "..." }`). `evidenceRelativePath` is the path of
+`validation-evidence.json` relative to the repo root. Every step's output tail is in that file, and in
+the review HO's Context.
+
 Does NOT auto-dispatch — the orchestrator dispatches separately (two-step review chain).
 
 Refusals: implement not found, mode != implement, not delivered (response doc missing), no delivered run
