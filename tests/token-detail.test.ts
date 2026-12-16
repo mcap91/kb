@@ -13,6 +13,7 @@ import {
   computeEstCostUsd,
   loadTokenRates,
   resolveRateKey,
+  selectClaudeRateModelId,
   type WorkerUsageDetail,
   type TokenRateEntry,
   type RateTableLoad,
@@ -593,6 +594,139 @@ describe('WK-0123 — Claude family per-field token capture', () => {
       costUsd: null, // Claude's CLI reports no bill; adapters/claude.ts no longer even parses one.
     };
     expect(computeEstCostUsd(usage, 'claude-sonnet-5', 'api')).toBe('unavailable (no_usage)');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Claude family — the rate-lookup id is the model the CLI reports it ran,
+// never the configured (possibly aliased) model_id
+// ---------------------------------------------------------------------------
+
+describe('Claude family — rate-lookup id resolution', () => {
+  let runDir2: string | undefined;
+  afterEach(async () => {
+    if (runDir2) await rm(runDir2, { recursive: true, force: true });
+    runDir2 = undefined;
+  });
+
+  it('selectClaudeRateModelId: no reported models falls back to the configured model_id', () => {
+    expect(selectClaudeRateModelId('sonnet', [])).toEqual({ kind: 'resolved', modelId: 'sonnet' });
+    expect(selectClaudeRateModelId('sonnet', undefined)).toEqual({ kind: 'resolved', modelId: 'sonnet' });
+  });
+
+  it('selectClaudeRateModelId: exactly one reported model replaces the configured model_id', () => {
+    expect(selectClaudeRateModelId('sonnet', ['claude-sonnet-5'])).toEqual({ kind: 'resolved', modelId: 'claude-sonnet-5' });
+  });
+
+  it('selectClaudeRateModelId: two reported models yield several_models, whatever the configured model_id', () => {
+    expect(selectClaudeRateModelId('sonnet', ['claude-sonnet-5', 'claude-opus-5-5'])).toEqual({ kind: 'several_models' });
+    expect(selectClaudeRateModelId(undefined, ['claude-sonnet-5', 'claude-opus-5-5'])).toEqual({ kind: 'several_models' });
+  });
+
+  it('computeEstCostUsd: two reported models estimate unavailable (several_models), never a lookup', () => {
+    const usage: WorkerUsageDetail = {
+      inputTokens: 6,
+      outputTokens: 583,
+      cacheReadTokens: 100374,
+      cacheWriteTokens: 7638,
+      reasoningTokens: null,
+      totalTokens: 108601,
+      costUsd: null,
+    };
+    expect(
+      computeEstCostUsd(usage, 'sonnet', 'api', undefined, undefined, ['claude-sonnet-5', 'claude-opus-5-5']),
+    ).toBe('unavailable (several_models)');
+  });
+
+  it('a CLI alias model_id (sonnet) with exactly one reported model resolves and prices under the reported model, not the alias; bite proof: the configured alias alone cannot ($0.0450 restored, unavailable (no_row) without the fix)', async () => {
+    const stdout = readFileSync(join(FIXTURES_DIR, 'claude-p-output.txt'), 'utf8');
+    const parsed = parseClaudeOutput(stdout);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.data.canonicalModels).toEqual(['claude-sonnet-5']);
+
+    const usage: WorkerUsageDetail = {
+      inputTokens: parsed.data.usage.inputTokens,
+      outputTokens: parsed.data.usage.outputTokens,
+      cacheReadTokens: parsed.data.usage.cacheReadInputTokens,
+      cacheWriteTokens: parsed.data.usage.cacheCreationInputTokens,
+      cacheWrite1hTokens: parsed.data.usage.cacheCreationEphemeral1hInputTokens,
+      reasoningTokens: parsed.data.usage.thinkingTokens,
+      totalTokens: 6 + 100374 + 7638 + 583,
+      costUsd: null,
+    };
+    // The table carries a row for the reported model, with a one-hour write
+    // rate, and deliberately no row for the configured alias.
+    const pinnedRates = rateTableLoad({
+      'claude-sonnet-5': { input_per_1m: 2.0, output_per_1m: 10.0, cache_read_per_1m: 0.2, cache_write_per_1m: 2.5, cache_write_1h_per_1m: 2.5 },
+    });
+
+    // Bite proof: omitting the fix (no claudeReportedModels threaded through)
+    // looks up the bare configured alias and misses.
+    expect(resolveRateKey('sonnet', undefined)).toBe('sonnet');
+    expect(computeEstCostUsd(usage, 'sonnet', 'api', undefined, pinnedRates)).toBe('unavailable (no_row)');
+
+    // Restored: the reported model is used for the lookup.
+    const fixedEstimate = computeEstCostUsd(usage, 'sonnet', 'api', undefined, pinnedRates, parsed.data.canonicalModels);
+    expect(fixedEstimate).toBe('$0.0450');
+
+    runDir2 = await createTempDir('kb-token-detail-claude-rate-key-');
+    const result = await writeResponseDoc({
+      runDir: runDir2,
+      handoff: { id: 'HO-9999', title: 'Claude rate key is the reported model', mode: 'implement' },
+      delivery: NO_OP_DELIVERY,
+      piResult: { outcome: 'completed', usage },
+      model: 'claude-saas/sonnet',
+      modelId: 'sonnet',
+      billing: 'api',
+      isolationBackend: 'bwrap',
+      rateTableLoad: pinnedRates,
+      claudeReportedModels: parsed.data.canonicalModels,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data.responseContent).toContain('| rate_key | claude-sonnet-5 |');
+    expect(result.data.responseContent).toContain('| est_cost_usd | $0.0450 |');
+  });
+
+  it('the json-schema fixture reports the canonical model, not its [1m]-suffixed modelUsage key', () => {
+    const stdout = readFileSync(join(FIXTURES_DIR, 'claude-p-output-json-schema-report.json'), 'utf8');
+    const parsed = parseClaudeOutput(stdout);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.data.canonicalModels).toEqual(['claude-opus-5-5']);
+  });
+
+  it('writeResponseDoc with no model reported at all (empty modelUsage) falls back to the configured model_id, rendering rate_key unchanged', async () => {
+    const usage: WorkerUsageDetail = {
+      inputTokens: 6,
+      outputTokens: 583,
+      cacheReadTokens: 100374,
+      cacheWriteTokens: 7638,
+      reasoningTokens: null,
+      totalTokens: 108601,
+      costUsd: null,
+    };
+    const pinnedRates = rateTableLoad({
+      'claude-sonnet-5': { input_per_1m: 2.0, output_per_1m: 10.0, cache_read_per_1m: 0.2, cache_write_per_1m: 2.5, cache_write_1h_per_1m: 2.5 },
+    });
+    runDir2 = await createTempDir('kb-token-detail-claude-no-report-');
+    const result = await writeResponseDoc({
+      runDir: runDir2,
+      handoff: { id: 'HO-9999', title: 'Claude, no reported model', mode: 'implement' },
+      delivery: NO_OP_DELIVERY,
+      piResult: { outcome: 'completed', usage },
+      model: 'claude-saas/claude-sonnet-5',
+      modelId: 'claude-sonnet-5',
+      billing: 'api',
+      isolationBackend: 'bwrap',
+      rateTableLoad: pinnedRates,
+      claudeReportedModels: [],
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data.responseContent).toContain('| rate_key | claude-sonnet-5 |');
+    expect(result.data.responseContent).toContain('| est_cost_usd | $0.0450 |');
   });
 });
 

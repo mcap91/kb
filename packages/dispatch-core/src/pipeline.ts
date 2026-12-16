@@ -3099,6 +3099,11 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
     // backstop entirely when absent, not just when empty).
     let stopReason: string | undefined;
     let accumulatedText: string | undefined;
+    // Claude-only: the distinct models the CLI's own result line reports it
+    // ran (adapters/claude.ts's canonicalModels) -- undefined for pi/codex,
+    // which leaves capture.ts's rate-lookup id unchanged (the configured
+    // model_id).
+    let claudeReportedModels: string[] | undefined;
     let recoveryEvidence!: RecoveryBlockEvidence;
     let inferenceProvider: string | undefined;
     let providerCostCoverage: ProviderCostCoverage | undefined;
@@ -3340,6 +3345,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       }
       lastAssistantText = claudeParsed.data.lastAssistantText;
       stopReason = claudeParsed.data.stopReason;
+      claudeReportedModels = claudeParsed.data.canonicalModels;
     }
 
     // 15b. Extract the kb-dispatch-recovery.v1 recovery block (D1 ruling 1,
@@ -3600,6 +3606,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       isolationBackend,
       lastAssistantText,
       accumulatedText,
+      claudeReportedModels,
       credentialsGranted: credResult.data.granted,
       recoveryEvidence,
       // Resolved-value provenance (S3 ruling 8): the real endpoint the tunnel

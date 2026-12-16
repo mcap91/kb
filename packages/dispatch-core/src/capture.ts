@@ -283,6 +283,36 @@ export function resolveRateKey(modelId: string | undefined, rateKeyPrefix: strin
 }
 
 /**
+ * Claude-family rate-lookup id selection: the model id
+ * `computeEstCostUsd`/`formatTokenDetailSection` use for the rate-table
+ * lookup is not the configured `model_id` -- it is the model Claude's own
+ * result line reports it ran (`parseClaudeOutput`'s `canonicalModels`, a CLI
+ * alias such as `sonnet` resolves to a concrete id the table has a row for).
+ * Exactly one reported model: that id, replacing `configuredModelId`.
+ * Zero reported models: `configuredModelId`, unchanged. More than one:
+ * `{ kind: 'several_models' }` -- the lookup never runs, and the caller
+ * reports `unavailable (several_models)`. Only called for the claude
+ * family; every other family looks up its configured `modelId` directly and
+ * never calls this.
+ */
+export type ClaudeRateModelIdSelection =
+  | { kind: 'resolved'; modelId: string | undefined }
+  | { kind: 'several_models' };
+
+export function selectClaudeRateModelId(
+  configuredModelId: string | undefined,
+  reportedModels: string[] | undefined,
+): ClaudeRateModelIdSelection {
+  if (reportedModels !== undefined && reportedModels.length > 1) {
+    return { kind: 'several_models' };
+  }
+  if (reportedModels !== undefined && reportedModels.length === 1) {
+    return { kind: 'resolved', modelId: reportedModels[0] };
+  }
+  return { kind: 'resolved', modelId: configuredModelId };
+}
+
+/**
  * Compute `est_cost_usd` — always tokens × the rate table, for every family
  * and both billing kinds; a billed `cost_usd` is never substituted in, even
  * when one exists (item 1/3: the estimate and the bill are kept apart). A
@@ -290,13 +320,15 @@ export function resolveRateKey(modelId: string | undefined, rateKeyPrefix: strin
  * estimate `unavailable (<reason>)`, with exactly one reason, the first that
  * applies in this fixed order: `no_usage` (every category null and total
  * 0), `table_unreadable` (an unreadable `rateTableLoad`), `no_model_id`,
- * `no_row` (no table row at the looked-up key), `counters_inconsistent`
- * (input null while output is not, or one-hour cache writes exceed cache
- * writes), `no_rate:<row>` (the first `## Token Detail` row, in its own
- * display order, whose count is nonzero and whose rate is `null`). The Pi
- * total-only case (input and output both `null`, total above 0) is the one
- * exception to the reason ladder — it keeps its existing bounded
- * floor-ceiling range, never a blended number.
+ * `several_models` (claude only, via `claudeReportedModels`: the run
+ * reported more than one distinct model, so no lookup id is chosen — see
+ * `selectClaudeRateModelId`), `no_row` (no table row at the looked-up key),
+ * `counters_inconsistent` (input null while output is not, or one-hour
+ * cache writes exceed cache writes), `no_rate:<row>` (the first
+ * `## Token Detail` row, in its own display order, whose count is nonzero
+ * and whose rate is `null`). The Pi total-only case (input and output both
+ * `null`, total above 0) is the one exception to the reason ladder — it
+ * keeps its existing bounded floor-ceiling range, never a blended number.
  */
 export function computeEstCostUsd(
   rawUsage: WorkerUsageDetail,
@@ -304,6 +336,7 @@ export function computeEstCostUsd(
   billing: 'seat' | 'api' | undefined,
   rateKeyPrefix?: string,
   rateTableLoad?: RateTableLoad,
+  claudeReportedModels?: string[],
 ): string {
   const usage = normalizeUsage(rawUsage);
 
@@ -316,11 +349,17 @@ export function computeEstCostUsd(
     return 'unavailable (table_unreadable)';
   }
 
-  if (!modelId) {
+  const claudeSelection = selectClaudeRateModelId(modelId, claudeReportedModels);
+  if (claudeSelection.kind === 'several_models') {
+    return 'unavailable (several_models)';
+  }
+  const resolvedModelId = claudeReportedModels !== undefined ? claudeSelection.modelId : modelId;
+
+  if (!resolvedModelId) {
     return 'unavailable (no_model_id)';
   }
 
-  const rateKey = resolveRateKey(modelId, rateKeyPrefix);
+  const rateKey = resolveRateKey(resolvedModelId, rateKeyPrefix);
   const table = load.rows;
   const rate = rateKey ? table[rateKey] : undefined;
   if (!rate) {
@@ -524,11 +563,18 @@ function formatTokenDetailSection(
   providerCostCoverage: ProviderCostCoverage | undefined,
   rateTableLoad: RateTableLoad | undefined,
   costUsd: CostUsdResolution,
+  claudeReportedModels?: string[],
 ): string[] {
   if (!rawUsage) return [];
   const usage = normalizeUsage(rawUsage);
-  const estCostUsd = computeEstCostUsd(rawUsage, modelId, billing, rateKeyPrefix, rateTableLoad);
-  const rateKey = resolveRateKey(modelId, rateKeyPrefix);
+  const estCostUsd = computeEstCostUsd(rawUsage, modelId, billing, rateKeyPrefix, rateTableLoad, claudeReportedModels);
+  // Mirrors computeEstCostUsd's own id resolution so the displayed rate_key
+  // is always the exact key that estimate was (or would have been) looked
+  // up under -- several_models shows no key, same as no_model_id.
+  const claudeSelection = selectClaudeRateModelId(modelId, claudeReportedModels);
+  const rateKeyModelId =
+    claudeSelection.kind === 'several_models' ? undefined : claudeReportedModels !== undefined ? claudeSelection.modelId : modelId;
+  const rateKey = resolveRateKey(rateKeyModelId, rateKeyPrefix);
   const load = rateTableLoad ?? loadTokenRates();
   const rows: Array<[string, string]> = [
     ['input_tokens', formatTokenCount(usage.inputTokens)],
@@ -721,6 +767,16 @@ export interface CaptureOpts {
    * Rendered as `resumed_from` in the frontmatter; omitted when absent.
    */
   resumedFrom?: string;
+  /**
+   * The distinct models the claude CLI's own result line reports it ran
+   * (`parseClaudeOutput`'s `canonicalModels`) -- threaded only for the
+   * claude family (pipeline.ts's call site); absent for every other family,
+   * leaving `computeEstCostUsd`/`formatTokenDetailSection`'s rate-lookup id
+   * unchanged (the configured `modelId`). Declared optional, like
+   * `startedAt` above, so callers outside this field's own write scope
+   * still typecheck.
+   */
+  claudeReportedModels?: string[];
 }
 
 export interface CaptureResult {
@@ -1150,7 +1206,7 @@ export async function writeResponseDoc(opts: CaptureOpts): Promise<DispatchResul
   const noUsage = costUsd.reason === 'no_usage';
   const totalTokens = noUsage ? null : (piResult?.usage.totalTokens ?? 0);
   const usageForEstimate = piResult?.usage ?? EMPTY_USAGE;
-  const estCostUsd = computeEstCostUsd(usageForEstimate, opts.modelId, opts.billing, opts.rateKeyPrefix, opts.rateTableLoad);
+  const estCostUsd = computeEstCostUsd(usageForEstimate, opts.modelId, opts.billing, opts.rateKeyPrefix, opts.rateTableLoad, opts.claudeReportedModels);
   const changedFilesYaml = `[${changedFiles.map((file) => JSON.stringify(file)).join(', ')}]`;
   const credentialsGrantedYaml = `[${(opts.credentialsGranted ?? []).map((name) => JSON.stringify(name)).join(', ')}]`;
 
@@ -1238,7 +1294,7 @@ export async function writeResponseDoc(opts: CaptureOpts): Promise<DispatchResul
     '## Usage',
     formatUsageSection(piResult, costUsd, estCostUsd),
     '',
-    ...formatTokenDetailSection(piResult?.usage, opts.modelId, opts.billing, opts.rateKeyPrefix, opts.providerCostCoverage, opts.rateTableLoad, costUsd),
+    ...formatTokenDetailSection(piResult?.usage, opts.modelId, opts.billing, opts.rateKeyPrefix, opts.providerCostCoverage, opts.rateTableLoad, costUsd, opts.claudeReportedModels),
     '## Worker Report (evidence, not verdict)',
     '',
     formatWorkerReportSection(workerReportText),
