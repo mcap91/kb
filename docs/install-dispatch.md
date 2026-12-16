@@ -218,15 +218,20 @@ Do not add a separate `consult` mode. HOs are route-neutral packets: they can be
 dispatched through the pipeline. With `write_scope: []`, the worker gets no write authority regardless
 of what the HO asks for.
 
-### Claude After June 15, 2026
+### Claude print mode and plan limits
 
-The default dispatch `claude` backend uses Claude Code print mode. Anthropic has announced that,
-starting June 15, 2026, Claude Code `--print` / `-p` and Agent SDK usage on Max plans draws from
-separate Agent SDK credits instead of normal interactive Claude usage.
+The default dispatch `claude` backend uses Claude Code print mode (`claude -p`). When you sign in with a
+Claude plan, `claude -p` and the Agent SDK draw from the same subscription limits as interactive use, so
+dispatch-launched Claude workers spend the same five-hour and weekly windows as your own sessions.
 
-If you do not want a separate Anthropic API or Agent SDK billing path, do not rely on dispatch-launched
-Claude automation. Use Claude interactively as the parent/operator with kb MCP tools, or have Claude
-read and answer HOs manually. For dispatch-launched automation, use Codex or a local-agent backend entry.
+Anthropic announced a move of this usage to separate Agent SDK credits for June 15, 2026, and paused it
+on that day. Since October 7, 2026, Max, Ultra and Team plans include monthly API credits. They apply
+only when you run with an API key from a linked Claude Console organization, not with a plan login. An
+`ANTHROPIC_API_KEY` in the environment switches `claude -p` to that key and its billing.
+
+Source: <https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan>,
+read 2026-12-15 (page last updated 2026-10-30). Read it again before you rely on this section: the rule
+has changed once and may change again.
 
 Local models such as Qwen/Ollama should be registered as a `pi`-family entry in `wiki/.dispatch/backends.json`
 pointed at the local server's `base_url` — there is no separate pluggable-agent-wrapper mechanism.
