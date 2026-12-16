@@ -70,6 +70,16 @@ below.
   the jailed Claude worker cannot start subagents, so its usage covers only its own calls. A sum of billed
   amounts over several runs states how many of them had a known amount (`k/n`) and is never presented as the
   bill for all of them; a sum of estimates names the runs whose own estimate was unavailable.
+- **The rate table itself:** `contract/token-rates.json` is the one table every `est_cost_usd` prices
+  from. It is regenerated whole, never hand-edited, by `scripts/refresh-token-rates.mjs` from LiteLLM's
+  `model_prices_and_context_window.json` at one named upstream commit. Its stamp (`_source`,
+  `_upstream_commit`, `_upstream_sha256`, `_captured`, `_model_count`, `_notes`) names that commit, the
+  sha256 of the bytes the script read, the capture date, the row count, and — in `_notes` — any
+  registry-named key whose loss the refresh accepted (`--accept-lost`). A kb developer refreshes it with
+  `node scripts/refresh-token-rates.mjs --commit <sha>` (add `--from <path>` to convert a local copy
+  instead of fetching, `--accept-lost <key>` to accept a named, listed loss, or `--check` to report what
+  would change without writing). A consuming repo gets a newer table only by pulling a newer kb; no
+  dispatch run ever makes a network call for pricing.
 - **Known conflict, transcripts:** `.agent-runs/` is runtime state, and `cleanup` deletes run folders
   after 7 days. A transcript that must last is copied with its sha256 to a durable data folder outside the
   repository. WK-0291 rules on one data home for metrics and run files.

@@ -29,7 +29,12 @@ import {
   FORWARDER_EXIT_TIMEOUT_MS,
   type ProviderUsageRecord,
 } from '../packages/dispatch-core/src/pipeline.js';
-import { writeResponseDoc, type ProviderCostCoverage, type WorkerUsageDetail } from '../packages/dispatch-core/src/capture.js';
+import {
+  writeResponseDoc,
+  type ProviderCostCoverage,
+  type WorkerUsageDetail,
+  type RateTableLoad,
+} from '../packages/dispatch-core/src/capture.js';
 import type { DeliveryOutcome } from '../packages/dispatch-core/src/delivery.js';
 
 async function createTempDir(prefix: string): Promise<string> {
@@ -310,6 +315,23 @@ describe('capture.ts — provider_cost_coverage row (WK-0266 ruling 7)', () => {
     runDir = undefined;
   });
 
+  // Pinned table (test seam, item 6 of slice s3): mirrors deepseek/deepseek-v4.1-flash's
+  // real vendored rates at the time these tests were written, so a table refresh
+  // (scripts/refresh-token-rates.mjs) never changes their expected figures.
+  const DEEPSEEK_RATE_TABLE: RateTableLoad = {
+    state: 'ok',
+    captured: null,
+    rows: {
+      'openrouter/deepseek/deepseek-v4.1-flash': {
+        input_per_1m: 0.03483,
+        output_per_1m: 0.6,
+        cache_read_per_1m: 0.03135,
+        cache_write_per_1m: null,
+        cache_write_1h_per_1m: null,
+      },
+    },
+  };
+
   async function renderWithCoverage(usage: WorkerUsageDetail, coverage: ProviderCostCoverage | undefined): Promise<string> {
     runDir = await createTempDir('kb-provider-cost-coverage-');
     const result = await writeResponseDoc({
@@ -323,6 +345,7 @@ describe('capture.ts — provider_cost_coverage row (WK-0266 ruling 7)', () => {
       rateKeyPrefix: 'openrouter/',
       providerCostCoverage: coverage,
       isolationBackend: 'bwrap',
+      rateTableLoad: DEEPSEEK_RATE_TABLE,
     });
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error('writeResponseDoc failed');

@@ -55,23 +55,30 @@ function rateTableLoad(rows: Record<string, Partial<TokenRateEntry>>): RateTable
 // ---------------------------------------------------------------------------
 
 describe('capture.ts — loadTokenRates', () => {
-  it('loads the vendored contract/token-rates.json, skipping metadata keys, and reports its own captured date', () => {
+  // The only test in this file (or tests/provider-usage.test.ts) that reads the vendored
+  // contract/token-rates.json — every other test pins its own rate table through this
+  // module's seam (RateTableLoad), so a table refresh (scripts/refresh-token-rates.mjs)
+  // never changes a pinned expected figure. This one checks shape and stamp only, never
+  // a specific price.
+  it('loads the vendored contract/token-rates.json: every rate is a number, metadata keys never surface as rows, and the stamp has the right shape', () => {
     const load = loadTokenRates();
     expect(load.state).toBe('ok');
     if (load.state !== 'ok') return;
-    expect(load.captured).toBe('2026-09-28');
-    expect(load.rows['claude-sonnet-5']).toEqual({
-      input_per_1m: 2.0,
-      output_per_1m: 10.0,
-      cache_read_per_1m: 0.2,
-      cache_write_per_1m: 2.5,
-      cache_write_1h_per_1m: null,
-    });
-    expect(load.rows['gpt-5.6-terra']).toBeDefined();
-    expect(load.rows['deepseek-v4-flash']).toBeDefined();
+    expect(load.captured).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     // Metadata keys (_source/_captured/_notes) must not surface as model rows.
     expect(load.rows['_source']).toBeUndefined();
     expect(load.rows['_captured']).toBeUndefined();
+
+    const raw = JSON.parse(readFileSync(join(REPO_ROOT, 'contract', 'token-rates.json'), 'utf8'));
+    expect(raw._upstream_commit).toMatch(/^[0-9a-f]{40}$/);
+    expect(raw._upstream_sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(raw._captured).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    for (const [key, value] of Object.entries(raw)) {
+      if (key.startsWith('_')) continue;
+      for (const rate of Object.values(value as Record<string, unknown>)) {
+        expect(typeof rate).toBe('number');
+      }
+    }
   });
 
   it('an unreadable table (missing or malformed) never throws, and the response doc names the cause instead of silently pricing to unavailable', async () => {
@@ -593,6 +600,13 @@ describe('WK-0123 — Claude family per-field token capture', () => {
 // Pi family — hand-derived fixtures (real split present, and genuinely absent)
 // ---------------------------------------------------------------------------
 
+// Pinned rate table (test seam, item 6): mirrors deepseek-v4-flash's real vendored
+// rates at the time this test was written, so a table refresh never changes these
+// tests' expected figures.
+const DEEPSEEK_V4_FLASH_RATES = rateTableLoad({
+  'deepseek-v4-flash': { input_per_1m: 0.3, output_per_1m: 1.2, cache_read_per_1m: 0.006, cache_write_per_1m: 0 },
+});
+
 describe('WK-0123 — Pi family: DEC-0009 capture-first ruling', () => {
   it('parses the real per-field split when the stream carries it (real Pi/OpenRouter captures do — see tests/fixtures/pi-output-code-review.jsonl)', () => {
     const splitStream = [
@@ -631,8 +645,9 @@ describe('WK-0123 — Pi family: DEC-0009 capture-first ruling', () => {
     expect(result.data.usage).not.toHaveProperty('costUsd');
 
     // The estimate is always the rate-table figure — never the stream's own
-    // reported cost (0.01), which this adapter no longer even reads.
-    const estimate = computeEstCostUsd(result.data.usage, 'deepseek-v4-flash', 'api');
+    // reported cost (0.01), which this adapter no longer even reads. Pinned
+    // table (test seam): a refresh never changes this expected figure.
+    const estimate = computeEstCostUsd(result.data.usage, 'deepseek-v4-flash', 'api', undefined, DEEPSEEK_V4_FLASH_RATES);
     expect(estimate).toBe('$0.0009');
   });
 
@@ -662,7 +677,8 @@ describe('WK-0123 — Pi family: DEC-0009 capture-first ruling', () => {
     expect(result.data.usage.reasoningTokens).toBeNull();
 
     // deepseek-v4-flash: input 0.30, output 1.20 per 1M -> floor/ceiling bounds.
-    const estimate = computeEstCostUsd(result.data.usage, 'deepseek-v4-flash', 'api');
+    // Pinned table (test seam): a refresh never changes this expected figure.
+    const estimate = computeEstCostUsd(result.data.usage, 'deepseek-v4-flash', 'api', undefined, DEEPSEEK_V4_FLASH_RATES);
     expect(estimate).toBe('$0.0003–$0.0012');
   });
 
@@ -745,19 +761,18 @@ describe('WK-0266 — rate_key_prefix: exact prefixed rate lookup (AC2, AC4 bite
   });
 
   it.each([
-    ['deepseek/deepseek-v4.1-flash', '$0.6662'],
-    ['qwen/qwen3-coder-next', '$0.9900'],
-    ['openai/gpt-6-sol', '$12.2000'],
-  ])('resolves est_cost_usd for "%s" via its openrouter/-prefixed rate-table row', (modelId, expected) => {
-    // No bare-id row exists — only the prefixed key does (real vendored table).
-    const load = loadTokenRates();
-    expect(load.state).toBe('ok');
-    if (load.state !== 'ok') return;
-    expect(load.rows[modelId]).toBeUndefined();
-    expect(load.rows[OPENROUTER_PREFIX + modelId]).toBeDefined();
+    ['deepseek/deepseek-v4.1-flash', { input_per_1m: 0.03483, output_per_1m: 0.6, cache_read_per_1m: 0.03135 }, '$0.6662'],
+    ['qwen/qwen3-coder-next', { input_per_1m: 0.12, output_per_1m: 0.8, cache_read_per_1m: 0.07 }, '$0.9900'],
+    ['openai/gpt-6-sol', { input_per_1m: 2.0, output_per_1m: 10.0, cache_read_per_1m: 0.2, cache_write_per_1m: 2.5 }, '$12.2000'],
+  ])('resolves est_cost_usd for "%s" via its openrouter/-prefixed rate-table row', (modelId, rates, expected) => {
+    // Pinned table (test seam): only the openrouter/-prefixed key carries a row, never
+    // the bare id (no pattern/alias fallback) — a refresh never changes this figure.
+    const table = rateTableLoad({ [OPENROUTER_PREFIX + modelId]: rates });
+    expect(table.rows[modelId]).toBeUndefined();
+    expect(table.rows[OPENROUTER_PREFIX + modelId]).toBeDefined();
 
     const usage = ONE_MILLION_SPLIT_USAGE();
-    expect(computeEstCostUsd(usage, modelId, 'api', OPENROUTER_PREFIX)).toBe(expected);
+    expect(computeEstCostUsd(usage, modelId, 'api', OPENROUTER_PREFIX, table)).toBe(expected);
   });
 
   it('resolveRateKey: exact prefix + model_id, default "", undefined passthrough for no modelId', () => {
@@ -793,6 +808,10 @@ describe('WK-0266 — rate_key_prefix: exact prefixed rate lookup (AC2, AC4 bite
 
   it('writeResponseDoc renders the rate_key row alongside the correct est_cost_usd', async () => {
     const usage = ONE_MILLION_SPLIT_USAGE();
+    // Pinned table (test seam): a refresh never changes this expected figure.
+    const table = rateTableLoad({
+      'openrouter/deepseek/deepseek-v4.1-flash': { input_per_1m: 0.03483, output_per_1m: 0.6, cache_read_per_1m: 0.03135 },
+    });
     runDir = await createTempDir('kb-token-detail-rate-key-');
     const result = await writeResponseDoc({
       runDir,
@@ -804,6 +823,7 @@ describe('WK-0266 — rate_key_prefix: exact prefixed rate lookup (AC2, AC4 bite
       billing: 'api',
       rateKeyPrefix: OPENROUTER_PREFIX,
       isolationBackend: 'bwrap',
+      rateTableLoad: table,
     });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
@@ -822,6 +842,10 @@ describe('WK-0266 — rate_key_prefix: exact prefixed rate lookup (AC2, AC4 bite
       totalTokens: 1500,
       costUsd: 0.5,
     };
+    // Pinned table (test seam): a refresh never changes this expected figure.
+    const table = rateTableLoad({
+      'openrouter/openai/gpt-6-sol': { input_per_1m: 2.0, output_per_1m: 10.0, cache_read_per_1m: 0.2, cache_write_per_1m: 2.5 },
+    });
     runDir = await createTempDir('kb-token-detail-rate-key-billed-');
     const result = await writeResponseDoc({
       runDir,
@@ -833,6 +857,7 @@ describe('WK-0266 — rate_key_prefix: exact prefixed rate lookup (AC2, AC4 bite
       billing: 'api',
       rateKeyPrefix: OPENROUTER_PREFIX,
       isolationBackend: 'bwrap',
+      rateTableLoad: table,
     });
     expect(result.ok).toBe(true);
     if (!result.ok) return;

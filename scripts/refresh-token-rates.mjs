@@ -5,7 +5,7 @@
 // new package. One row per upstream entry that carries at least one of the five rates
 // below and a real (non-placeholder) litellm_provider; a rate the upstream entry lacks
 // is omitted. Refuses, writing nothing, if the result would shrink the table or drop a
-// key this repo's dispatch registries name.
+// key this repo's dispatch registries name and that --accept-lost does not name.
 
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
@@ -22,11 +22,11 @@ LiteLLM's raw model_prices_and_context_window.json (https://github.com/BerriAI/l
 at a named upstream commit.
 
 Usage:
-  node scripts/refresh-token-rates.mjs --commit <sha> [--registry <dir>]
+  node scripts/refresh-token-rates.mjs --commit <sha> [--registry <dir>] [--accept-lost <key>]...
       Fetch https://raw.githubusercontent.com/BerriAI/litellm/<sha>/model_prices_and_context_window.json
       and regenerate contract/token-rates.json from it.
 
-  node scripts/refresh-token-rates.mjs --commit <sha> --from <path> [--registry <dir>]
+  node scripts/refresh-token-rates.mjs --commit <sha> --from <path> [--registry <dir>] [--accept-lost <key>]...
       Read the raw file's exact bytes from <path> instead of fetching.
 
   node scripts/refresh-token-rates.mjs --commit <sha> --check [--from <path>] [--registry <dir>]
@@ -34,18 +34,24 @@ Usage:
       _upstream_sha256, and which registry-named rows' rates would change. Writes nothing.
 
 Options:
-  --commit <sha>     Upstream commit (required in every mode).
-  --from <path>      A local copy of the raw file's exact bytes, read instead of fetching.
-  --registry <dir>   Dispatch registry folder holding models.json and backends.json
-                      (default: wiki/.dispatch under the repo root).
-  --check            Report-only mode (see above); writes nothing.
-  -h, --help         Show this text.
+  --commit <sha>        Upstream commit (required in every mode).
+  --from <path>         A local copy of the raw file's exact bytes, read instead of fetching.
+  --registry <dir>      Dispatch registry folder holding models.json and backends.json
+                         (default: wiki/.dispatch under the repo root).
+  --accept-lost <key>   Accept the loss of this named, registry-named key (repeatable).
+                         Every other lost registry-named key still refuses, and fewer rows
+                         still refuses. A key named here that is not actually lost is an
+                         error (no stale argument stays in a command).
+  --check                Report-only mode (see above); writes nothing.
+  -h, --help             Show this text.
 
 Refuses, writing nothing and exiting nonzero, when the regenerated table would carry
 fewer model rows than the current one, or would drop a key that is both in the current
 table and named by the dispatch registries (each models.json entry's model_id, prefixed
-by the rate_key_prefix of each backend in its available_on). An absent registry folder
-is reported and is not a refusal. There is no override flag.`;
+by the rate_key_prefix of each backend in its available_on) and is not named by
+--accept-lost, or when an --accept-lost key is not actually lost. An absent registry
+folder is reported and is not a refusal. There is no override flag beyond --accept-lost's
+named, listed losses.`;
 
 // Upstream field -> this table's per-1M field (item 1 of slice s3's Build).
 const RATE_FIELD_MAP = {
@@ -151,20 +157,33 @@ export function collectRegistryKeys(registryDir) {
   return keys;
 }
 
-// The refusal check (item 1's Build bullet 3): fewer model rows than today, or the
-// loss of a key that is both in the current table and named by the registries.
-export function checkRefusal({ currentTable, newTable, registryKeys }) {
+// The refusal check (item 1's Build bullet 3, amended by the --accept-lost fix-up):
+// fewer model rows than today; the loss of a key that is both in the current table and
+// named by the registries, unless it is named by `acceptLost`; or an `acceptLost` key
+// that is not actually lost (a stale argument).
+export function checkRefusal({ currentTable, newTable, registryKeys, acceptLost = [] }) {
   const currentCount = currentModelRowCount(currentTable);
   const newCount = newModelRowCount(newTable);
   const fewerRows = newCount < currentCount;
-  const droppedKeys = [];
+  const allLostKeys = [];
   if (registryKeys) {
     for (const key of registryKeys) {
-      if (key in currentTable && !(key in newTable)) droppedKeys.push(key);
+      if (key in currentTable && !(key in newTable)) allLostKeys.push(key);
     }
   }
-  droppedKeys.sort();
-  return { refuse: fewerRows || droppedKeys.length > 0, currentCount, newCount, fewerRows, droppedKeys };
+  const acceptSet = new Set(acceptLost);
+  const acceptedKeys = allLostKeys.filter((key) => acceptSet.has(key)).sort();
+  const droppedKeys = allLostKeys.filter((key) => !acceptSet.has(key)).sort();
+  const staleAcceptLost = acceptLost.filter((key) => !allLostKeys.includes(key)).sort();
+  return {
+    refuse: fewerRows || droppedKeys.length > 0 || staleAcceptLost.length > 0,
+    currentCount,
+    newCount,
+    fewerRows,
+    droppedKeys,
+    acceptedKeys,
+    staleAcceptLost,
+  };
 }
 
 function readCurrentTable(tokenRatesPath) {
@@ -175,11 +194,24 @@ function readCurrentTable(tokenRatesPath) {
 function writeAtomic(targetPath, content) {
   const dir = dirname(targetPath);
   const tmpPath = join(dir, `.${basename(targetPath)}.tmp-${process.pid}-${Math.random().toString(36).slice(2)}`);
-  writeFileSync(tmpPath, content);
-  renameSync(tmpPath, targetPath);
+  try {
+    writeFileSync(tmpPath, content);
+    renameSync(tmpPath, targetPath);
+  } catch (err) {
+    // A write_scope bind grants this exact file, never the directory around
+    // it (AGENTS.md) — the temp-file-plus-rename dance needs to create and
+    // unlink a directory entry, which such a mount refuses even though the
+    // file's own bytes are writable. Fall back to writing the file in
+    // place; the normal (unsandboxed) path above stays atomic.
+    if (err.code === 'EROFS' || err.code === 'EACCES') {
+      writeFileSync(targetPath, content);
+      return;
+    }
+    throw err;
+  }
 }
 
-function formatRefusal({ currentCount, newCount, fewerRows, droppedKeys }) {
+function formatRefusal({ currentCount, newCount, fewerRows, droppedKeys, staleAcceptLost }) {
   const lines = ['refresh-token-rates.mjs: refusing — writing nothing.'];
   lines.push(`current model rows: ${currentCount}; new model rows: ${newCount}.`);
   if (fewerRows) {
@@ -189,6 +221,9 @@ function formatRefusal({ currentCount, newCount, fewerRows, droppedKeys }) {
     lines.push(
       `registry-named key(s) present in the current table and missing from the new table: ${droppedKeys.join(', ')}`,
     );
+  }
+  if (staleAcceptLost.length > 0) {
+    lines.push(`--accept-lost name(s) a key that is not lost: ${staleAcceptLost.join(', ')}`);
   }
   return lines.join('\n');
 }
@@ -214,12 +249,13 @@ function diffRegistryRates(currentTable, newTable, registryKeys) {
 }
 
 function parseArgs(argv) {
-  const args = { commit: undefined, from: undefined, registry: undefined, check: false, help: false };
+  const args = { commit: undefined, from: undefined, registry: undefined, check: false, help: false, acceptLost: [] };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--commit') args.commit = argv[++i];
     else if (arg === '--from') args.from = argv[++i];
     else if (arg === '--registry') args.registry = argv[++i];
+    else if (arg === '--accept-lost') args.acceptLost.push(argv[++i]);
     else if (arg === '--check') args.check = true;
     else if (arg === '-h' || arg === '--help') args.help = true;
     else throw new Error(`unrecognized argument: ${arg}`);
@@ -296,10 +332,17 @@ export async function run(argv, { kbRoot = KB_ROOT, stdout = process.stdout, std
     return 0;
   }
 
-  const refusal = checkRefusal({ currentTable, newTable, registryKeys });
+  const refusal = checkRefusal({ currentTable, newTable, registryKeys, acceptLost: args.acceptLost });
   if (refusal.refuse) {
     stderr.write(`${formatRefusal(refusal)}\n`);
     return 1;
+  }
+
+  if (refusal.acceptedKeys.length > 0) {
+    for (const key of refusal.acceptedKeys) {
+      stdout.write(`refresh-token-rates.mjs: accepted lost key (--accept-lost): ${key}\n`);
+    }
+    newTable._notes = `${newTable._notes} Accepted lost registry-named key(s) (--accept-lost): ${refusal.acceptedKeys.join(', ')}.`;
   }
 
   writeAtomic(tokenRatesPath, `${JSON.stringify(newTable, null, 2)}\n`);

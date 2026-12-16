@@ -182,6 +182,76 @@ describe('CLI: refusals write nothing (no override flag)', () => {
   });
 });
 
+describe('CLI: --accept-lost (fix-up, operator ruling 2026-12-15 about 5:35 pm PST)', () => {
+  it('accepts a named lost registry-named key: passes, prints it, and writes it sorted into _notes', async () => {
+    const { scriptPath, tokenRatesPath, kbRoot } = await setupKbRoot({
+      'claude-sonnet-5': {},
+      'openrouter/qwen/not-upstream': {},
+    });
+    writeRegistry(
+      kbRoot,
+      { m1: { model_id: 'qwen/not-upstream', available_on: ['openrouter-x'] } },
+      { 'openrouter-x': { rate_key_prefix: 'openrouter/' } },
+    );
+    const { status, stdout } = run(scriptPath, [
+      '--commit',
+      A_COMMIT,
+      '--from',
+      FIXTURE_PATH,
+      '--accept-lost',
+      'openrouter/qwen/not-upstream',
+    ]);
+    expect(status).toBe(0);
+    expect(stdout).toContain('accepted lost key');
+    expect(stdout).toContain('openrouter/qwen/not-upstream');
+    const written = JSON.parse(fs.readFileSync(tokenRatesPath, 'utf8'));
+    expect(written._notes).toContain('openrouter/qwen/not-upstream');
+  });
+
+  it('every other lost registry-named key still refuses, writing nothing, even when one is accepted', async () => {
+    const { scriptPath, tokenRatesPath, kbRoot } = await setupKbRoot({
+      'claude-sonnet-5': {},
+      'openrouter/qwen/not-upstream': {},
+      'other/qwen/not-upstream': {},
+    });
+    writeRegistry(
+      kbRoot,
+      { m1: { model_id: 'qwen/not-upstream', available_on: ['openrouter-x', 'other-x'] } },
+      { 'openrouter-x': { rate_key_prefix: 'openrouter/' }, 'other-x': { rate_key_prefix: 'other/' } },
+    );
+    const before = fs.readFileSync(tokenRatesPath, 'utf8');
+    const { status, stderr } = run(scriptPath, [
+      '--commit',
+      A_COMMIT,
+      '--from',
+      FIXTURE_PATH,
+      '--accept-lost',
+      'openrouter/qwen/not-upstream',
+    ]);
+    expect(status).not.toBe(0);
+    expect(stderr).toContain('refusing');
+    expect(stderr).toContain('other/qwen/not-upstream');
+    expect(fs.readFileSync(tokenRatesPath, 'utf8')).toBe(before);
+  });
+
+  it('an --accept-lost key that is not lost is an error naming it, and writes nothing (no stale argument stays in a command)', async () => {
+    const { scriptPath, tokenRatesPath } = await setupKbRoot({ 'one-model': { input_per_1m: 1 } });
+    const before = fs.readFileSync(tokenRatesPath, 'utf8');
+    const { status, stderr } = run(scriptPath, [
+      '--commit',
+      A_COMMIT,
+      '--from',
+      FIXTURE_PATH,
+      '--accept-lost',
+      'openrouter/qwen/not-upstream',
+    ]);
+    expect(status).not.toBe(0);
+    expect(stderr).toContain('not lost');
+    expect(stderr).toContain('openrouter/qwen/not-upstream');
+    expect(fs.readFileSync(tokenRatesPath, 'utf8')).toBe(before);
+  });
+});
+
 describe('CLI: --check writes nothing', () => {
   it('reports the sha256 and the registry-named rows that would change, and never touches the file', async () => {
     const { scriptPath, tokenRatesPath, kbRoot } = await setupKbRoot({
