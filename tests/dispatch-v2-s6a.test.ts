@@ -709,7 +709,7 @@ describe('admission.ts — base_ref-aware baseSha resolution (S6a)', () => {
   });
 
   it("resolves baseSha to the declared base_ref's SHA, not current HEAD", async () => {
-    // WK-0412 s2: admission now refuses an implement handoff whose base_ref is not its
+    // Admission now refuses an implement handoff whose base_ref is not its
     // work item's chain end, so the base_ref branch must be a REAL chain head: an
     // implement handoff of WK-9002 (HO-0001, distinct from this test's own HO-TEST),
     // committed live on the current branch, with its own delivery commit on the branch.

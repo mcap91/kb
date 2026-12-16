@@ -659,7 +659,7 @@ describe('createHandoff from a slice row — fix-up and drift', () => {
   }
 
   /**
-   * WK-0412 s2: a fix-up is built only on a REAL unmerged chain head — a bare `git branch`
+   * A fix-up is built only on a REAL unmerged chain head — a bare `git branch`
    * cut at HEAD carries no delivery commit of its own, so it is merged into HEAD by
    * construction and is not a chain head at all. Cuts `dispatch/<hoId>` with its own
    * `dispatch: <hoId>` commit ahead of the current branch, then returns to it.
@@ -1273,7 +1273,7 @@ describe('createHandoff chains a slice on the work item\'s last delivery', () =>
     expect(parsed.data.fixup_context).toBe('F1: fix the red test');
   });
 
-  // WK-0412 s2: a fix-up is built only on the chain end; naming an older member refuses INVALID_HANDOFF.
+  // A fix-up is built only on the chain end; naming an older member refuses INVALID_HANDOFF.
   it('a fix-up whose base_ref names an older chain member refuses INVALID_HANDOFF and the message gives the chain end', async () => {
     await setupChainRepo(CHAIN_WK, CHAIN_SLICES);
     const first = await makeDeliveredHead({ dir: repo, hoId: 'HO-0001', workItem: CHAIN_WK, slice: 's1' });
@@ -1292,7 +1292,7 @@ describe('createHandoff chains a slice on the work item\'s last delivery', () =>
     expect(fixup.message).toContain(first.branch);
   });
 
-  // WK-0412 s2: a fix-up repairs the last unmerged delivery; with none, it is an operator decision.
+  // A fix-up repairs the last unmerged delivery; with none, it is an operator decision.
   it('a fix-up when the work item has no unmerged delivery refuses INVALID_HANDOFF', async () => {
     await setupChainRepo(CHAIN_WK, CHAIN_SLICES);
     const original = await createHandoff({ dir: repo, subject: 'kb:dispatch', allowed_agents: ['claude'], wk: CHAIN_WK, slice: 's1' });
@@ -1310,7 +1310,7 @@ describe('createHandoff chains a slice on the work item\'s last delivery', () =>
     expect(fixup.message).toContain('operator decision');
   });
 
-  // WK-0412 s2: the limit lives in MAX_FIXUPS_PER_CHAIN; these tests build from the constant, never a literal.
+  // The limit lives in MAX_FIXUPS_PER_CHAIN; these tests build from the constant, never a literal.
   describe('the fix-up limit (MAX_FIXUPS_PER_CHAIN)', () => {
     /** Builds a chain of one slice delivery plus `fixupCount` fix-ups, newest head last. */
     async function buildChainWithFixups(fixupCount: number): Promise<{ branch: string; hoId: string }> {

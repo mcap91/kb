@@ -1,5 +1,5 @@
 /**
- * `abandonDelivery` (WK-0412 s2): moves an unmerged implement delivery branch
+ * `abandonDelivery`: moves an unmerged implement delivery branch
  * (`dispatch/<id>`) out of its work item's chain by renaming it to
  * `abandoned/<id>/<sha>`, never deleting a commit. Used when a work item has two
  * unmerged chain ends (`findWorkItemChainHead`'s `two_chain_heads` refusal names

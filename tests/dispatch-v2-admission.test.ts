@@ -661,7 +661,7 @@ describe('admission.ts — attrSha is admission-time mother HEAD', () => {
   });
 
   it('stays at mother HEAD when the base_ref branch is ahead of it', async () => {
-    // WK-0412 s2: admission now refuses an implement handoff whose base_ref is not its
+    // Admission now refuses an implement handoff whose base_ref is not its
     // work item's chain end, so the base_ref branch must be a REAL chain head: an
     // implement handoff of WK-9003 (HO-0001, distinct from this test's own HO-ATTR),
     // committed live on the current branch, with its own delivery commit on the branch.
@@ -1012,7 +1012,7 @@ describe('admission.ts — host:<name> mount resolution', () => {
 
 
 // ---------------------------------------------------------------------------
-// admission.ts — checkWorkItemChain (WK-0412 s2): one chain end per work item,
+// admission.ts — checkWorkItemChain: one chain end per work item,
 // and ACTIVE_RUN_EXISTS while another implement handoff of the same work item runs.
 // ---------------------------------------------------------------------------
 

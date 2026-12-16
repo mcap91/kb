@@ -61,7 +61,7 @@ export type DispatchErrorCode =
   | 'BASE_DRIFT'
   // --- v2 slice chain readiness (create-handoff) ---
   | 'SLICE_NOT_READY'
-  // --- v2 one chain end per work item, fix-up limit (WK-0412 s2) ---
+  // --- v2 one chain end per work item, fix-up limit ---
   | 'FIXUP_LIMIT'
   // --- v2 slice chain completeness (derive-review, merge-delivery) ---
   | 'SLICES_UNDELIVERED'

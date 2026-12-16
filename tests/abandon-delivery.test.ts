@@ -1,7 +1,7 @@
 /**
- * abandonDelivery (WK-0412 s2): moves an unmerged implement delivery branch out of its
+ * abandonDelivery: moves an unmerged implement delivery branch out of its
  * work item's chain by renaming it to `abandoned/<id>/<sha>`, never deleting a commit.
- * Real temporary git repositories throughout (WK-0043: no personal/absolute paths).
+ * Real temporary git repositories throughout (no personal/absolute paths).
  */
 import { describe, expect, it, beforeEach, afterEach } from 'vitest';
 import { execFileSync } from 'node:child_process';

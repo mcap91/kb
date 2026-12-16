@@ -163,7 +163,7 @@ describe('BASE_DRIFT (WK-0152) — tracked wiki (the normal repo shape)', () => 
 
   // Why: chained HOs run on an immutable dispatch/ branch, and the orchestrator edits the WK mid-chain by design (decision 8).
   it('never refuses a chained HO, even unstamped and after drift', async () => {
-    // WK-0412 s2: admission now refuses an implement handoff whose base_ref is not its
+    // Admission now refuses an implement handoff whose base_ref is not its
     // work item's chain end, so dispatch/HO-9000 must be a REAL chain head: makeDeliveredHead
     // writes its implement handoff (work_item WK-9152, slice SLICE_ID) and cuts the branch one
     // commit ahead of the pre-drift HEAD.
@@ -386,7 +386,7 @@ describe('createHandoff stamping (WK-0152)', () => {
   });
 
   // Why: chained HOs are exempt from the gate, so they carry no stamp.
-  // A slice row already delivered by the chain head refuses as already_delivered (WK-0412 s1), so
+  // A slice row already delivered by the chain head refuses as already_delivered, so
   // the chained call here is a fix-up of that same row — it still sets base_ref and still carries no
   // stamp, which is what this test pins.
   it('writes no stamp for a chained HO', async () => {

@@ -863,7 +863,7 @@ export async function checkWorkItemExists(
 }
 
 /**
- * v2 one-chain-per-work-item gate (WK-0412 s2), extending the work-item-existence gate:
+ * v2 one-chain-per-work-item gate, extending the work-item-existence gate:
  * an `implement`-mode HO must be built on its work item's current chain end — the
  * unmerged `dispatch/` branch `findWorkItemChainHead` returns, excluding this handoff's
  * own branch — and no other implement handoff of the same work item may be actively

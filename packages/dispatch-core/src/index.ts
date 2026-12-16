@@ -372,7 +372,7 @@ export type { RestampOpts, RestampResult } from './restamp.js';
 export { restamp } from './restamp.js';
 
 // ---------------------------------------------------------------------------
-// Abandon delivery (WK-0412 s2) — moves an unmerged implement delivery branch
+// Abandon delivery — moves an unmerged implement delivery branch
 // out of its work item's chain by renaming it; local only.
 // ---------------------------------------------------------------------------
 
