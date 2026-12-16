@@ -461,6 +461,96 @@ process.stdout.write('A'.repeat(65_536 - ${tailMarker.length}) + '${tailMarker}'
   });
 
   // ---------------------------------------------------------------------------
+  // Tail capture across chunks: a large write followed later by a short one
+  // must still leave the last min(total, cap) bytes of the whole stream.
+  // ---------------------------------------------------------------------------
+
+  describe('a tail capture split across chunks keeps the last cap bytes', () => {
+    it('keeps the last 16,384 bytes of a large write plus a later short line (stdout tail mode)', async () => {
+      const fillerBytes = 20_000;
+      // A marker line of exactly 220 ASCII bytes including its newline.
+      const marker = 'TAIL_MARKER_STDOUT_CROSS_CHUNK'.padEnd(219, '-').concat('\n');
+      // One 20,000-byte write, then a 500 ms gap so the pipe delivers the two writes apart.
+      await installFakeBwrap(`#!${process.execPath}
+process.stdout.write('A'.repeat(${fillerBytes}));
+setTimeout(() => {
+  process.stdout.write(${JSON.stringify(marker)});
+  process.exit(0);
+}, 500);
+`);
+
+      const result = await spawnIsolated(planWithFakeBwrap(), {
+        timeoutMs: 5000,
+        maxCaptureBytes: 16_384,
+        stdoutCapture: 'tail',
+      });
+
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      // Exactly the last cap bytes of the stream: whatever the writes were chunked into.
+      expect(Buffer.byteLength(result.data.stdout, 'utf8')).toBe(16_384);
+      expect(result.data.stdout.endsWith(marker)).toBe(true);
+      expect(result.data.truncated).toBe(true);
+    });
+
+    it('ends on a UTF-8 character boundary when the cut falls inside a multi-byte character (stdout tail mode)', async () => {
+      // '€' is a 3-byte character: 6,667 of them are 20,001 bytes.
+      const marker = 'TAIL_MARKER_MULTIBYTE_CUT'.padEnd(220, '-').concat('\n'); // exactly 221 bytes with its newline
+      await installFakeBwrap(`#!${process.execPath}
+process.stdout.write('€'.repeat(6667));
+setTimeout(() => {
+  process.stdout.write(${JSON.stringify(marker)});
+  process.exit(0);
+}, 500);
+`);
+
+      const result = await spawnIsolated(planWithFakeBwrap(), {
+        timeoutMs: 5000,
+        maxCaptureBytes: 16_384,
+        stdoutCapture: 'tail',
+      });
+
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      // The cut lands inside a character (whether the two writes arrive apart or together),
+      // so at most 3 bytes are lost to the boundary step: 16,382 to 16,384 bytes.
+      const bytes = Buffer.from(result.data.stdout, 'utf8');
+      expect(bytes.length).toBeLessThanOrEqual(16_384);
+      expect(bytes.length).toBeGreaterThanOrEqual(16_382);
+      expect(result.data.stdout.endsWith(marker)).toBe(true);
+      // The first byte is never a continuation byte (0x80-0xBF).
+      const first = bytes[0] ?? 0;
+      expect(first < 0x80 || first >= 0xc0).toBe(true);
+    });
+
+    it('keeps the last 16,384 bytes of a large write plus a later short line (stderr)', async () => {
+      const fillerBytes = 20_000;
+      // A marker line of exactly 220 ASCII bytes including its newline.
+      const marker = 'TAIL_MARKER_STDERR_CROSS_CHUNK'.padEnd(219, '-').concat('\n');
+      // One 20,000-byte write, then a 500 ms gap so the pipe delivers the two writes apart.
+      await installFakeBwrap(`#!${process.execPath}
+process.stderr.write('B'.repeat(${fillerBytes}));
+setTimeout(() => {
+  process.stderr.write(${JSON.stringify(marker)});
+  process.exit(0);
+}, 500);
+`);
+
+      const result = await spawnIsolated(planWithFakeBwrap(), {
+        timeoutMs: 5000,
+        maxStderrBytes: 16_384,
+      });
+
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      // Exactly the last cap bytes of the stream: whatever the writes were chunked into.
+      expect(Buffer.byteLength(result.data.stderr, 'utf8')).toBe(16_384);
+      expect(result.data.stderr.endsWith(marker)).toBe(true);
+      expect(result.data.truncated).toBe(true);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
   // injectedFiles fd wiring
   // ---------------------------------------------------------------------------
 
