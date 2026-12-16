@@ -129,7 +129,7 @@ export { parseHandoff, parseHandoffContent } from './ho.js';
 
 // Admission gate (§7 S0 subset)
 export type { AdmissionResult } from './admission.js';
-export { checkAdmission, checkWorkItemExists } from './admission.js';
+export { checkAdmission, checkWorkItemExists, checkWorkItemChain } from './admission.js';
 
 // Model registry (T23 S0 seed) — deprecated; superseded by resolveModelFromConfig (S3 block below)
 export type { ModelEntry, ModelRegistry } from './model-registry.js';
@@ -370,3 +370,12 @@ export { stopRun } from './stop-run.js';
 
 export type { RestampOpts, RestampResult } from './restamp.js';
 export { restamp } from './restamp.js';
+
+// ---------------------------------------------------------------------------
+// Abandon delivery (WK-0412 s2) — moves an unmerged implement delivery branch
+// out of its work item's chain by renaming it; local only.
+// ---------------------------------------------------------------------------
+
+export type { AbandonDeliveryOpts, AbandonDeliveryResult } from './abandon-delivery.js';
+export { abandonDelivery } from './abandon-delivery.js';
+

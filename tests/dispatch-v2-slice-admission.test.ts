@@ -190,7 +190,15 @@ describe('a fix-up generated through the slice path', () => {
     const original = await createHandoff({ dir: repo, subject: 'kb:dispatch', allowed_agents: ['claude'], wk: WK, slice: SLICE_ID });
     if (!original.ok) throw new Error(original.message);
     commitAll(repo, 'original handoff');
-    git(repo, 'branch', 'dispatch/HO-0001');
+    // WK-0412 s2: dispatch/HO-0001 must be a REAL unmerged chain head (a bare branch cut
+    // at HEAD, with no delivery commit of its own, is merged into HEAD by construction and
+    // so is not a chain head at all) — cut it with its own `dispatch: HO-0001` commit ahead
+    // of the current branch, then return to it.
+    const originalBranch = git(repo, 'rev-parse', '--abbrev-ref', 'HEAD');
+    git(repo, 'checkout', '-b', 'dispatch/HO-0001');
+    await writeFile(join(repo, 'HO-0001.delivered'), 'delivered\n');
+    commitAll(repo, 'dispatch: HO-0001');
+    git(repo, 'checkout', originalBranch);
   });
 
   afterEach(async () => {

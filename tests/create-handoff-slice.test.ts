@@ -19,6 +19,7 @@ import type { CreateHandoffInput } from '../packages/dispatch-core/src/types.js'
 import { readValidationEvidence, validationEvidencePath } from '../packages/dispatch-core/src/host-validation.js';
 import { tools } from '../packages/dispatch-mcp/src/tools.js';
 import { makeDeliveredHead } from './helpers/delivered-head.js';
+import { MAX_FIXUPS_PER_CHAIN } from '../packages/dispatch-core/src/work-item-chain.js';
 
 const ROOT = resolve(process.cwd());
 const TSX = resolve(ROOT, 'node_modules/.bin/tsx');
@@ -657,6 +658,21 @@ describe('createHandoff from a slice row — fix-up and drift', () => {
     return created.data.handoffId;
   }
 
+  /**
+   * WK-0412 s2: a fix-up is built only on a REAL unmerged chain head — a bare `git branch`
+   * cut at HEAD carries no delivery commit of its own, so it is merged into HEAD by
+   * construction and is not a chain head at all. Cuts `dispatch/<hoId>` with its own
+   * `dispatch: <hoId>` commit ahead of the current branch, then returns to it.
+   */
+  function cutUnmergedDeliveryBranch(hoId: string): void {
+    const originalBranch = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: repo }).toString().trim();
+    git(repo, 'checkout', '-b', `dispatch/${hoId}`);
+    execFileSync('bash', ['-c', `echo delivered > ${JSON.stringify(`${hoId}.delivered`)}`], { cwd: repo });
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-m', `dispatch: ${hoId}`);
+    git(repo, 'checkout', originalBranch);
+  }
+
   beforeEach(async () => {
     repo = await mkdtemp(join(tmpdir(), 'kb-slice-fixup-'));
     await mkdir(join(repo, 'wiki', '.dispatch'), { recursive: true });
@@ -677,7 +693,7 @@ describe('createHandoff from a slice row — fix-up and drift', () => {
 
   it('takes base_ref and fixup_context alongside wk and slice', async () => {
     await authorOriginalHandoff();
-    git(repo, 'branch', 'dispatch/HO-0001');
+    cutUnmergedDeliveryBranch('HO-0001');
     const created = await createHandoff({
       dir: repo, subject: 'kb:dispatch', allowed_agents: ['claude'], wk: WK_ID, slice: 's1',
       base_ref: 'dispatch/HO-0001', fixup_context: 'Finding 1:\n- "x" fails',
@@ -696,7 +712,7 @@ describe('createHandoff from a slice row — fix-up and drift', () => {
   // Why: a fix-up told "Build this slice only" under a findings section labelled context delivered nothing.
   it('writes a fix-up objective whose task is the findings, with the slice text as the standing spec', async () => {
     await authorOriginalHandoff();
-    git(repo, 'branch', 'dispatch/HO-0001');
+    cutUnmergedDeliveryBranch('HO-0001');
     const created = await createHandoff({
       dir: repo, subject: 'kb:dispatch', allowed_agents: ['claude'], wk: WK_ID, slice: 's1',
       base_ref: 'dispatch/HO-0001', fixup_context: 'F1: the parser drops digits',
@@ -749,7 +765,7 @@ describe('createHandoff from a slice row — fix-up and drift', () => {
       web: true,
       timeout_secs: 900,
     });
-    git(repo, 'branch', `dispatch/${originalId}`);
+    cutUnmergedDeliveryBranch(originalId);
     const created = await createHandoff({
       dir: repo, subject: 'kb:dispatch', allowed_agents: ['claude'], wk: WK_ID, slice: 's1',
       base_ref: `dispatch/${originalId}`, fixup_context: 'F1: fix it',
@@ -778,7 +794,7 @@ describe('createHandoff from a slice row — fix-up and drift', () => {
       web: true,
       timeout_secs: 900,
     });
-    git(repo, 'branch', `dispatch/${originalId}`);
+    cutUnmergedDeliveryBranch(originalId);
     const created = await createHandoff({
       dir: repo, subject: 'kb:dispatch', allowed_agents: ['claude'], wk: WK_ID, slice: 's1',
       base_ref: `dispatch/${originalId}`, fixup_context: 'F1: fix it',
@@ -809,7 +825,7 @@ describe('createHandoff from a slice row — fix-up and drift', () => {
       web: true,
       timeout_secs: 900,
     });
-    git(repo, 'branch', `dispatch/${originalId}`);
+    cutUnmergedDeliveryBranch(originalId);
     const created = await createHandoff({
       dir: repo, subject: 'kb:dispatch', allowed_agents: ['claude'], wk: WK_ID, slice: 's1',
       base_ref: `dispatch/${originalId}`, fixup_context: 'F1: fix it',
@@ -831,7 +847,7 @@ describe('createHandoff from a slice row — fix-up and drift', () => {
 
   it('authors cleanly when the original has no grants; empty stays empty', async () => {
     const originalId = await authorOriginalHandoff();
-    git(repo, 'branch', `dispatch/${originalId}`);
+    cutUnmergedDeliveryBranch(originalId);
     const created = await createHandoff({
       dir: repo, subject: 'kb:dispatch', allowed_agents: ['claude'], wk: WK_ID, slice: 's1',
       base_ref: `dispatch/${originalId}`, fixup_context: 'F1: fix it',
@@ -914,7 +930,7 @@ describe('createHandoff from a slice row — fix-up and drift', () => {
       web: true,
       timeout_secs: 900,
     });
-    git(repo, 'branch', `dispatch/${originalId}`);
+    cutUnmergedDeliveryBranch(originalId);
     execFileSync(TSX, [
       CLI, 'create-handoff', '--dir', repo, '--subject', 'kb:dispatch', '--allowed-agents', 'claude',
       '--wk', WK_ID, '--slice', 's1', '--base-ref', `dispatch/${originalId}`, '--fixup-context', 'F1: fix it',
@@ -960,7 +976,7 @@ describe('createHandoff from a slice row — fix-up and drift', () => {
       web: true,
       timeout_secs: 900,
     });
-    git(repo, 'branch', `dispatch/${originalId}`);
+    cutUnmergedDeliveryBranch(originalId);
     execFileSync(TSX, [
       CLI, 'create-handoff', '--dir', repo, '--subject', 'kb:dispatch', '--allowed-agents', 'claude',
       '--wk', WK_ID, '--slice', 's1', '--base-ref', `dispatch/${originalId}`, '--fixup-context', 'F1: fix it',
@@ -1255,6 +1271,90 @@ describe('createHandoff chains a slice on the work item\'s last delivery', () =>
     if (!parsed.ok) throw new Error(parsed.message);
     expect(parsed.data.base_ref).toBe(head.branch);
     expect(parsed.data.fixup_context).toBe('F1: fix the red test');
+  });
+
+  // WK-0412 s2: a fix-up is built only on the chain end; naming an older member refuses INVALID_HANDOFF.
+  it('a fix-up whose base_ref names an older chain member refuses INVALID_HANDOFF and the message gives the chain end', async () => {
+    await setupChainRepo(CHAIN_WK, CHAIN_SLICES);
+    const first = await makeDeliveredHead({ dir: repo, hoId: 'HO-0001', workItem: CHAIN_WK, slice: 's1' });
+    const second = await makeDeliveredHead({
+      dir: repo, hoId: 'HO-0002', workItem: CHAIN_WK, slice: 's1', fromRef: first.branch,
+      handoffExtra: { fixup_context: 'F1: fix it' },
+    });
+    const fixup = await createHandoff({
+      dir: repo, subject: 'kb:dispatch', allowed_agents: ['claude'], wk: CHAIN_WK, slice: 's1',
+      base_ref: first.branch, fixup_context: 'F2: fix it again',
+    });
+    expect(fixup.ok).toBe(false);
+    if (fixup.ok) return;
+    expect(fixup.error).toBe('INVALID_HANDOFF');
+    expect(fixup.message).toContain(second.branch);
+    expect(fixup.message).toContain(first.branch);
+  });
+
+  // WK-0412 s2: a fix-up repairs the last unmerged delivery; with none, it is an operator decision.
+  it('a fix-up when the work item has no unmerged delivery refuses INVALID_HANDOFF', async () => {
+    await setupChainRepo(CHAIN_WK, CHAIN_SLICES);
+    const original = await createHandoff({ dir: repo, subject: 'kb:dispatch', allowed_agents: ['claude'], wk: CHAIN_WK, slice: 's1' });
+    if (!original.ok) throw new Error(original.message);
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-m', 'original handoff, no delivery branch');
+
+    const fixup = await createHandoff({
+      dir: repo, subject: 'kb:dispatch', allowed_agents: ['claude'], wk: CHAIN_WK, slice: 's1',
+      base_ref: `dispatch/${original.data.handoffId}`, fixup_context: 'F1: fix it',
+    });
+    expect(fixup.ok).toBe(false);
+    if (fixup.ok) return;
+    expect(fixup.error).toBe('INVALID_HANDOFF');
+    expect(fixup.message).toContain('operator decision');
+  });
+
+  // WK-0412 s2: the limit lives in MAX_FIXUPS_PER_CHAIN; these tests build from the constant, never a literal.
+  describe('the fix-up limit (MAX_FIXUPS_PER_CHAIN)', () => {
+    /** Builds a chain of one slice delivery plus `fixupCount` fix-ups, newest head last. */
+    async function buildChainWithFixups(fixupCount: number): Promise<{ branch: string; hoId: string }> {
+      let head = await makeDeliveredHead({ dir: repo, hoId: 'HO-0001', workItem: CHAIN_WK, slice: 's1' });
+      for (let i = 0; i < fixupCount; i++) {
+        const hoId = `HO-000${i + 2}`;
+        head = await makeDeliveredHead({
+          dir: repo, hoId, workItem: CHAIN_WK, slice: 's1', fromRef: head.branch,
+          handoffExtra: { fixup_context: `F${i + 1}: fix it` },
+        });
+      }
+      return { branch: head.branch, hoId: head.hoId };
+    }
+
+    it('a chain with one fewer fix-up than the limit accepts one more', async () => {
+      await setupChainRepo(CHAIN_WK, CHAIN_SLICES);
+      const head = await buildChainWithFixups(MAX_FIXUPS_PER_CHAIN - 1);
+      const fixup = await createHandoff({
+        dir: repo, subject: 'kb:dispatch', allowed_agents: ['claude'], wk: CHAIN_WK, slice: 's1',
+        base_ref: head.branch, fixup_context: 'F-last: fix it',
+      });
+      expect(fixup.ok).toBe(true);
+    });
+
+    it('a chain at the limit refuses FIXUP_LIMIT, names each fix-up and the limit, and writes no handoff file', async () => {
+      await setupChainRepo(CHAIN_WK, CHAIN_SLICES);
+      const head = await buildChainWithFixups(MAX_FIXUPS_PER_CHAIN);
+      const before = await readdir(join(repo, 'wiki', 'handoffs'));
+
+      const fixup = await createHandoff({
+        dir: repo, subject: 'kb:dispatch', allowed_agents: ['claude'], wk: CHAIN_WK, slice: 's1',
+        base_ref: head.branch, fixup_context: 'F-over: fix it',
+      });
+      expect(fixup.ok).toBe(false);
+      if (fixup.ok) return;
+      expect(fixup.error).toBe('FIXUP_LIMIT');
+      for (let i = 0; i < MAX_FIXUPS_PER_CHAIN; i++) {
+        expect(fixup.message).toContain(`HO-000${i + 2}`);
+      }
+      expect(fixup.message).toContain(String(MAX_FIXUPS_PER_CHAIN));
+      expect((fixup.detail as { limit: number }).limit).toBe(MAX_FIXUPS_PER_CHAIN);
+      expect((fixup.detail as { fixups: string[] }).fixups).toHaveLength(MAX_FIXUPS_PER_CHAIN);
+      expect(await readdir(join(repo, 'wiki', 'handoffs'))).toEqual(before);
+    });
   });
 
   it('a call outside a git repository still refuses LOOKUP_FAILED', async () => {

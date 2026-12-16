@@ -709,8 +709,46 @@ describe('admission.ts — base_ref-aware baseSha resolution (S6a)', () => {
   });
 
   it("resolves baseSha to the declared base_ref's SHA, not current HEAD", async () => {
+    // WK-0412 s2: admission now refuses an implement handoff whose base_ref is not its
+    // work item's chain end, so the base_ref branch must be a REAL chain head: an
+    // implement handoff of WK-9002 (HO-0001, distinct from this test's own HO-TEST),
+    // committed live on the current branch, with its own delivery commit on the branch.
+    await mkdir(join(repoRoot, 'wiki', 'handoffs'), { recursive: true });
+    await writeFile(
+      join(repoRoot, 'wiki', 'handoffs', 'HO-0001.md'),
+      [
+        '---',
+        'id: HO-0001',
+        'title: "Chain head fixture"',
+        'mode: implement',
+        'write_scope: []',
+        'base_ref: null',
+        'web: false',
+        'credentials: []',
+        'read_first: []',
+        'work_item: WK-9002',
+        `slice: ${SLICE_ID}`,
+        'acceptance:',
+        '  - "AC-1: placeholder"',
+        'validation: ["true"]',
+        'status: draft',
+        '---',
+        '',
+        '# HO-0001',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    execFileSync('git', ['add', '-A'], { cwd: repoRoot });
+    execFileSync('git', ['commit', '-m', 'author HO-0001'], { cwd: repoRoot });
+
+    const originalBranch = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: repoRoot }).toString().trim();
+    execFileSync('git', ['checkout', '-q', '-b', 'dispatch/HO-0001'], { cwd: repoRoot });
+    await writeFile(join(repoRoot, 'HO-0001.delivered'), 'delivered\n', 'utf8');
+    execFileSync('git', ['add', '-A'], { cwd: repoRoot });
+    execFileSync('git', ['commit', '-m', 'dispatch: HO-0001'], { cwd: repoRoot });
     const branchSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot }).toString().trim();
-    execFileSync('git', ['branch', 'dispatch/HO-TEST'], { cwd: repoRoot });
+    execFileSync('git', ['checkout', '-q', originalBranch], { cwd: repoRoot });
 
     // Advance HEAD past the branch so a correct implementation is forced to
     // diverge from "just use HEAD" to satisfy this assertion.
@@ -720,7 +758,7 @@ describe('admission.ts — base_ref-aware baseSha resolution (S6a)', () => {
     const headSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot }).toString().trim();
     expect(headSha).not.toBe(branchSha);
 
-    const result = await checkAdmission(makeHandoff({ base_ref: 'dispatch/HO-TEST' }), repoRoot);
+    const result = await checkAdmission(makeHandoff({ base_ref: 'dispatch/HO-0001' }), repoRoot);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.data.baseSha).toBe(branchSha);

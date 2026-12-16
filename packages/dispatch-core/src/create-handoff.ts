@@ -14,7 +14,7 @@ import { checkWriteScopeEntryShape, readFirstEntryExists } from './admission.js'
 import { parseHandoff } from './ho.js';
 import { evidenceForDelivery, readValidationEvidence, validationEvidencePath, type ValidationEvidence } from './host-validation.js';
 import { loadValidationRegistry } from './repo-config.js';
-import { findWorkItemChainHead, latestDeliveredRun, mergedSliceDeliveries, sliceChainState, walkChain } from './work-item-chain.js';
+import { findWorkItemChainHead, latestDeliveredRun, mergedSliceDeliveries, sliceChainState, walkChain, MAX_FIXUPS_PER_CHAIN } from './work-item-chain.js';
 import { probeWikiSource } from './wiki-source.js';
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
@@ -527,6 +527,37 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
           { reason: 'head_not_green' },
         );
       }
+    }
+  }
+
+  if (isFixup) {
+    const head = await findWorkItemChainHead(targetDir, wk);
+    if (!head.ok) return head;
+    if (head.data === null) {
+      return fail(
+        'INVALID_HANDOFF',
+        `A fix-up repairs the last unmerged delivery of ${wk}, and it has none. Next step: stop and report ` +
+          '(a change to merged work is an operator decision).',
+      );
+    }
+    const chainEnd = `dispatch/${head.data.hoId}`;
+    if (input.base_ref !== chainEnd) {
+      return fail(
+        'INVALID_HANDOFF',
+        `A fix-up is built on the end of ${wk}'s chain: base_ref would be ${chainEnd}; got base_ref: ${input.base_ref}.`,
+      );
+    }
+    const chainResult = await walkChain(targetDir, head.data.branch, head.data.hoId);
+    if (!chainResult.ok) return chainResult;
+    const fixups = chainResult.data.membersNewestFirst.filter((member) => (member.handoff.fixup_context ?? '').trim() !== '');
+    if (fixups.length >= MAX_FIXUPS_PER_CHAIN) {
+      return fail(
+        'FIXUP_LIMIT',
+        `The chain of ${wk} already holds ${fixups.length} fix-up(s) (the limit is ${MAX_FIXUPS_PER_CHAIN}): ${fixups.map((m) => m.hoId).join(', ')}. ` +
+          'One more is refused. Next step: report to the operator, the slice or the spec is wrong. The chain can still merge with ' +
+          'each open finding judged dismiss or defer while its last delivery is green, or be given up with abandon-delivery.',
+        { fixups: fixups.map((m) => m.hoId), limit: MAX_FIXUPS_PER_CHAIN },
+      );
     }
   }
 

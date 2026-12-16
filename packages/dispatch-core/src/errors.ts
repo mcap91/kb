@@ -61,6 +61,8 @@ export type DispatchErrorCode =
   | 'BASE_DRIFT'
   // --- v2 slice chain readiness (create-handoff) ---
   | 'SLICE_NOT_READY'
+  // --- v2 one chain end per work item, fix-up limit (WK-0412 s2) ---
+  | 'FIXUP_LIMIT'
   // --- v2 slice chain completeness (derive-review, merge-delivery) ---
   | 'SLICES_UNDELIVERED'
   // --- v2 uncommitted declared inputs (WK-0272, DEC-0047 A2 R9) ---
@@ -142,6 +144,7 @@ export const V2_REFUSAL_CODES = [
   'CLAUDE_PERMISSION_PROBE_FAILED',
   'BASE_DRIFT',
   'SLICE_NOT_READY',
+  'FIXUP_LIMIT',
   'SLICES_UNDELIVERED',
   'UNCOMMITTED_READ_FIRST',
   'REVIEWED_SHA_MISMATCH',

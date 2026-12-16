@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 
 import type { SliceRow } from '@kb/wiki-core';
 
-import { findWorkItemChainHead, mergedSliceDeliveries, sliceChainState, undeliveredSlices, type SliceDeliveryMember } from '../packages/dispatch-core/src/work-item-chain.js';
+import { findActiveWorkItemRun, findWorkItemChainHead, mergedSliceDeliveries, sliceChainState, undeliveredSlices, type SliceDeliveryMember } from '../packages/dispatch-core/src/work-item-chain.js';
 
 function row(overrides: Partial<SliceRow> & { id: string }): SliceRow {
   return { title: 'Fixture row', write_scope: [], depends_on: [], validation: 'npm test', status: 'todo', ...overrides };
@@ -459,9 +459,105 @@ describe('findWorkItemChainHead', () => {
       expect(result.error).toBe('SLICE_NOT_READY');
       expect(result.message).toContain('dispatch/HO-0001');
       expect(result.message).toContain('dispatch/HO-0002');
+      expect(result.message).toContain('abandon-delivery');
+      expect(result.message).not.toContain('git branch -D');
       expect((result.detail as { reason: string }).reason).toBe('two_chain_heads');
     } finally {
       await teardown();
     }
+  });
+
+  it('excludeHoId skips that branch as if it did not exist, turning two ends into one', async () => {
+    await setup();
+    try {
+      await writeHandoff(repo, 'HO-0001', { workItem: WK });
+      git(repo, 'add', '-A');
+      git(repo, 'commit', '-q', '-m', 'author HO-0001');
+      cutDeliveryBranch(repo, 'HO-0001', 'HEAD');
+
+      await writeHandoff(repo, 'HO-0002', { workItem: WK });
+      git(repo, 'add', '-A');
+      git(repo, 'commit', '-q', '-m', 'author HO-0002');
+      const sha2 = cutDeliveryBranch(repo, 'HO-0002', 'HEAD');
+
+      const excluded = await findWorkItemChainHead(repo, WK, 'HO-0001');
+      expect(excluded.ok).toBe(true);
+      if (!excluded.ok) return;
+      expect(excluded.data).toEqual({ hoId: 'HO-0002', branch: 'dispatch/HO-0002', sha: sha2 });
+    } finally {
+      await teardown();
+    }
+  });
+});
+
+/** Writes `.agent-runs/runs/<hoId>/<runId>/state.json` for `findActiveWorkItemRun` fixtures. */
+async function writeRunState(
+  dir: string,
+  hoId: string,
+  runId: string,
+  state: { status: string; heartbeat_at?: string; pid?: number },
+): Promise<void> {
+  const runDir = join(dir, '.agent-runs', 'runs', hoId, runId);
+  await mkdir(runDir, { recursive: true });
+  await writeFile(join(runDir, 'state.json'), `${JSON.stringify(state, null, 2)}\n`, 'utf-8');
+}
+
+describe('findActiveWorkItemRun', () => {
+  let repo: string;
+
+  beforeEach(async () => {
+    repo = await mkdtemp(join(tmpdir(), 'kb-active-run-'));
+    await initRepo(repo);
+  });
+
+  afterEach(async () => {
+    await rm(repo, { recursive: true, force: true });
+  });
+
+  it('no runs directory gives null', async () => {
+    const result = await findActiveWorkItemRun(repo, WK);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data).toBeNull();
+  });
+
+  it('finds a running implement handoff of the work item with a fresh heartbeat', async () => {
+    await writeHandoff(repo, 'HO-0002', { workItem: WK });
+    await writeRunState(repo, 'HO-0002', 'RUN-0001', { status: 'running', heartbeat_at: new Date().toISOString(), pid: 999999999 });
+
+    const result = await findActiveWorkItemRun(repo, WK);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data).toEqual({ hoId: 'HO-0002', runId: 'RUN-0001' });
+  });
+
+  it('a running handoff of another work item is not found', async () => {
+    await writeHandoff(repo, 'HO-0002', { workItem: 'WK-0002' });
+    await writeRunState(repo, 'HO-0002', 'RUN-0001', { status: 'running', heartbeat_at: new Date().toISOString(), pid: 999999999 });
+
+    const result = await findActiveWorkItemRun(repo, WK);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data).toBeNull();
+  });
+
+  it('a running state with an old heartbeat and a dead pid is not active', async () => {
+    await writeHandoff(repo, 'HO-0002', { workItem: WK });
+    await writeRunState(repo, 'HO-0002', 'RUN-0001', { status: 'running', heartbeat_at: '2000-01-01T00:00:00.000Z', pid: 999999999 });
+
+    const result = await findActiveWorkItemRun(repo, WK);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data).toBeNull();
+  });
+
+  it('the excluded handoff is not found, even with a fresh heartbeat', async () => {
+    await writeHandoff(repo, 'HO-0002', { workItem: WK });
+    await writeRunState(repo, 'HO-0002', 'RUN-0001', { status: 'running', heartbeat_at: new Date().toISOString(), pid: 999999999 });
+
+    const result = await findActiveWorkItemRun(repo, WK, 'HO-0002');
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data).toBeNull();
   });
 });

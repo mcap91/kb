@@ -71,6 +71,7 @@ describe('errors.ts — V2_REFUSAL_CODES', () => {
       'CLAUDE_PERMISSION_PROBE_FAILED',
       'BASE_DRIFT',
       'SLICE_NOT_READY',
+      'FIXUP_LIMIT',
       'SLICES_UNDELIVERED',
       'UNCOMMITTED_READ_FIRST',
       'REVIEWED_SHA_MISMATCH',

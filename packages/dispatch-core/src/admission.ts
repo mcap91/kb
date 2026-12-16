@@ -31,6 +31,7 @@ import { validateWriteScopeChain } from './write-scope-chain.js';
 import { checkDataMountEntry, isMountableRoot, isWithinRoot } from './mountability.js';
 import { MOUNT_NAME, getHostConfigPath, loadHostConfig, type HostConfig } from './host-config.js';
 import { loadLimitsConfig } from './repo-config.js';
+import { findActiveWorkItemRun, findWorkItemChainHead } from './work-item-chain.js';
 
 const execFile = promisify(execFileCb);
 
@@ -861,6 +862,48 @@ export async function checkWorkItemExists(
   return ok(null);
 }
 
+/**
+ * v2 one-chain-per-work-item gate (WK-0412 s2), extending the work-item-existence gate:
+ * an `implement`-mode HO must be built on its work item's current chain end — the
+ * unmerged `dispatch/` branch `findWorkItemChainHead` returns, excluding this handoff's
+ * own branch — and no other implement handoff of the same work item may be actively
+ * running. Non-implement modes skip this entirely (`ok(null)`).
+ */
+export async function checkWorkItemChain(handoff: Handoff, repoRoot: string): Promise<DispatchResult<null>> {
+  if (handoff.mode !== 'implement') return ok(null);
+
+  const head = await findWorkItemChainHead(repoRoot, handoff.work_item!, handoff.id);
+  if (!head.ok) return head;
+
+  const chainEnd = head.data ? `dispatch/${head.data.hoId}` : null;
+  const declaredBaseRef = handoff.base_ref === null || handoff.base_ref === '' ? null : handoff.base_ref;
+
+  if (declaredBaseRef !== chainEnd) {
+    return fail(
+      'SLICE_NOT_READY',
+      `Handoff ${handoff.id} is built on ${declaredBaseRef ?? 'HEAD (no base_ref)'}, but ${handoff.work_item}'s chain now ends at ` +
+        `${chainEnd ?? 'no unmerged delivery — this handoff must be built from HEAD'}. Delivering ${handoff.id} as it stands would ` +
+        `give ${handoff.work_item} a second chain end. Next step: create the handoff again with create-handoff ` +
+        `(a slice: wk + slice; a fix-up: the same call with base_ref the chain end and fixup_context).`,
+      { reason: 'not_on_chain_end', base_ref: declaredBaseRef, chain_end: chainEnd },
+    );
+  }
+
+  const activeRun = await findActiveWorkItemRun(repoRoot, handoff.work_item!, handoff.id);
+  if (!activeRun.ok) return activeRun;
+  if (activeRun.data !== null) {
+    return fail(
+      'ACTIVE_RUN_EXISTS',
+      `${activeRun.data.hoId} (run ${activeRun.data.runId}) is another implement handoff of ${handoff.work_item} that is still running; ` +
+        `a work item builds one handoff at a time on one chain. Next step: wait for that run (its watch command, or status) or stop it ` +
+        `with stop-run, then dispatch again.`,
+      { handoffId: activeRun.data.hoId, runId: activeRun.data.runId },
+    );
+  }
+
+  return ok(null);
+}
+
 const MAX_LISTED_COMMITS = 20;
 
 function isWikiPath(entry: string): boolean {
@@ -1052,6 +1095,9 @@ export async function checkAdmission(handoff: Handoff, repoRoot: string): Promis
 
   const workItemExistsCheck = await checkWorkItemExists(handoff, repoRoot);
   if (!workItemExistsCheck.ok) return workItemExistsCheck;
+
+  const workItemChainCheck = await checkWorkItemChain(handoff, repoRoot);
+  if (!workItemChainCheck.ok) return workItemChainCheck;
 
   // attrSha is always the mother repo's current HEAD. For an unchained
   // handoff baseSha is that same commit (the line below reuses it, one git

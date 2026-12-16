@@ -5,7 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -123,6 +123,14 @@ describe('fixup_context through createHandoff, the CLI and the MCP tool', () => 
     if (!original.ok) throw new Error(original.message);
     execFileSync('git', ['add', '-A'], { cwd: repo });
     execFileSync('git', ['commit', '-m', 'original handoff'], { cwd: repo });
+    // WK-0412 s2: a fix-up is built only on the work item's chain end, so dispatch/HO-0001
+    // must be a real unmerged delivery branch with its own `dispatch: HO-0001` commit.
+    const originalBranch = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: repo }).toString().trim();
+    execFileSync('git', ['checkout', '-b', 'dispatch/HO-0001'], { cwd: repo });
+    await writeFile(join(repo, 'HO-0001.delivered'), 'delivered\n');
+    execFileSync('git', ['add', '-A'], { cwd: repo });
+    execFileSync('git', ['commit', '-m', 'dispatch: HO-0001'], { cwd: repo });
+    execFileSync('git', ['checkout', originalBranch], { cwd: repo });
   });
 
   afterEach(async () => {

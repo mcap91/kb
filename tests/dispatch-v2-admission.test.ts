@@ -24,6 +24,7 @@ import { checkAdmission } from '../packages/dispatch-core/src/admission.js';
 import { assemblePrompt } from '../packages/dispatch-core/src/assemble.js';
 import { SLICE_ID, slicesSection } from './helpers/slice-fixture.js';
 import { writeHostConfig } from './helpers/host-config-fixture.js';
+import { makeDeliveredHead } from './helpers/delivered-head.js';
 
 /**
  * A deterministic snapshot of every path under `root` (relative path, kind,
@@ -660,8 +661,46 @@ describe('admission.ts — attrSha is admission-time mother HEAD', () => {
   });
 
   it('stays at mother HEAD when the base_ref branch is ahead of it', async () => {
+    // WK-0412 s2: admission now refuses an implement handoff whose base_ref is not its
+    // work item's chain end, so the base_ref branch must be a REAL chain head: an
+    // implement handoff of WK-9003 (HO-0001, distinct from this test's own HO-ATTR),
+    // committed live on the current branch, with its own delivery commit on the branch.
+    await mkdir(join(repoRoot, 'wiki', 'handoffs'), { recursive: true });
+    await writeFile(
+      join(repoRoot, 'wiki', 'handoffs', 'HO-0001.md'),
+      [
+        '---',
+        'id: HO-0001',
+        'title: "Chain head fixture"',
+        'mode: implement',
+        'write_scope: []',
+        'base_ref: null',
+        'web: false',
+        'credentials: []',
+        'read_first: []',
+        'work_item: WK-9003',
+        `slice: ${SLICE_ID}`,
+        'acceptance:',
+        '  - "AC-1: placeholder"',
+        'validation: ["true"]',
+        'status: draft',
+        '---',
+        '',
+        '# HO-0001',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    execFileSync('git', ['add', '-A'], { cwd: repoRoot });
+    execFileSync('git', ['commit', '-qm', 'author HO-0001'], { cwd: repoRoot });
+
+    const originalBranch = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: repoRoot }).toString().trim();
+    execFileSync('git', ['checkout', '-q', '-b', 'dispatch/HO-0001'], { cwd: repoRoot });
+    await writeFile(join(repoRoot, 'HO-0001.delivered'), 'delivered\n', 'utf8');
+    execFileSync('git', ['add', '-A'], { cwd: repoRoot });
+    execFileSync('git', ['commit', '-qm', 'dispatch: HO-0001'], { cwd: repoRoot });
     const branchSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot }).toString().trim();
-    execFileSync('git', ['branch', 'dispatch/HO-ATTR'], { cwd: repoRoot });
+    execFileSync('git', ['checkout', '-q', originalBranch], { cwd: repoRoot });
 
     // Advance mother HEAD past the branch so baseSha must diverge from attrSha.
     await writeFile(join(repoRoot, 'second.md'), 'second commit content\n', 'utf8');
@@ -670,7 +709,7 @@ describe('admission.ts — attrSha is admission-time mother HEAD', () => {
     const headSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot }).toString().trim();
     expect(headSha).not.toBe(branchSha);
 
-    const result = await checkAdmission(makeSliceHandoff({ base_ref: 'dispatch/HO-ATTR' }), repoRoot);
+    const result = await checkAdmission(makeSliceHandoff({ base_ref: 'dispatch/HO-0001' }), repoRoot);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.data.baseSha).toBe(branchSha);
@@ -968,5 +1007,185 @@ describe('admission.ts — host:<name> mount resolution', () => {
     } finally {
       await rm(rootB, { recursive: true, force: true });
     }
+  });
+});
+
+
+// ---------------------------------------------------------------------------
+// admission.ts — checkWorkItemChain (WK-0412 s2): one chain end per work item,
+// and ACTIVE_RUN_EXISTS while another implement handoff of the same work item runs.
+// ---------------------------------------------------------------------------
+
+describe('admission.ts — checkWorkItemChain (one chain end, active-run gate)', () => {
+  let repo: string;
+  const WK = 'WK-9400';
+
+  function chainHandoff(overrides: Partial<Handoff> = {}): Handoff {
+    return {
+      id: 'HO-9401',
+      title: 'Chain gate fixture',
+      mode: 'implement',
+      write_scope: ['src/'],
+      base_ref: null,
+      web: false,
+      credentials: [],
+      data_mounts: [],
+      export_mounts: [],
+      runtime_envs: [],
+      read_first: ['README.md'],
+      vars: [],
+      acceptance: ['AC-1: example'],
+      validation: ['true'],
+      status: 'draft',
+      work_item: WK,
+      slice: SLICE_ID,
+      ...overrides,
+    };
+  }
+
+  beforeEach(async () => {
+    repo = await mkdtemp(join(tmpdir(), 'kb-chain-gate-'));
+    execFileSync('git', ['init', '-q'], { cwd: repo });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repo });
+    execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: repo });
+    await writeFile(join(repo, 'README.md'), 'test repo\n', 'utf8');
+    await mkdir(join(repo, 'src'), { recursive: true });
+    await writeFile(join(repo, 'src', 'a.ts'), 'export {};\n', 'utf8');
+    await mkdir(join(repo, 'wiki', 'issues'), { recursive: true });
+    await writeFile(join(repo, 'wiki', 'issues', `${WK}.md`), `---
+id: "${WK}"
+title: "Fixture WK"
+status: todo
+---
+
+# ${WK}: Fixture
+
+${slicesSection()}`, 'utf8');
+    execFileSync('git', ['add', '-A'], { cwd: repo });
+    execFileSync('git', ['commit', '-qm', 'init'], { cwd: repo });
+  });
+
+  afterEach(async () => {
+    await rm(repo, { recursive: true, force: true });
+  });
+
+  function headSha(): string {
+    return execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo }).toString().trim();
+  }
+
+  it('an implement handoff whose base_ref is the chain end is admitted', async () => {
+    const head = await makeDeliveredHead({ dir: repo, hoId: 'HO-0001', workItem: WK, slice: SLICE_ID });
+    const result = await checkAdmission(chainHandoff({ id: 'HO-9401', base_ref: head.branch }), repo);
+    expect(result.ok).toBe(true);
+  });
+
+  it('a handoff with no base_ref while the work item has an unmerged delivery refuses SLICE_NOT_READY with reason not_on_chain_end', async () => {
+    const head = await makeDeliveredHead({ dir: repo, hoId: 'HO-0001', workItem: WK, slice: SLICE_ID });
+    const result = await checkAdmission(chainHandoff({ id: 'HO-9401', base_ref: null }), repo);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('SLICE_NOT_READY');
+    expect((result.detail as { reason: string }).reason).toBe('not_on_chain_end');
+    expect((result.detail as { chain_end: string }).chain_end).toBe(head.branch);
+  });
+
+  it("one whose base_ref names an older chain member refuses the same", async () => {
+    const first = await makeDeliveredHead({ dir: repo, hoId: 'HO-0001', workItem: WK, slice: SLICE_ID });
+    const second = await makeDeliveredHead({ dir: repo, hoId: 'HO-0002', workItem: WK, slice: SLICE_ID, fromRef: first.branch });
+    const result = await checkAdmission(chainHandoff({ id: 'HO-9401', base_ref: first.branch }), repo);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('SLICE_NOT_READY');
+    expect((result.detail as { reason: string }).reason).toBe('not_on_chain_end');
+    expect((result.detail as { chain_end: string }).chain_end).toBe(second.branch);
+  });
+
+  it('the chain end\'s own handoff dispatched again (its own branch exists) is admitted', async () => {
+    await makeDeliveredHead({ dir: repo, hoId: 'HO-9401', workItem: WK, slice: SLICE_ID });
+    const result = await checkAdmission(chainHandoff({ id: 'HO-9401', base_ref: null, base_sha: headSha() }), repo);
+    expect(result.ok).toBe(true);
+  });
+
+  it('a code_review handoff is not checked', async () => {
+    const result = await checkAdmission(
+      chainHandoff({ id: 'HO-9402', mode: 'code_review', write_scope: [], work_item: undefined, slice: undefined, base_ref: null, base_sha: headSha() }),
+      repo,
+    );
+    expect(result.ok).toBe(true);
+  });
+
+  it('an active run of another implement handoff of the same work item refuses ACTIVE_RUN_EXISTS naming it', async () => {
+    await mkdir(join(repo, 'wiki', 'handoffs'), { recursive: true });
+    await writeFile(
+      join(repo, 'wiki', 'handoffs', 'HO-9403.md'),
+      [
+        '---',
+        'id: HO-9403',
+        'title: "Running fixture"',
+        'mode: implement',
+        'write_scope: []',
+        'base_ref: null',
+        'web: false',
+        'credentials: []',
+        'read_first: []',
+        `work_item: ${WK}`,
+        `slice: ${SLICE_ID}`,
+        'acceptance:',
+        '  - "AC-1: placeholder"',
+        'validation: ["true"]',
+        'status: draft',
+        '---',
+        '',
+        '# HO-9403',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    const runDir = join(repo, '.agent-runs', 'runs', 'HO-9403', 'RUN-0001');
+    await mkdir(runDir, { recursive: true });
+    await writeFile(join(runDir, 'state.json'), JSON.stringify({ status: 'running', heartbeat_at: new Date().toISOString(), pid: 999999999 }), 'utf8');
+
+    const result = await checkAdmission(chainHandoff({ id: 'HO-9401', base_ref: null }), repo);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('ACTIVE_RUN_EXISTS');
+    expect(result.message).toContain('HO-9403');
+    expect((result.detail as { handoffId: string }).handoffId).toBe('HO-9403');
+    expect((result.detail as { runId: string }).runId).toBe('RUN-0001');
+  });
+
+  it('an active run of another work item does not block', async () => {
+    await mkdir(join(repo, 'wiki', 'handoffs'), { recursive: true });
+    await writeFile(
+      join(repo, 'wiki', 'handoffs', 'HO-9404.md'),
+      [
+        '---',
+        'id: HO-9404',
+        'title: "Running fixture, other work item"',
+        'mode: implement',
+        'write_scope: []',
+        'base_ref: null',
+        'web: false',
+        'credentials: []',
+        'read_first: []',
+        'work_item: WK-9999',
+        `slice: ${SLICE_ID}`,
+        'acceptance:',
+        '  - "AC-1: placeholder"',
+        'validation: ["true"]',
+        'status: draft',
+        '---',
+        '',
+        '# HO-9404',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    const runDir = join(repo, '.agent-runs', 'runs', 'HO-9404', 'RUN-0001');
+    await mkdir(runDir, { recursive: true });
+    await writeFile(join(runDir, 'state.json'), JSON.stringify({ status: 'running', heartbeat_at: new Date().toISOString(), pid: 999999999 }), 'utf8');
+
+    const result = await checkAdmission(chainHandoff({ id: 'HO-9401', base_ref: null, base_sha: headSha() }), repo);
+    expect(result.ok).toBe(true);
   });
 });

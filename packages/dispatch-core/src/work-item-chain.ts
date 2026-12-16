@@ -17,6 +17,7 @@ import type { DispatchResult } from './errors.js';
 import { ok, fail } from './errors.js';
 import { parseHandoff, type Handoff } from './ho.js';
 import { isRunId } from './paths.js';
+import { isRunActive } from './run-state.js';
 
 const execFile = promisify(execFileCb);
 
@@ -180,7 +181,11 @@ export interface WorkItemChainHead {
  * item has two unmerged attempts that do not contain each other: `fail('SLICE_NOT_READY', ...)`
  * naming them, with `detail.reason` `two_chain_heads`.
  */
-export async function findWorkItemChainHead(dir: string, wk: string): Promise<DispatchResult<WorkItemChainHead | null>> {
+export async function findWorkItemChainHead(
+  dir: string,
+  wk: string,
+  excludeHoId?: string,
+): Promise<DispatchResult<WorkItemChainHead | null>> {
   let listed: string;
   try {
     const { stdout } = await execFile(
@@ -199,6 +204,7 @@ export async function findWorkItemChainHead(dir: string, wk: string): Promise<Di
     if (branch === undefined || sha === undefined) continue;
     const match = DISPATCH_BRANCH.exec(branch);
     if (!match) continue;
+    if (match[1] === excludeHoId) continue;
     candidates.push({ branch, hoId: match[1]!, sha });
   }
 
@@ -240,10 +246,68 @@ export async function findWorkItemChainHead(dir: string, wk: string): Promise<Di
   return fail(
     'SLICE_NOT_READY',
     `${wk} has two unmerged dispatch/ branches that do not contain each other: ${kept.map((c) => c.branch).join(', ')}. ` +
-      `A work item has one chain. Next step: delete the branch of the abandoned attempt (git branch -D <branch>) and retry.`,
+      `A work item has one chain. Next step: keep one attempt and move each other chain end out of the chain with ` +
+      `abandon-delivery (handoff_id), one end at a time, then retry.`,
     { reason: 'two_chain_heads', branches: kept.map((c) => c.branch) },
   );
 }
+
+/**
+ * `excludeHoId`'s own run directories are skipped (a run checks the OTHER implement
+ * handoffs of its work item, never itself). For each other `.agent-runs/runs/HO-NNNN`
+ * directory and each run directory inside it whose `state.json` reads as an object
+ * `isRunActive` accepts, parses `wiki/handoffs/<id>.md` live from disk and returns the
+ * first whose handoff parses with `mode: implement` and `work_item` equal to `wk`. No
+ * runs directory (`ENOENT`), or no match: `ok(null)`. Another error listing the runs
+ * directory is `fail('LOOKUP_FAILED', ...)` with the cause; an unreadable run directory
+ * or state file is skipped. Uses its own small readdir/JSON reader rather than
+ * dispatch-background.ts's private `listRunIds`/`tryReadJson`, which would make an
+ * import cycle (dispatch-background.ts imports admission.ts, which needs this function).
+ */
+export async function findActiveWorkItemRun(
+  repoRoot: string,
+  wk: string,
+  excludeHoId?: string,
+): Promise<DispatchResult<{ hoId: string; runId: string } | null>> {
+  const runsRoot = join(repoRoot, '.agent-runs', 'runs');
+  let hoIds: string[];
+  try {
+    hoIds = await readdir(runsRoot);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return ok(null);
+    return fail('LOOKUP_FAILED', `Failed to list run directories in ${runsRoot}.`, err);
+  }
+
+  for (const hoId of hoIds) {
+    if (hoId === excludeHoId) continue;
+    let runIds: string[];
+    try {
+      runIds = await readdir(join(runsRoot, hoId));
+    } catch {
+      continue; // Unreadable run directory — skipped.
+    }
+    for (const runId of runIds) {
+      let state: Record<string, unknown>;
+      try {
+        state = JSON.parse(await readFile(join(runsRoot, hoId, runId, 'state.json'), 'utf-8')) as Record<string, unknown>;
+      } catch {
+        continue; // Unreadable or malformed state file — skipped.
+      }
+      if (typeof state !== 'object' || state === null || !isRunActive(state)) continue;
+
+      const parsed = await parseHandoff(join(repoRoot, 'wiki', 'handoffs', `${hoId}.md`));
+      if (!parsed.ok) continue;
+      if (parsed.data.mode !== 'implement') continue;
+      if (parsed.data.work_item !== wk) continue;
+      return ok({ hoId, runId });
+    }
+  }
+
+  return ok(null);
+}
+
+// shortcut: one constant for every repo, not a repo setting; upgrade when the number must differ per repo or per run.
+export const MAX_FIXUPS_PER_CHAIN = 3;
 
 /** The chain-member fields `sliceChainState` needs: a work-item id, a slice row id, and whether it is a fix-up. */
 export interface SliceDeliveryMember {

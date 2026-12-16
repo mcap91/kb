@@ -2,6 +2,7 @@ import { z } from 'zod';
 import {
   FINDING_JUDGMENTS,
   FIXUP_AUTHORING_RULES,
+  abandonDelivery,
   checkEnvironment,
   cleanup,
   createHandoff,
@@ -36,7 +37,7 @@ export const tools: ToolDef[] = [
   },
   {
     name: 'create-handoff',
-    description: 'Create a repo-local HO handoff document. An implement handoff is always generated from a slice: pass wk + slice (derives title, write_scope, read_first, validation, and an objective and acceptance copied from the work item\'s ### Slice <id> section, with the work item objective as context; mode defaults to implement). The work item needs a ## Slices table; one row is enough. Code sets base_ref for a slice: the work item\'s last unmerged delivery, or none for the first slice; it refuses SLICE_NOT_READY while a depends_on slice is undelivered or that delivery\'s host validation did not pass. A fix-up is the same call plus base_ref and fixup_context; it copies runtime_envs, vars, data_mounts, export_mounts, credentials, web and timeout_secs from the handoff base_ref names for any of those this call omits, and uses a given value (even [] or false) whole instead. redteam, research and explore_code take explicit title, mode, acceptance and validation instead. When the handoff\'s write scope overlaps the source directories this server loaded, the result carries warnings, because merging that delivery makes the server refuse SERVER_STALE until it is reconnected.',
+    description: 'Create a repo-local HO handoff document. An implement handoff is always generated from a slice: pass wk + slice (derives title, write_scope, read_first, validation, and an objective and acceptance copied from the work item\'s ### Slice <id> section, with the work item objective as context; mode defaults to implement). The work item needs a ## Slices table; one row is enough. Code sets base_ref for a slice: the work item\'s last unmerged delivery, or none for the first slice; it refuses SLICE_NOT_READY while a depends_on slice is undelivered or that delivery\'s host validation did not pass. A fix-up is the same call plus base_ref and fixup_context; it copies runtime_envs, vars, data_mounts, export_mounts, credentials, web and timeout_secs from the handoff base_ref names for any of those this call omits, and uses a given value (even [] or false) whole instead. redteam, research and explore_code take explicit title, mode, acceptance and validation instead. When the handoff\'s write scope overlaps the source directories this server loaded, the result carries warnings, because merging that delivery makes the server refuse SERVER_STALE until it is reconnected. A fix-up is built only on the end of the work item\'s chain; a chain holds at most three fix-ups, and a fourth refuses FIXUP_LIMIT.',
     inputSchema: dirSchema.extend({
       title: z.string().optional(),
       subject: z.string(),
@@ -89,7 +90,7 @@ export const tools: ToolDef[] = [
   },
   {
     name: 'dispatch',
-    description: 'Run the v2 dispatch pipeline: gate → clone → jail → worker → delivery → capture. Always runs in background; returns runId immediately plus a `watch` command — run it as a background Bash command (run_in_background: true) to be notified when the run reaches terminal status. Use status for a point-in-time check.',
+    description: 'Run the v2 dispatch pipeline: gate → clone → jail → worker → delivery → capture. Always runs in background; returns runId immediately plus a `watch` command — run it as a background Bash command (run_in_background: true) to be notified when the run reaches terminal status. Use status for a point-in-time check. Refuses SLICE_NOT_READY when an implement handoff\'s base is no longer the end of its work item\'s chain, and ACTIVE_RUN_EXISTS while another implement handoff of the same work item is running.',
     inputSchema: z.object({
       dir: z.string().describe('Target repo directory'),
       handoff: z.string().describe('Repo-relative path to the HO file, e.g. wiki/handoffs/HO-0004.md'),
@@ -162,6 +163,19 @@ export const tools: ToolDef[] = [
             }
           : {}),
       }),
+  },
+  {
+    name: 'abandon-delivery',
+    description:
+      'Move an unmerged implement delivery out of its work item\'s chain: renames the branch dispatch/<id> to ' +
+      'abandoned/<id>/<sha>; no commit is lost. Use it when a work item has two chain ends (SLICE_NOT_READY, ' +
+      'two_chain_heads) or a chain is given up; abandon a chain from its end. Refuses a merged branch, a branch ' +
+      'inside a chain, and any active implement run of the work item.',
+    inputSchema: z.object({
+      dir: z.string().describe('Target repo directory'),
+      handoff_id: z.string().describe('The implement HO id whose unmerged delivery branch to abandon (e.g. HO-0034)'),
+    }),
+    handler: async (input) => abandonDelivery({ dir: input.dir as string, handoff_id: input.handoff_id as string }),
   },
   {
     name: 'restamp',

@@ -163,13 +163,17 @@ describe('BASE_DRIFT (WK-0152) — tracked wiki (the normal repo shape)', () => 
 
   // Why: chained HOs run on an immutable dispatch/ branch, and the orchestrator edits the WK mid-chain by design (decision 8).
   it('never refuses a chained HO, even unstamped and after drift', async () => {
-    git(repo, 'branch', 'dispatch/HO-9000');
+    // WK-0412 s2: admission now refuses an implement handoff whose base_ref is not its
+    // work item's chain end, so dispatch/HO-9000 must be a REAL chain head: makeDeliveredHead
+    // writes its implement handoff (work_item WK-9152, slice SLICE_ID) and cuts the branch one
+    // commit ahead of the pre-drift HEAD.
+    const head = await makeDeliveredHead({ dir: repo, hoId: 'HO-9000', workItem: 'WK-9152', slice: SLICE_ID });
     await writeFile(join(repo, 'src', 'app.ts'), 'export const v = 2;\n');
     commitAll(repo, 'touch app');
-    const result = await checkAdmission(makeHandoff({ base_ref: 'dispatch/HO-9000' }), repo);
+    const result = await checkAdmission(makeHandoff({ base_ref: head.branch }), repo);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.data.baseSha).toBe(stampSha);
+    expect(result.data.baseSha).toBe(head.sha);
   });
 });
 

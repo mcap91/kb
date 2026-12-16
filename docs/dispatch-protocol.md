@@ -49,15 +49,18 @@ delivery in the chain (or a `depends_on` cycle); `already_delivered`, when the r
 delivered — by a chain member, or by a delivery merged into `HEAD` — naming the delivering handoff;
 `head_not_green`, when the chain head's last delivery's host validation did not pass; `no_head_evidence`,
 when this machine holds no delivered run of the head or its evidence cannot be produced; and
-`two_chain_heads`, when two unmerged branches of the work item do not contain each other (delete the
-abandoned attempt's branch and retry). A row counts as delivered by a delivery — in the chain or already
+`two_chain_heads`, when two unmerged branches of the work item do not contain each other (keep one
+attempt and move each other chain end out of the chain with `abandon-delivery`, one end at a time, then
+retry). A row counts as delivered by a delivery — in the chain or already
 merged into `HEAD` — never by its own status cell; a row with a closed status is not required. A
 chain-head lookup outside a
 git repository, or one that otherwise cannot run, refuses `LOOKUP_FAILED`. The head's host validation
 evidence is read once from its stored file when that file is for the head's own commit — pass or fail, it
 is never run again — and produced once, the same way, when no such stored result exists. A fix-up call
-(`fixup_context` given) is unchanged by any of this: it keeps the caller's `base_ref` and runs none of
-these checks.
+(`fixup_context` given) runs its own chain checks instead: it finds the work item's chain head the same
+way, refuses `INVALID_HANDOFF` when the work item has no unmerged delivery or when `base_ref` does not
+equal `dispatch/<that head's id>` (naming the chain end), then walks the chain and refuses `FIXUP_LIMIT`
+when it already holds `MAX_FIXUPS_PER_CHAIN` (three) fix-ups, naming each of them and the limit.
 
 `objective` and `acceptance` come from the slice's own section in the work item, a `### Slice <id>`
 heading that ends at the next heading of level 3 or higher. The text before its `#### Acceptance`
@@ -187,8 +190,22 @@ here is a persisted review state — it all re-runs, every time, against the liv
 | `timeout_secs`, if declared, does not exceed the operator cap (`wiki/.dispatch/limits.json`'s `max_worker_timeout_secs`; absent = 3600s) | `WORKER_TIMEOUT_EXCEEDS_CAP` |
 | `implement` declares a `work_item` whose `wiki/issues/<id>.md` can be read (read from the working tree, in both wiki shapes) | `WORK_ITEM_NOT_FOUND` |
 | `implement` declares a `slice` that is a row of that work item's `## Slices` table | `BAD_RECORD` |
+| `implement`: `base_ref` equals the work item's current chain end (or none, when the work item has no unmerged delivery) | `SLICE_NOT_READY` |
+| `implement`: no other implement handoff of the same work item is actively running | `ACTIVE_RUN_EXISTS` |
 | An HO carrying `reviewed_sha`: the commit it would clone (`base_ref`, else HEAD) is that sha — a derived review runs only against the head it was derived for | `REVIEWED_SHA_MISMATCH` |
 | Fresh-HEAD HOs: declared paths haven't changed since `base_sha`/`base_wiki_sha` | `BASE_DRIFT` (see below) |
+
+One work item builds on one chain: an `implement` handoff's `base_ref` (excluding its own branch, when it
+is re-dispatched) must equal `dispatch/<id>` of the work item's current chain head, or carry no `base_ref`
+when the work item has no unmerged delivery, else it refuses `SLICE_NOT_READY` with `detail.reason`
+`not_on_chain_end`, naming the declared `base_ref` and the expected chain end; and no other `implement`
+handoff of the same work item may have an active run (a fresh heartbeat or a live pid), else it refuses
+`ACTIVE_RUN_EXISTS` naming that handoff and run. Giving a work item two unmerged chain ends, or two
+implement handoffs running at once, is exactly what these two checks close. The controller re-runs the
+whole admission gate again after it writes its own `running` state, so two launches of the same work item
+at the same moment can both still be admitted by the synchronous pre-spawn gate and then have at most one
+survive the controller's own re-check; the other's refusal shows in that run's terminal state, not in the
+`dispatch` call's result.
 
 ### Where read_first resolves
 
@@ -1219,6 +1236,21 @@ The result also reports `reviewCount` (`code_review` handoffs on chain members t
 with the reason it stayed, for example a branch not fully merged). A branch that stays is not a merge
 failure.
 
+### `abandon-delivery`
+
+Moves an unmerged implement delivery branch (`dispatch/<id>`) out of its work item's chain by renaming
+it to `abandoned/<id>/<full commit sha>`, never deleting a commit: a handoff abandoned again after a new
+delivery gets a new name, since the sha differs. It is the way out of a `SLICE_NOT_READY` /
+`two_chain_heads` refusal (abandon each extra chain end, one at a time) and of a chain the operator gives
+up on. It refuses, in order: a bad `handoff_id` (`MISSING_FIELD`); a handoff that does not parse or is not
+`mode: implement` (`BAD_RECORD`); no `dispatch/<id>` branch (`BAD_RECORD`); a branch already merged into
+`HEAD` — nothing to abandon (`BAD_RECORD`); an active implement run of the same work item, this handoff
+included (`ACTIVE_RUN_EXISTS`) — a running fix-up built on the branch would bring its commits back; and
+another unmerged implement branch of the same work item whose commits still contain this branch's commit
+— abandon the chain end first, one end at a time (`BAD_RECORD`, naming every such branch). When the target
+name already exists (a second abandon of the same handoff landing on the same commit), it deletes
+`refs/heads/dispatch/<id>` instead of renaming, since the old name would no longer point anywhere new.
+
 ### `cleanup`
 
 Removes orphaned `.agent-runs/reviews/` and `.agent-runs/runs/` directories past a retention window
@@ -1281,8 +1313,10 @@ no implement delivery after the review, while the chain has no finished review, 
 delivered after the review, or while the host validation of the last delivery is not green.
 Each fix adds a test that fails before the fix and passes after it. `derive-review` on the fix-up HO then
 reviews only the fix-up; skip it only for a trivial fix-up. One budget covers every fix-up on a chain,
-review-driven or not: at most two; past that, the orchestrator stops and reports to the operator,
-because the slice or the spec is wrong.
+review-driven or not: at most three; past that, the orchestrator stops and reports to the operator,
+because the slice or the spec is wrong. `create-handoff` enforces this itself: it builds a fix-up only on
+the work item's chain end and refuses a fourth with `FIXUP_LIMIT`, naming the existing fix-ups and the
+limit (`MAX_FIXUPS_PER_CHAIN`, work-item-chain.ts).
 Red tests: send a fix-up, or report. An override of red or missing test evidence needs an explicit
 operator instruction. The orchestrator does not ask the operator to approve a fix-up.
 
@@ -1302,7 +1336,7 @@ is the source list; a test fails if this table and that list disagree:
 | Host / prompt budget | `PREFLIGHT_FAILED`, `NO_ISOLATION_ROUTE`, `CLI_PATH_NOT_MOUNTABLE`, `CONTEXT_BUDGET_EXCEEDED` |
 | Worker-specific | `CLAUDE_PERMISSION_PROBE_FAILED` |
 | Concurrency | `ACTIVE_RUN_EXISTS` |
-| Slice chain (`create-handoff`, `derive-review`, `merge-delivery`) | `SLICE_NOT_READY`, `SLICES_UNDELIVERED` |
+| Slice chain (`create-handoff`, `derive-review`, `merge-delivery`, `dispatch`) | `SLICE_NOT_READY`, `SLICES_UNDELIVERED`, `FIXUP_LIMIT` |
 | MCP server | `SERVER_STALE` |
 | Merge (`merge-delivery`) | `NO_VALIDATION_REGISTRY` |
 
@@ -1320,8 +1354,9 @@ consuming repo, the write scope never overlaps them — those trees belong to th
 handoff's write scope names. `status` and `stop-run` still work while stale, so a stale session can see and
 stop its runs.
 
-`ACTIVE_RUN_EXISTS` is same-handoff single-flight only: one active run per HO. Different handoffs
-dispatch concurrently, each in its own clone of `base_sha`. Only merges to main serialize.
+`ACTIVE_RUN_EXISTS` refuses a second active run of one handoff, and an implement run while another
+implement handoff of the same work item is running. Other handoffs dispatch concurrently, each in its
+own clone of `base_sha`. Only merges to main serialize.
 
 `dispatch` itself is background-only: it returns a `watch` command immediately rather than blocking on
 the worker. A refusal above happens synchronously, before that background run is even started. A refusal the
