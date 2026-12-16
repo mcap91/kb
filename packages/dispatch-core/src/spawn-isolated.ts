@@ -162,9 +162,12 @@ function boundedHeadCapture(cap: number) {
 }
 
 /**
- * Bounded streaming accumulator — TAIL-capped: keeps the most recently
- * pushed `cap` bytes, dropping whole chunks from the front as new data
- * arrives. kb collapses chassis's two-stage stderr handling (full 1 MiB
+ * Bounded streaming accumulator — TAIL-capped: keeps the LAST
+ * `min(total, cap)` bytes of everything pushed, across chunk boundaries —
+ * dropping whole chunks from the front only when the chunks behind them still
+ * hold at least `cap` bytes, and otherwise cutting excess bytes off the start
+ * of the oldest chunk, on a UTF-8 character boundary.
+ * kb collapses chassis's two-stage stderr handling (full 1 MiB
  * capture + a separate 4 KiB tail slice via buildBoundedStderrDetail,
  * workspace-agent-launch-core.mjs:380-408, tail slicing at :393-397) into
  * one rolling buffer, since kb's `SpawnResult` surfaces a single bounded
@@ -184,19 +187,26 @@ function boundedTailCapture(cap: number) {
       if (str.length === 0) return;
       chunks.push(str);
       bytes += Buffer.byteLength(str, 'utf8');
-      while (bytes > cap && chunks.length > 1) {
+      while (bytes > cap && chunks.length > 0) {
         truncated = true;
-        const dropped = chunks.shift();
-        if (dropped !== undefined) bytes -= Buffer.byteLength(dropped, 'utf8');
-      }
-      if (bytes > cap) {
-        // One chunk alone exceeds the cap: keep its last `cap` bytes, starting on a UTF-8 character boundary.
-        truncated = true;
-        const sole = Buffer.from(chunks[0] ?? '', 'utf8');
-        let start = sole.length - cap;
-        while (start < sole.length && ((sole[start] ?? 0) & 0xc0) === 0x80) start += 1;
-        chunks[0] = sole.subarray(start).toString('utf8');
-        bytes = sole.length - start;
+        // Bytes held by the chunks AFTER the oldest one. Enough to cover the cap
+        // on their own: drop the oldest chunk whole. Otherwise cut the excess
+        // bytes from the start of the oldest chunk (the single-chunk case is
+        // this same cut with no chunk after it), moving the cut forward to the
+        // next UTF-8 character boundary.
+        let afterOldest = 0;
+        for (let i = 1; i < chunks.length; i += 1) afterOldest += Buffer.byteLength(chunks[i] ?? '', 'utf8');
+        if (afterOldest >= cap) {
+          const dropped = chunks.shift();
+          if (dropped !== undefined) bytes -= Buffer.byteLength(dropped, 'utf8');
+          continue;
+        }
+        const oldest = Buffer.from(chunks[0] ?? '', 'utf8');
+        // Keep enough of the oldest chunk to bring the total down to cap.
+        let start = Math.max(0, oldest.length - (cap - afterOldest));
+        while (start < oldest.length && ((oldest[start] ?? 0) & 0xc0) === 0x80) start += 1;
+        chunks[0] = oldest.subarray(start).toString('utf8');
+        bytes -= start;
       }
     },
     text: (): string => chunks.join(''),
