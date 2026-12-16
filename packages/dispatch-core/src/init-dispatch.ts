@@ -137,6 +137,12 @@ Example: a backend with \`"rate_key_prefix": "openrouter/"\` running
 \`deepseek/deepseek-v4.1-flash\` looks up \`openrouter/deepseek/deepseek-v4.1-flash\` in
 the rate table, and the response doc shows \`| rate_key | openrouter/deepseek/deepseek-v4.1-flash |\`.
 
+For the claude family, the id in that lookup is not the configured \`model_id\` -- a Claude CLI
+alias such as \`sonnet\` has no rate-table row of its own. It is the model the CLI reports it
+actually ran, read from its result line's own usage breakdown. When the CLI reports no model, the
+configured \`model_id\` is used; when it reports more than one, the estimate reads
+\`unavailable (several_models)\` and the \`rate_key\` row shows no key at all.
+
 ## request_params (optional)
 
 An opaque \`Record<string, unknown>\` object on any backend entry. Its contents are passed

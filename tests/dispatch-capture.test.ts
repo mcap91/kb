@@ -159,3 +159,66 @@ describe('capture.ts — writeResponseDoc resumedFrom', () => {
     expect(result.data.responseContent).not.toContain('resumed_from');
   });
 });
+
+// ---------------------------------------------------------------------------
+// capture.ts — writeResponseDoc's started_at / completed_at frontmatter
+// ---------------------------------------------------------------------------
+
+describe('capture.ts — writeResponseDoc started_at / completed_at', () => {
+  let runDir: string | undefined;
+
+  afterEach(async () => {
+    if (runDir) await rm(runDir, { recursive: true, force: true });
+    runDir = undefined;
+  });
+
+  const delivery: DeliveryOutcome = {
+    status: 'delivered',
+    branch: 'dispatch/HO-0004',
+    commitSha: 'abc123',
+    changedFiles: ['src/a.ts'],
+  };
+
+  it('renders the exact started_at passed in, directly after effort_requested, and a completed_at that is a valid ISO 8601 UTC timestamp not earlier than started_at', async () => {
+    runDir = await mkdtemp(join(tmpdir(), 'kb-capture-started-'));
+    const startedAt = '2026-01-01T00:00:00.000Z';
+    const result = await writeResponseDoc({
+      runDir,
+      handoff: { id: 'HO-0004', title: 'Timed fixture', mode: 'implement' },
+      delivery,
+      effort: 'medium',
+      startedAt,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    expect(result.data.responseContent).toContain(`started_at: ${startedAt}`);
+
+    const lines = result.data.responseContent.split('\n');
+    const effortIndex = lines.findIndex((line) => line.startsWith('effort_requested:'));
+    expect(lines[effortIndex + 1]).toBe(`started_at: ${startedAt}`);
+    expect(lines[effortIndex + 2]).toMatch(/^completed_at: /);
+
+    const completedAtLine = lines[effortIndex + 2];
+    const completedAt = completedAtLine.slice('completed_at: '.length);
+    expect(completedAt.endsWith('Z')).toBe(true);
+    const parsed = new Date(completedAt);
+    expect(Number.isNaN(parsed.getTime())).toBe(false);
+    expect(parsed.getTime()).toBeGreaterThanOrEqual(new Date(startedAt).getTime());
+  });
+
+  it('omits started_at and still writes completed_at when startedAt is not passed', async () => {
+    runDir = await mkdtemp(join(tmpdir(), 'kb-capture-no-started-'));
+    const result = await writeResponseDoc({
+      runDir,
+      handoff: { id: 'HO-0004', title: 'Timed fixture', mode: 'implement' },
+      delivery,
+      effort: 'medium',
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    expect(result.data.responseContent).not.toContain('started_at:');
+    expect(result.data.responseContent).toMatch(/completed_at: .+Z/);
+  });
+});

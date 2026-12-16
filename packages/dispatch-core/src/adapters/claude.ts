@@ -68,6 +68,15 @@ export interface ClaudeResult {
   /** `permission_denials.length` — non-zero flips `outcome` to `failed` even though Claude leaves `is_error: false` on a tool-permission block. */
   permissionDenials: number;
   numTurns: number;
+  /**
+   * Distinct `canonicalModel` values across the result line's `modelUsage`
+   * entries, in first-seen order -- the model(s) the CLI actually ran, as
+   * opposed to the configured `model_id`, which may be a CLI alias the
+   * rate table has no row for. An entry whose `canonicalModel` is missing
+   * or not a string adds nothing. Empty when `modelUsage` is absent, not an
+   * object, or carries no entry with a string `canonicalModel`.
+   */
+  canonicalModels: string[];
 }
 
 // New v2 error code produced by this module; shares the ADAPTER_FAILED code
@@ -195,6 +204,28 @@ function extractUsage(event: Record<string, unknown>): ClaudeUsage {
 }
 
 /**
+ * Distinct `canonicalModel` values across `modelUsage`'s entries, in
+ * first-seen order (object key order follows the parsed JSON's own
+ * insertion order) -- the model(s) the CLI actually ran. An entry without a
+ * string `canonicalModel` adds nothing; a repeated value is not added twice.
+ */
+function extractCanonicalModels(event: Record<string, unknown>): string[] {
+  const modelUsage = isRecord(event.modelUsage) ? event.modelUsage : null;
+  if (modelUsage === null) return [];
+  const seen = new Set<string>();
+  const canonicalModels: string[] = [];
+  for (const entry of Object.values(modelUsage)) {
+    if (!isRecord(entry)) continue;
+    const canonicalModel = entry.canonicalModel;
+    if (typeof canonicalModel === 'string' && !seen.has(canonicalModel)) {
+      seen.add(canonicalModel);
+      canonicalModels.push(canonicalModel);
+    }
+  }
+  return canonicalModels;
+}
+
+/**
  * Parse `claude -p --output-format json`'s stdout — a SINGLE JSON object,
  * not JSON-lines (contrast Pi/Codex). Returns ADAPTER_FAILED only when
  * stdout doesn't parse as JSON at all (e.g. the CLI crashed before emitting
@@ -219,6 +250,7 @@ export function parseClaudeOutput(stdout: string): DispatchResult<ClaudeResult> 
   const lastAssistantText = typeof event.result === 'string' ? event.result : '';
   const numTurns = typeof event.num_turns === 'number' ? event.num_turns : 0;
   const permissionDenials = Array.isArray(event.permission_denials) ? event.permission_denials.length : 0;
+  const canonicalModels = extractCanonicalModels(event);
 
   if (event.is_error === true) {
     // The run's own `stop_reason` can be misleading on an API error (e.g.
@@ -230,7 +262,7 @@ export function parseClaudeOutput(stdout: string): DispatchResult<ClaudeResult> 
         : typeof event.terminal_reason === 'string'
           ? event.terminal_reason
           : undefined;
-    return ok({ outcome: 'error', stopReason, usage, lastAssistantText, permissionDenials, numTurns });
+    return ok({ outcome: 'error', stopReason, usage, lastAssistantText, permissionDenials, numTurns, canonicalModels });
   }
 
   if (permissionDenials > 0) {
@@ -244,6 +276,7 @@ export function parseClaudeOutput(stdout: string): DispatchResult<ClaudeResult> 
       lastAssistantText,
       permissionDenials,
       numTurns,
+      canonicalModels,
     });
   }
 
@@ -254,5 +287,6 @@ export function parseClaudeOutput(stdout: string): DispatchResult<ClaudeResult> 
     lastAssistantText,
     permissionDenials,
     numTurns,
+    canonicalModels,
   });
 }

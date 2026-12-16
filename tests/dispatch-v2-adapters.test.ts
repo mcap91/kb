@@ -232,6 +232,21 @@ describe('adapters/claude.ts — parseClaudeOutput (S6c, golden fixtures)', () =
     expect(result.data.lastAssistantText).toContain('Files created');
     expect(result.data.permissionDenials).toBe(0);
     expect(result.data.numTurns).toBeGreaterThan(0);
+    // The run's result line reports the model it actually ran, in first-seen
+    // order, distinct — the configured model_id may be a CLI alias the rate
+    // table has no row for; this is what the rate lookup uses instead.
+    expect(result.data.canonicalModels).toEqual(['claude-sonnet-5']);
+  });
+
+  it('reports the canonical model, not its [1m]-suffixed modelUsage key', () => {
+    const fixturePath = join(__dirname, 'fixtures', 'claude-p-output-json-schema-report.json');
+    const stdout = readFileSync(fixturePath, 'utf8');
+
+    const result = parseClaudeOutput(stdout);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    expect(result.data.canonicalModels).toEqual(['claude-opus-5-5']);
   });
 
   it('parses the model-not-found fixture as an error with the 404 status as stopReason', () => {
@@ -244,6 +259,9 @@ describe('adapters/claude.ts — parseClaudeOutput (S6c, golden fixtures)', () =
 
     expect(result.data.outcome).toBe('error');
     expect(result.data.stopReason).toContain('404');
+    // An empty modelUsage object (no run ever reached a model) reports no
+    // canonical models at all, never a fabricated one.
+    expect(result.data.canonicalModels).toEqual([]);
   });
 
   it('parses the permission-denied fixture as failed, despite is_error: false', () => {
