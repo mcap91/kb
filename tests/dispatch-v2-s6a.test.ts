@@ -887,7 +887,8 @@ describe('capture.ts — Recovery Signal section rendering (S6a.1)', () => {
     const written = await readFile(result.data.responsePath, 'utf8');
     expect(written).toContain('outcome: delivered');
     expect(written).toContain('delivery_method: structured');
-    expect(written).not.toContain('reason:');
+    expect(written).not.toMatch(/^reason:/m);
+    expect(written).toContain('cost_usd_reason: no_usage');
   });
 });
 
@@ -932,7 +933,8 @@ describe('capture.ts — mechanical verdict ladder (DEC-0010 / WK-0095)', () => 
     if (!result.ok) return;
     const written = await readFile(result.data.responsePath, 'utf8');
     expect(written).toContain('outcome: delivered');
-    expect(written).not.toContain('reason:');
+    expect(written).not.toMatch(/^reason:/m);
+    expect(written).toContain('cost_usd_reason: no_usage');
   });
 
   it('implement mode + no_delta delivery -> outcome: failed, reason: no_deliverable (DEC-0010: silence plus no deliverable is failure, never success)', async () => {
@@ -954,7 +956,8 @@ describe('capture.ts — mechanical verdict ladder (DEC-0010 / WK-0095)', () => 
     if (!result.ok) return;
     const written = await readFile(result.data.responsePath, 'utf8');
     expect(written).toContain('outcome: delivered');
-    expect(written).not.toContain('reason:');
+    expect(written).not.toMatch(/^reason:/m);
+    expect(written).toContain('cost_usd_reason: no_usage');
   });
 
   it('implement mode + refused_out_of_scope delivery -> outcome: refused, reason carries the delivery status', async () => {
