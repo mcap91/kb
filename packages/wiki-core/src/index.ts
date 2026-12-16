@@ -197,6 +197,7 @@ export {
   readSection,
   readSliceSection,
   readSlices,
+  setSliceStatus,
   SLICE_COLUMNS,
   readHardening,
   readResolutions,

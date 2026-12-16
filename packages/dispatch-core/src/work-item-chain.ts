@@ -17,6 +17,7 @@ import type { DispatchResult } from './errors.js';
 import { ok, fail } from './errors.js';
 import { parseHandoff, type Handoff } from './ho.js';
 import { isRunId } from './paths.js';
+import { isRunActive } from './run-state.js';
 
 const execFile = promisify(execFileCb);
 
@@ -180,7 +181,11 @@ export interface WorkItemChainHead {
  * item has two unmerged attempts that do not contain each other: `fail('SLICE_NOT_READY', ...)`
  * naming them, with `detail.reason` `two_chain_heads`.
  */
-export async function findWorkItemChainHead(dir: string, wk: string): Promise<DispatchResult<WorkItemChainHead | null>> {
+export async function findWorkItemChainHead(
+  dir: string,
+  wk: string,
+  excludeHoId?: string,
+): Promise<DispatchResult<WorkItemChainHead | null>> {
   let listed: string;
   try {
     const { stdout } = await execFile(
@@ -199,6 +204,7 @@ export async function findWorkItemChainHead(dir: string, wk: string): Promise<Di
     if (branch === undefined || sha === undefined) continue;
     const match = DISPATCH_BRANCH.exec(branch);
     if (!match) continue;
+    if (match[1] === excludeHoId) continue;
     candidates.push({ branch, hoId: match[1]!, sha });
   }
 
@@ -240,10 +246,68 @@ export async function findWorkItemChainHead(dir: string, wk: string): Promise<Di
   return fail(
     'SLICE_NOT_READY',
     `${wk} has two unmerged dispatch/ branches that do not contain each other: ${kept.map((c) => c.branch).join(', ')}. ` +
-      `A work item has one chain. Next step: delete the branch of the abandoned attempt (git branch -D <branch>) and retry.`,
+      `A work item has one chain. Next step: keep one attempt and move each other chain end out of the chain with ` +
+      `abandon-delivery (handoff_id), one end at a time, then retry.`,
     { reason: 'two_chain_heads', branches: kept.map((c) => c.branch) },
   );
 }
+
+/**
+ * `excludeHoId`'s own run directories are skipped (a run checks the OTHER implement
+ * handoffs of its work item, never itself). For each other `.agent-runs/runs/HO-NNNN`
+ * directory and each run directory inside it whose `state.json` reads as an object
+ * `isRunActive` accepts, parses `wiki/handoffs/<id>.md` live from disk and returns the
+ * first whose handoff parses with `mode: implement` and `work_item` equal to `wk`. No
+ * runs directory (`ENOENT`), or no match: `ok(null)`. Another error listing the runs
+ * directory is `fail('LOOKUP_FAILED', ...)` with the cause; an unreadable run directory
+ * or state file is skipped. Uses its own small readdir/JSON reader rather than
+ * dispatch-background.ts's private `listRunIds`/`tryReadJson`, which would make an
+ * import cycle (dispatch-background.ts imports admission.ts, which needs this function).
+ */
+export async function findActiveWorkItemRun(
+  repoRoot: string,
+  wk: string,
+  excludeHoId?: string,
+): Promise<DispatchResult<{ hoId: string; runId: string } | null>> {
+  const runsRoot = join(repoRoot, '.agent-runs', 'runs');
+  let hoIds: string[];
+  try {
+    hoIds = await readdir(runsRoot);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return ok(null);
+    return fail('LOOKUP_FAILED', `Failed to list run directories in ${runsRoot}.`, err);
+  }
+
+  for (const hoId of hoIds) {
+    if (hoId === excludeHoId) continue;
+    let runIds: string[];
+    try {
+      runIds = await readdir(join(runsRoot, hoId));
+    } catch {
+      continue; // Unreadable run directory — skipped.
+    }
+    for (const runId of runIds) {
+      let state: Record<string, unknown>;
+      try {
+        state = JSON.parse(await readFile(join(runsRoot, hoId, runId, 'state.json'), 'utf-8')) as Record<string, unknown>;
+      } catch {
+        continue; // Unreadable or malformed state file — skipped.
+      }
+      if (typeof state !== 'object' || state === null || !isRunActive(state)) continue;
+
+      const parsed = await parseHandoff(join(repoRoot, 'wiki', 'handoffs', `${hoId}.md`));
+      if (!parsed.ok) continue;
+      if (parsed.data.mode !== 'implement') continue;
+      if (parsed.data.work_item !== wk) continue;
+      return ok({ hoId, runId });
+    }
+  }
+
+  return ok(null);
+}
+
+// shortcut: one constant for every repo, not a repo setting; upgrade when the number must differ per repo or per run.
+export const MAX_FIXUPS_PER_CHAIN = 3;
 
 /** The chain-member fields `sliceChainState` needs: a work-item id, a slice row id, and whether it is a fix-up. */
 export interface SliceDeliveryMember {
@@ -252,27 +316,29 @@ export interface SliceDeliveryMember {
 }
 
 export interface SliceChainState {
-  /** The delivering handoff id per row id, for rows a member delivered. */
+  /** The delivering handoff id per row id, for rows a chain member delivered (never a merged delivery — see `merged`). */
   deliveredBy: Map<string, string>;
-  /** Ids of required rows (not done, not terminal) that are not delivered, in table order. */
+  /** Ids of rows with no delivery (a chain member's or a merged one's) whose status is not a `TERMINAL_PREDECESSOR_STATUSES` value, in table order. A `done` cell never makes a row delivered. */
   undelivered: string[];
-  /** Rows that are not required and that no member delivered — the rows this chain does not ship. */
+  /** Rows with no delivery whose status is a `TERMINAL_PREDECESSOR_STATUSES` value — not required. A `done` cell never makes a row not required. */
   notRequired: { id: string; status: string }[];
-  /** The dependency-readiness projection over the work item's rows, with a delivered row's status read as `done`. */
+  /** The dependency-readiness projection over the work item's rows, with a delivered row's status read as `done`; a row's own status cell never makes it read as `done`. */
   projection: DependencyProjection;
 }
 
 /**
- * Pure (no I/O): which of a work item's slice rows a chain of members has delivered. A row is
- * delivered when a member's handoff names it (`work_item` equal to `wk`, `slice` equal to the
- * row id, blank `fixup_context`), or when the row's own status is `done`. A row is not required
- * when its status is `done` or a `TERMINAL_PREDECESSOR_STATUSES` value. Does not depend on the
- * order of `members`.
+ * Pure (no I/O): which of a work item's slice rows are delivered — by a chain member (`members`)
+ * or by a merged delivery (`merged`, from `mergedSliceDeliveries`) — never by the row's own status
+ * cell. A row is delivered when a member's handoff names it (`work_item` equal to `wk`, `slice`
+ * equal to the row id, blank `fixup_context`), or when `merged` has its id. A row with no delivery
+ * is not required when its status is a `TERMINAL_PREDECESSOR_STATUSES` value; otherwise it is
+ * undelivered. Does not depend on the order of `members`.
  */
 export function sliceChainState(
   rows: readonly SliceRow[],
   members: readonly SliceDeliveryMember[],
   wk: string,
+  merged: ReadonlyMap<string, string>,
 ): SliceChainState {
   const deliveredBy = new Map<string, string>();
   for (const member of members) {
@@ -285,40 +351,83 @@ export function sliceChainState(
   const undelivered: string[] = [];
   const notRequired: { id: string; status: string }[] = [];
   for (const row of rows) {
-    const delivered = deliveredBy.has(row.id) || row.status === 'done';
-    const required = row.status !== 'done' && !TERMINAL_PREDECESSOR_STATUSES.has(row.status);
-    if (required && !delivered) undelivered.push(row.id);
-    if (!required && !deliveredBy.has(row.id)) notRequired.push({ id: row.id, status: row.status });
+    const delivered = deliveredBy.has(row.id) || merged.has(row.id);
+    if (delivered) continue;
+    if (TERMINAL_PREDECESSOR_STATUSES.has(row.status)) {
+      notRequired.push({ id: row.id, status: row.status });
+    } else {
+      undelivered.push(row.id);
+    }
   }
 
   const projection = buildDependencyProjection(
-    rows.map((row) => ({
-      id: row.id,
-      depends_on: row.depends_on,
-      blocks: [],
-      status: deliveredBy.has(row.id) || row.status === 'done' ? 'done' : row.status,
-    })),
+    rows.map((row) => {
+      const delivered = deliveredBy.has(row.id) || merged.has(row.id);
+      const status = delivered ? 'done' : TERMINAL_PREDECESSOR_STATUSES.has(row.status) ? row.status : 'todo';
+      return { id: row.id, depends_on: row.depends_on, blocks: [], status };
+    }),
   );
 
   return { deliveredBy, undelivered, notRequired, projection };
 }
 
+/**
+ * Row id -> the id of a handoff whose delivery is merged into `HEAD`: a row's delivered-from-git
+ * fact that a chain walk (`members`) cannot see, because a merged delivery's commit is no longer
+ * in any `HEAD..dispatch/<id>` range. Lists every commit reachable from `HEAD`
+ * (`git log --format=%s HEAD`); for each subject matching `DISPATCH_COMMIT_SUBJECT`, parses the
+ * named `wiki/handoffs/<id>.md` live from disk and keeps it when it parses, is `mode: implement`,
+ * names `wk` as its `work_item`, carries a `slice`, and has a blank `fixup_context`. A named
+ * handoff that is missing or does not parse is skipped, never refused. When several handoffs
+ * deliver the same row, any one of their ids is kept. A git failure (not a repository, `HEAD` has
+ * no commit) is `fail('LOOKUP_FAILED', ...)` with the cause.
+ */
+export async function mergedSliceDeliveries(dir: string, wk: string): Promise<DispatchResult<Map<string, string>>> {
+  let stdout: string;
+  try {
+    const result = await execFile('git', ['log', '--format=%s', 'HEAD'], { cwd: dir });
+    stdout = result.stdout;
+  } catch (err) {
+    return fail('LOOKUP_FAILED', `Failed to list commits reachable from HEAD in ${dir}.`, err);
+  }
+
+  const subjects = stdout.split('\n').map((line) => line.trim()).filter((line) => line.length > 0);
+  const deliveries = new Map<string, string>();
+  for (const subject of subjects) {
+    const match = DISPATCH_COMMIT_SUBJECT.exec(subject);
+    if (!match) continue;
+    const hoId = match[1]!;
+    const parsed = await parseHandoff(join(dir, 'wiki', 'handoffs', `${hoId}.md`));
+    if (!parsed.ok) continue;
+    const handoff = parsed.data;
+    if (handoff.mode !== 'implement') continue;
+    if (handoff.work_item !== wk) continue;
+    if (handoff.slice === undefined) continue;
+    if ((handoff.fixup_context ?? '').trim() !== '') continue;
+    if (!deliveries.has(handoff.slice)) deliveries.set(handoff.slice, hoId);
+  }
+  return ok(deliveries);
+}
+
 /** One work item's undelivered-row state, as `undeliveredSlices` reports it. */
 export interface UndeliveredSlicesEntry {
   work_item: string;
-  /** Required row ids (not `done`, not a terminal status) with no delivery in `members`, in table order. */
+  /** Row ids with no delivery (chain member's or merged) whose status is not a terminal one, in table order. A `done` cell never clears this. */
   undelivered: string[];
-  /** Rows not required (status `done` or a terminal status) and not delivered, with their status, in table order. */
+  /** Rows with no delivery whose status is a terminal one — not required, with their status, in table order. A `done` cell never makes a row not required. */
   notRequired: { slice: string; status: string }[];
+  /** Ids of rows a chain member delivers whose cell is not already `done`, in table order — the rows `merge-delivery` writes `done` into after the merge. */
+  statusWrites: string[];
 }
 
 /**
  * For each distinct `work_item` among `members`' handoffs, reads `wiki/issues/<work_item>.md` live
- * from disk and its `## Slices` table, then calls `sliceChainState`. One entry per work item,
- * sorted by work-item id; a member whose handoff has no `work_item` is skipped. Does not depend on
- * the order of `members`. A work-item file that does not exist (`ENOENT`) has no rows and requires
- * nothing, and so does a work item with no `## Slices` table. Any other read error, and a Slices
- * table that does not parse, is a `BAD_RECORD` failure naming the file.
+ * from disk and its `## Slices` table, then calls `mergedSliceDeliveries` and `sliceChainState`.
+ * One entry per work item, sorted by work-item id; a member whose handoff has no `work_item` is
+ * skipped. Does not depend on the order of `members`. A work-item file that does not exist
+ * (`ENOENT`) has no rows and requires nothing, and so does a work item with no `## Slices` table or
+ * no rows — neither makes a git call. Any other read error, and a Slices table that does not parse,
+ * is a `BAD_RECORD` failure naming the file.
  */
 export async function undeliveredSlices(
   dir: string,
@@ -339,12 +448,23 @@ export async function undeliveredSlices(
 
     const slices = readSlices(text);
     if (!slices.ok) return fail('BAD_RECORD', `${relativePath}: ${slices.message}`, slices);
+    if (slices.data.length === 0) {
+      entries.push({ work_item: workItem, undelivered: [], notRequired: [], statusWrites: [] });
+      continue;
+    }
 
-    const state = sliceChainState(slices.data, members, workItem);
+    const merged = await mergedSliceDeliveries(dir, workItem);
+    if (!merged.ok) return merged;
+
+    const state = sliceChainState(slices.data, members, workItem, merged.data);
+    const statusWrites = slices.data
+      .filter((row) => state.deliveredBy.has(row.id) && row.status !== 'done')
+      .map((row) => row.id);
     entries.push({
       work_item: workItem,
       undelivered: state.undelivered,
       notRequired: state.notRequired.map((row) => ({ slice: row.id, status: row.status })),
+      statusWrites,
     });
   }
 

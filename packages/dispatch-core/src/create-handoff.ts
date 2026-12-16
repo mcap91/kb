@@ -14,7 +14,7 @@ import { checkWriteScopeEntryShape, readFirstEntryExists } from './admission.js'
 import { parseHandoff } from './ho.js';
 import { evidenceForDelivery, readValidationEvidence, validationEvidencePath, type ValidationEvidence } from './host-validation.js';
 import { loadValidationRegistry } from './repo-config.js';
-import { findWorkItemChainHead, latestDeliveredRun, sliceChainState, walkChain } from './work-item-chain.js';
+import { findWorkItemChainHead, latestDeliveredRun, mergedSliceDeliveries, sliceChainState, walkChain, MAX_FIXUPS_PER_CHAIN } from './work-item-chain.js';
 import { probeWikiSource } from './wiki-source.js';
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
@@ -250,13 +250,40 @@ function describeBlockedRow(
   if (node.blocked_by.length > 0) {
     return node.blocked_by.map((b) => {
       if (b.reason === 'unsatisfied') return `${b.id} has no delivery in the work item's chain`;
-      if (b.reason === 'terminal_predecessor') return `${b.id}'s status is closed, so it will never be delivered`;
+      if (b.reason === 'terminal_predecessor') return `${b.id} has a closed status, so it will never be delivered`;
       return `${b.id}: no such row`;
     });
   }
   const cycle = diagnostics.find((d) => d.code === 'cycle' && d.ids.includes(node.id));
   if (cycle) return [`a depends_on cycle: ${cycle.ids.join(' -> ')}`];
   return [];
+}
+
+/**
+ * One next-step clause per blocking reason present on a blocked slice row: `unsatisfied` says to
+ * build the blocking row first; `terminal_predecessor` says whether the row is still built is an
+ * operator decision; `missing_target`, and a `depends_on` cycle (`node.blocked_by` empty), say the
+ * record's `depends_on` is wrong.
+ */
+function nextStepsForBlockedRow(
+  node: { id: string; blocked_by: { id: string; reason: string }[] },
+  diagnostics: readonly { code: string; ids: string[] }[],
+): string[] {
+  const steps: string[] = [];
+  const reasons = new Set(node.blocked_by.map((b) => b.reason));
+  if (reasons.has('unsatisfied')) {
+    const first = node.blocked_by.find((b) => b.reason === 'unsatisfied')!;
+    steps.push(`build ${first.id} first`);
+  }
+  if (reasons.has('terminal_predecessor')) {
+    steps.push('whether this row is still built is an operator decision: stop and report');
+  }
+  const hasMissingTarget = reasons.has('missing_target');
+  const hasCycle = node.blocked_by.length === 0 && diagnostics.some((d) => d.code === 'cycle' && d.ids.includes(node.id));
+  if (hasMissingTarget || hasCycle) {
+    steps.push("the record's depends_on is wrong");
+  }
+  return steps;
 }
 
 /**
@@ -422,13 +449,35 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
     if (chainResult !== null && !chainResult.ok) return chainResult;
     const membersNewestFirst = chainResult !== null ? chainResult.data.membersNewestFirst : [];
 
-    const chainState = sliceChainState(slices.data, membersNewestFirst, wk);
+    const merged = await mergedSliceDeliveries(targetDir, wk);
+    if (!merged.ok) return merged;
+
+    const chainState = sliceChainState(slices.data, membersNewestFirst, wk, merged.data);
+
+    const chainDelivery = chainState.deliveredBy.get(slice);
+    const mergedDelivery = merged.data.get(slice);
+    if (chainDelivery !== undefined) {
+      return fail(
+        'SLICE_NOT_READY',
+        `Slice ${slice} of ${wk} is already delivered by ${chainDelivery} in the work item's unmerged chain. A delivered row is not built again. Next step: a change to it is a fix-up (base_ref: dispatch/${head.data!.hoId}, with fixup_context).`,
+        { reason: 'already_delivered', handoff: chainDelivery },
+      );
+    }
+    if (mergedDelivery !== undefined) {
+      return fail(
+        'SLICE_NOT_READY',
+        `Slice ${slice} of ${wk} is already delivered by ${mergedDelivery}, merged into HEAD. A delivered row is not built again. The work is on the target branch, so a change to it is an operator decision: stop and report (the change becomes a new slice row in the record).`,
+        { reason: 'already_delivered', handoff: mergedDelivery },
+      );
+    }
+
     const node = chainState.projection.nodes.find((candidate) => candidate.id === slice);
     if (node !== undefined && node.state === 'blocked') {
       const reasons = describeBlockedRow(node, chainState.projection.diagnostics);
+      const nextSteps = nextStepsForBlockedRow(node, chainState.projection.diagnostics);
       return fail(
         'SLICE_NOT_READY',
-        `Slice ${slice} of ${wk} is not ready: ${reasons.join('; ')}. Next step: build ${node.blocked_by[0]?.id ?? 'the blocking row'} first; for a cycle, correct depends_on in the record.`,
+        `Slice ${slice} of ${wk} is not ready: ${reasons.join('; ')}. Next step: ${nextSteps.join('; ')}.`,
         { reason: 'dependency_undelivered', blocked_by: node.blocked_by },
       );
     }
@@ -478,6 +527,37 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
           { reason: 'head_not_green' },
         );
       }
+    }
+  }
+
+  if (isFixup) {
+    const head = await findWorkItemChainHead(targetDir, wk);
+    if (!head.ok) return head;
+    if (head.data === null) {
+      return fail(
+        'INVALID_HANDOFF',
+        `A fix-up repairs the last unmerged delivery of ${wk}, and it has none. Next step: stop and report ` +
+          '(a change to merged work is an operator decision).',
+      );
+    }
+    const chainEnd = `dispatch/${head.data.hoId}`;
+    if (input.base_ref !== chainEnd) {
+      return fail(
+        'INVALID_HANDOFF',
+        `A fix-up is built on the end of ${wk}'s chain: base_ref would be ${chainEnd}; got base_ref: ${input.base_ref}.`,
+      );
+    }
+    const chainResult = await walkChain(targetDir, head.data.branch, head.data.hoId);
+    if (!chainResult.ok) return chainResult;
+    const fixups = chainResult.data.membersNewestFirst.filter((member) => (member.handoff.fixup_context ?? '').trim() !== '');
+    if (fixups.length >= MAX_FIXUPS_PER_CHAIN) {
+      return fail(
+        'FIXUP_LIMIT',
+        `The chain of ${wk} already holds ${fixups.length} fix-up(s) (the limit is ${MAX_FIXUPS_PER_CHAIN}): ${fixups.map((m) => m.hoId).join(', ')}. ` +
+          'One more is refused. Next step: report to the operator, the slice or the spec is wrong. The chain can still merge with ' +
+          'each open finding judged dismiss or defer while its last delivery is green, or be given up with abandon-delivery.',
+        { fixups: fixups.map((m) => m.hoId), limit: MAX_FIXUPS_PER_CHAIN },
+      );
     }
   }
 

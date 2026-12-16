@@ -32,7 +32,7 @@ Use this model:
 
 - Run the **wiki MCP server** and, when needed, the **dispatch MCP server** from the `kb` repo.
 - Use **MCP for wiki operations**: `bootstrap`, `sync-contract`, `allocate-id`, `create`, `lint`, `generate`, `build-search-index`, `search`.
-- Use **MCP or CLI for dispatch operations**: `init-dispatch`, `check-environment`, `create-handoff`, `dispatch`, `wait-for-run`, `restamp`, `status`, `cleanup`. (`derive-review`, `merge-delivery`, `stop-run` are MCP-only today.)
+- Use **MCP or CLI for dispatch operations**: `init-dispatch`, `check-environment`, `create-handoff`, `dispatch`, `wait-for-run`, `restamp`, `status`, `cleanup`. (`derive-review`, `merge-delivery`, `abandon-delivery`, `stop-run` are MCP-only today.)
 - Use the **CLI from the `kb` repo** for `graph`.
 - Always target the consuming repo explicitly with `dir`.
 

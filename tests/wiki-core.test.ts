@@ -30,6 +30,7 @@ import {
   readHardening,
   readResolutions,
   renderBootstrapSurface,
+  setSliceStatus,
 } from '../packages/wiki-core/src/index.js';
 
 import type {
@@ -2160,6 +2161,98 @@ describe('readBodyTable', () => {
         { id: 'w2', title: 'Second', status: 'done' },
       ]);
     }
+  });
+});
+
+describe('setSliceStatus', () => {
+  const BASE_BODY = [
+    '# WK-0001',
+    '',
+    '## Slices',
+    '',
+    '| id | title | write_scope | depends_on | validation | status |',
+    '|----|-------|-------------|------------|------------|--------|',
+    '| s1 | First slice | path/a.ts | | npm test | todo |',
+    '| s2 | Second slice | path/c.ts | s1 | npm test | todo |',
+    '',
+  ].join('\n');
+
+  it('changes only the status cell of the matched row, equal to the input otherwise', () => {
+    const result = setSliceStatus(BASE_BODY, 's1', 'done');
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data).toBe(BASE_BODY.replace('| s1 | First slice | path/a.ts | | npm test | todo |', '| s1 | First slice | path/a.ts | | npm test | done |'));
+    const others = result.data.split('\n').filter((line) => !line.includes('s1'));
+    const originalOthers = BASE_BODY.split('\n').filter((line) => !line.includes('s1'));
+    expect(others).toEqual(originalOthers);
+  });
+
+  it('keeps a `\\|` escape in another cell of the row', () => {
+    const body = BASE_BODY.replace('First slice', 'A \\| B');
+    const result = setSliceStatus(body, 's1', 'done');
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data).toContain('A \\| B');
+    const read = readSlices(result.data);
+    expect(read.ok).toBe(true);
+    if (!read.ok) return;
+    expect(read.data.find((r) => r.id === 's1')?.title).toBe('A | B');
+  });
+
+  it('a row written without a closing `|` gets ` <status>` with no trailing space', () => {
+    const lines = BASE_BODY.split('\n');
+    const rowIdx = lines.findIndex((l) => l.startsWith('| s1 |'));
+    lines[rowIdx] = lines[rowIdx]!.replace(/\s*\|\s*$/, '');
+    const body = lines.join('\n');
+    const result = setSliceStatus(body, 's1', 'done');
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const newLines = result.data.split('\n');
+    expect(newLines[rowIdx]).toBe('| s1 | First slice | path/a.ts | | npm test | done');
+  });
+
+  it('edits only the real table when a commented-out Slices table sits above it', () => {
+    const commented = ['<!--', '## Slices', '', '| id | title | write_scope | depends_on | validation | status |', '|----|-------|-------------|------------|------------|--------|', '| s1 | Decoy | | | npm test | todo |', '-->', ''].join('\n');
+    const body = commented + BASE_BODY;
+    const result = setSliceStatus(body, 's1', 'done');
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data).toContain('| s1 | Decoy | | | npm test | todo |');
+    expect(result.data).toContain('| s1 | First slice | path/a.ts | | npm test | done |');
+  });
+
+  it('fails PARSE_ERROR when the only Slices table is commented out', () => {
+    const body = ['<!--', BASE_BODY, '-->'].join('\n');
+    const result = setSliceStatus(body, 's1', 'done');
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('PARSE_ERROR');
+  });
+
+  it('fails PARSE_ERROR naming the id when it is unknown', () => {
+    const result = setSliceStatus(BASE_BODY, 's9', 'done');
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('PARSE_ERROR');
+    expect(result.message).toContain('s9');
+  });
+
+  it('fails SCHEMA_VALIDATION when the status is outside the enum', () => {
+    const result = setSliceStatus(BASE_BODY, 's1', 'not_a_status');
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('SCHEMA_VALIDATION');
+  });
+
+  it('readSlices of the result shows the new status', () => {
+    const result = setSliceStatus(BASE_BODY, 's2', 'cancelled');
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const read = readSlices(result.data);
+    expect(read.ok).toBe(true);
+    if (!read.ok) return;
+    expect(read.data.find((r) => r.id === 's2')?.status).toBe('cancelled');
+    expect(read.data.find((r) => r.id === 's1')?.status).toBe('todo');
   });
 });
 

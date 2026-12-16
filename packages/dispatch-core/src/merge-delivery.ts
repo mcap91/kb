@@ -44,10 +44,12 @@
  *      after the governing review's `reviewed_sha` must be a fix-up (its handoff carries
  *      `fixup_context`); a new slice after the review refuses, and no override applies.
  *      Unconditionally (not only when the review carries a `reviewed_sha`): every slice row of the
- *      chain members' work item(s) must have a delivery in the chain (`undeliveredSlices`); a
- *      required row (not `done`, not a closed status) with no delivery refuses `SLICES_UNDELIVERED`,
- *      naming each work item and its undelivered rows, and no override clears it. The result reports
- *      `slicesNotRequired`, one entry per row the chain did not require, with that row's status.
+ *      chain members' work item(s) must have a delivery in the chain (`undeliveredSlices`): a row
+ *      is delivered only by a delivery — a chain member's, or one already merged into `HEAD` — and
+ *      never by its own status cell. A row with no delivery whose status is closed is not required;
+ *      a required row with no delivery refuses `SLICES_UNDELIVERED`, naming each work item and its
+ *      undelivered rows, and no override clears it. The result reports `slicesNotRequired`, one
+ *      entry per row the chain did not require, with that row's status.
  *   5. Judgments: every finding of every finished `code_review` on the chain that
  *      has a valid structured block (stamped in the response doc's
  *      `recovery_findings` frontmatter) needs exactly one judgment — `fix`,
@@ -65,7 +67,11 @@
  *      reports — exact match, or either path a directory prefix of the
  *      other, matching git's own refusal on a local/branch path clash —
  *      refuses, listing just the colliding paths. An unrelated dirty file
- *      anywhere else in the repo never blocks the merge.
+ *      anywhere else in the repo never blocks the merge. Also here: every
+ *      work-item record this merge will rewrite after merging (a
+ *      `statusWrites` row) must itself have no uncommitted edits right now —
+ *      a dirty one refuses `DIRTY_REPO` naming the file, before anything is
+ *      committed.
  *   7. Host validation evidence: the evidence is the chain head's — `evidenceForDelivery`
  *      for the head's latest delivered run and the head sha, reused when it
  *      passed for that sha and registry, produced now otherwise (a stored file
@@ -80,13 +86,21 @@
  *      from a gated one in history. The result reports `validationSteps`, the
  *      number of steps the evidence holds (0 when no command is registered, which
  *      only happens under an override).
- *   8. Records: the override record and the judgments record are committed.
+ *   8. Records: the override record and the judgments record are committed; the judgments
+ *      record is also committed — carrying `slices_not_required`, even with no review
+ *      findings — whenever the merge leaves a row out (`slicesNotRequired` not empty).
  *   9. The merge succeeds (fast-forward or a real merge) with no conflict —
  *      a failing merge is aborted and surfaced to the operator with git's
  *      output and the record files already committed. The merge names the
  *      gated sha, never the branch name.
+ *  10. After the merge succeeds and the merged branches are deleted: each work item with a
+ *      `statusWrites` row is re-checked for uncommitted edits, then has `done` written into
+ *      each such row's cell (`setSliceStatus`) and committed in one commit. A failure here
+ *      (a now-dirty record, a write failure, or a commit failure) never turns the merge into
+ *      a failure — the merge already happened — and is reported in the result's
+ *      `sliceStatus.error`; no dispatch gate reads `done` from these cells either way.
  *
- * Only after all of these pass is the delivery branch deleted. Git behavior
+ * Only after step 9 passes is the delivery branch deleted. Git behavior
  * relied on here (plain non-fast-forward `git merge <branch>` with no `-m`
  * completes without invoking an interactive editor when spawned with no TTY;
  * `git branch -d` succeeds immediately after the branch that authored it has
@@ -94,13 +108,22 @@
  * assumed.
  */
 import { execFile as execFileCb } from 'node:child_process';
-import { rm, writeFile } from 'node:fs/promises';
+import { readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 
+import { setSliceStatus } from '@kb/wiki-core';
+
 import { porcelainPaths } from './admission.js';
 import { commitPaths, hostPathRoots, redactHostPaths } from './commit-artifacts.js';
-import { DISPATCH_COMMIT_SUBJECT, latestDeliveredRun, undeliveredSlices, walkChain, type ChainMember } from './work-item-chain.js';
+import {
+  DISPATCH_COMMIT_SUBJECT,
+  latestDeliveredRun,
+  undeliveredSlices,
+  walkChain,
+  type ChainMember,
+  type UndeliveredSlicesEntry,
+} from './work-item-chain.js';
 import { type Handoff } from './ho.js';
 import { commitExists, parseResponseDocFrontmatter, readChainReviews } from './chain-reviews.js';
 import type { DispatchResult } from './errors.js';
@@ -162,7 +185,7 @@ export interface MergeDeliveryResult {
   overrideRecord?: string;
   /** Judgments recorded for the chain's review findings; all zero when no review has findings. */
   judgments: { total: number; fix: number; dismiss: number; defer: number };
-  /** Repo-relative path of the committed judgments record; set only when a review had findings. */
+  /** Repo-relative path of the committed judgments record; set whenever the record is committed (a review had findings, or the merge left a row out — slicesNotRequired not empty). */
   judgmentsRecord?: string;
   /** Finished `code_review` handoffs on chain members. */
   reviewCount: number;
@@ -174,8 +197,10 @@ export interface MergeDeliveryResult {
   keptBranches: { branch: string; reason: string }[];
   /** Validation steps (setup included) the gating evidence holds; 0 now means no evidence gated the merge, which only happens under an override. */
   validationSteps: number;
-  /** Slice rows the chain did not require (status `done` or a closed status), with that row's status; empty when there is none. */
+  /** Slice rows the chain did not require — a closed status with no delivery (a `done` cell never makes a row not required) — with that row's status; empty when there is none. */
   slicesNotRequired: { work_item: string; slice: string; status: string }[];
+  /** Slice-status cell writes after the merge: each row set to `done` and committed, the commit, or why neither happened. A failure here never turns the merge into a failure. */
+  sliceStatus: { written: { work_item: string; slice: string; status: string }[]; commit: string | null; error?: string };
 }
 
 /** One finding of a review, as capture.ts stamps it into the response doc's `recovery_findings` frontmatter. */
@@ -473,6 +498,39 @@ async function checkScopedDirtyRepo(dir: string, branchName: string): Promise<Di
   return ok(null);
 }
 
+/**
+ * Right after the scoped dirty-repo check, before anything is committed: every work item whose
+ * `undeliveredSlices` entry has a non-empty `statusWrites` will have its record rewritten after the
+ * merge (`writeSliceStatusAfterMerge`), so it must have no uncommitted edits right now. `git status
+ * --porcelain` runs with `cwd` the `wiki/issues` directory, so git resolves the repository that
+ * owns the wiki (the nested wiki repository in one wiki shape, the main repository in the other).
+ * Any output refuses `DIRTY_REPO` naming the file; a git failure refuses `ADMISSION_FAILED` with
+ * the cause.
+ */
+async function checkSliceRecordsClean(dir: string, entries: readonly UndeliveredSlicesEntry[]): Promise<DispatchResult<null>> {
+  for (const entry of entries) {
+    if (entry.statusWrites.length === 0) continue;
+    const relativePath = `wiki/issues/${entry.work_item}.md`;
+    let stdout: string;
+    try {
+      const result = await execFile('git', ['status', '--porcelain', '--', join(dir, relativePath)], {
+        cwd: join(dir, 'wiki', 'issues'),
+      });
+      stdout = result.stdout;
+    } catch (err) {
+      return fail('ADMISSION_FAILED', `Failed to run "git status --porcelain" on ${relativePath} in ${dir}.`, err);
+    }
+    if (stdout.trim() !== '') {
+      return fail(
+        'DIRTY_REPO',
+        `${relativePath} has uncommitted edits; merge-delivery writes the delivered rows' status into it after the merge. Commit the record first and call merge-delivery again.`,
+        { file: relativePath },
+      );
+    }
+  }
+  return ok(null);
+}
+
 interface ValidationGate {
   /** Sha to merge: the evidence sha, or the branch head when there is no usable evidence. */
   sha: string;
@@ -761,6 +819,103 @@ async function deleteMergedBranches(
   return { deleted, kept };
 }
 
+/** A record's path paired with its original text, so a failed write/commit can be put back exactly. */
+interface SliceStatusWrite {
+  written: { work_item: string; slice: string; status: string }[];
+  commit: string | null;
+  error?: string;
+}
+
+/**
+ * After the merge succeeds and the merged branches are deleted: for each `undeliveredSlices` entry
+ * whose `statusWrites` is non-empty, write `done` into each listed row's cell (`setSliceStatus`) of
+ * the work item's record, and commit every changed record in one `commitPaths` call. Before writing,
+ * re-runs `checkSliceRecordsClean` on just these records — a merge can take a while, so a record may
+ * have gained an edit since the pre-merge check; when one is dirty, writes nothing. Builds every
+ * changed record in memory before writing any; writes each to a temporary path in its directory and
+ * renames it into place. When the commit fails or returns `null`, puts every record back as it was.
+ * Never throws and never signals failure to the caller: the merge has already happened, so any
+ * problem here is reported in the returned `error` only.
+ */
+async function writeSliceStatusAfterMerge(
+  dir: string,
+  handoffId: string,
+  entries: readonly UndeliveredSlicesEntry[],
+): Promise<SliceStatusWrite> {
+  const toWrite = entries.filter((entry) => entry.statusWrites.length > 0);
+  if (toWrite.length === 0) return { written: [], commit: null };
+
+  const failed = (detail: string): SliceStatusWrite => ({
+    written: [],
+    commit: null,
+    error: `Slice status was not written: ${detail} No dispatch gate reads "done" from these cells.`,
+  });
+
+  const recheck = await checkSliceRecordsClean(dir, toWrite);
+  if (!recheck.ok) return failed(recheck.message);
+
+  const originals = new Map<string, string>();
+  const updated = new Map<string, string>();
+  const written: { work_item: string; slice: string; status: string }[] = [];
+
+  for (const entry of toWrite) {
+    const relativePath = `wiki/issues/${entry.work_item}.md`;
+    const path = join(dir, relativePath);
+    let text: string;
+    try {
+      text = await readFile(path, 'utf8');
+    } catch (err) {
+      return failed(`failed to read ${relativePath}: ${String(err)}.`);
+    }
+    originals.set(path, text);
+    let next = text;
+    for (const sliceId of entry.statusWrites) {
+      const result = setSliceStatus(next, sliceId, 'done');
+      if (!result.ok) return failed(`${relativePath}: ${result.message}.`);
+      next = result.data;
+      written.push({ work_item: entry.work_item, slice: sliceId, status: 'done' });
+    }
+    updated.set(path, next);
+  }
+
+  const restoreOriginals = async (): Promise<void> => {
+    for (const [path, original] of originals) {
+      await writeFile(path, original, 'utf8').catch(() => {});
+    }
+  };
+
+  const tmpPaths: string[] = [];
+  try {
+    const paths = [...updated.keys()];
+    for (const path of paths) {
+      const tmpPath = `${path}.tmp-${process.pid}-${Date.now()}`;
+      await writeFile(tmpPath, updated.get(path)!, 'utf8');
+      tmpPaths.push(tmpPath);
+    }
+    for (let i = 0; i < paths.length; i++) {
+      await rename(tmpPaths[i]!, paths[i]!);
+    }
+  } catch (err) {
+    for (const tmpPath of tmpPaths) {
+      await rm(tmpPath, { force: true }).catch(() => {});
+    }
+    await restoreOriginals();
+    return failed(`${String(err)}.`);
+  }
+
+  const committed = await commitPaths({
+    cwd: join(dir, 'wiki', 'issues'),
+    paths: [...updated.keys()],
+    message: `chore: merge-delivery slice status for ${handoffId}`,
+  });
+  if (!committed.ok || committed.data === null) {
+    await restoreOriginals();
+    return failed(committed.ok ? 'nothing was committed.' : `${committed.message}.`);
+  }
+
+  return { written, commit: committed.data };
+}
+
 /** What git printed for a failed command: stdout and stderr, whitespace folded; the error text when it printed nothing. */
 function gitOutput(err: unknown): string {
   const { stdout, stderr } = err as { stdout?: unknown; stderr?: unknown };
@@ -867,7 +1022,7 @@ export async function mergeDelivery(opts: MergeDeliveryOpts): Promise<DispatchRe
       'SLICES_UNDELIVERED',
       `${stillUndelivered
         .map((entry) => `${entry.work_item} has slice row(s) not yet delivered: ${entry.undelivered.join(', ')}`)
-        .join('; ')}. A chain merges once with every slice of its work item in it. Next step: build the row with create-handoff, or, when it will not be built, set its status in the record to done or a closed status.`,
+        .join('; ')}. A chain merges once with every slice of its work item in it. Next step: build the row with create-handoff. A row that will not be built is an operator decision: stop and report.`,
       undelivered.data,
     );
   }
@@ -889,6 +1044,11 @@ export async function mergeDelivery(opts: MergeDeliveryOpts): Promise<DispatchRe
   // 5. Working tree must be clean within the merge's change set — see header.
   const dirtyCheck = await checkScopedDirtyRepo(dir, branchName);
   if (!dirtyCheck.ok) return dirtyCheck;
+
+  // 5a. A record this merge will rewrite after merging must have no uncommitted edits now —
+  // before anything (override/judgments record, the merge itself) is committed.
+  const sliceRecordsCheck = await checkSliceRecordsClean(dir, undelivered.data);
+  if (!sliceRecordsCheck.ok) return sliceRecordsCheck;
 
   // 5b. Host validation evidence for the head — or an audited override.
   const gateCheck = await checkValidationEvidence(dir, handoff_id, { id: reviewId, run: reviewedRun, sha: reviewedSha }, branchSha);
@@ -919,9 +1079,10 @@ export async function mergeDelivery(opts: MergeDeliveryOpts): Promise<DispatchRe
     overrideRecord = recorded.data;
   }
 
-  // 5c. The judgments are on record before the merge, like an override.
+  // 5c. The judgments are on record before the merge, like an override — also committed, with
+  // reviews: [], when the merge leaves a row out (slicesNotRequired not empty) but no review has findings.
   let judgmentsRecord: string | undefined;
-  if (judged.data.length > 0) {
+  if (judged.data.length > 0 || slicesNotRequired.length > 0) {
     const recorded = await commitRecord(
       dir,
       `wiki/handoffs/${handoff_id}.judgments.json`,
@@ -932,6 +1093,7 @@ export async function mergeDelivery(opts: MergeDeliveryOpts): Promise<DispatchRe
         head_sha: gate.sha,
         recorded_at: new Date().toISOString(),
         reviews: judged.data,
+        slices_not_required: slicesNotRequired,
       },
       `chore: merge-delivery judgments for ${handoff_id}`,
     );
@@ -981,6 +1143,9 @@ export async function mergeDelivery(opts: MergeDeliveryOpts): Promise<DispatchRe
   // successful merge, only for branches git confirms are fully merged.
   const branches = await deleteMergedBranches(dir, [branchName, ...members.slice(1).map((m) => `dispatch/${m.hoId}`)]);
 
+  // 10. Write the delivered rows' status into their records as a copy — never a gate input.
+  const sliceStatus = await writeSliceStatusAfterMerge(dir, handoff_id, undelivered.data);
+
   return ok({
     mergedBranch: branchName,
     mergeSha,
@@ -1001,6 +1166,7 @@ export async function mergeDelivery(opts: MergeDeliveryOpts): Promise<DispatchRe
     keptBranches: branches.kept,
     validationSteps: gate.evidence === null ? 0 : gate.evidence.commands.length + (gate.evidence.setup === null ? 0 : 1),
     slicesNotRequired,
+    sliceStatus,
     ...(overrideRecord !== undefined ? { overrideRecord } : {}),
     ...(judgmentsRecord !== undefined ? { judgmentsRecord } : {}),
   });

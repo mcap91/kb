@@ -121,6 +121,13 @@ describe('kb-dispatch MCP instructions', () => {
     expect(REFERENCE).toContain('while a slice row of the work item has no delivery in the chain');
   });
 
+  // Why: the slice gates must read delivered-ness from git, never from the record's status cell.
+  it("says a row's status cell never counts as delivered", () => {
+    expect(REFERENCE).toContain('its status cell never does');
+    expect(REFERENCE).toContain('`merge-delivery` then writes `done` into each slice row the chain delivered');
+    expect(REFERENCE).not.toContain('set each slice row to `done` after that merge');
+  });
+
   // Why: the review advises; the merge gate is test evidence plus judgments, never the review outcome.
   it('never claims a review outcome blocks the merge', () => {
     for (const text of [INSTRUCTIONS, REFERENCE]) {
@@ -192,6 +199,16 @@ describe('kb-dispatch MCP instructions', () => {
     } finally {
       await Promise.all([client.close(), server.close()]);
     }
+  });
+
+  // Why: a work item now has one chain end and a fix-up budget enforced in code; the
+  // reference, the tool and the managed block must all name the new refusal code and the new tool.
+  it('names the one-chain-end rule, the fix-up limit and abandon-delivery in REFERENCE and the managed dispatch block', () => {
+    for (const phrase of ['`FIXUP_LIMIT`', 'abandon-delivery', '`not_on_chain_end`', 'or of two implement handoffs of one work item (`ACTIVE_RUN_EXISTS`)']) {
+      expect(REFERENCE, phrase).toContain(phrase);
+    }
+    const blockText = fs.readFileSync(dispatchBlockPath, 'utf-8').replace(/\s+/g, ' ');
+    expect(blockText).toContain('or of two implement handoffs of one work item (`ACTIVE_RUN_EXISTS`)');
   });
 
   // Why: a client that drops server instructions (Codex) must be pointed at the reference resource from the

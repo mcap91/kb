@@ -24,13 +24,14 @@ import { parseHandoff } from './ho.js';
 import { checkAdmission } from './admission.js';
 import { resolveModelFromConfig, resolveModelByMode, resolveModelInferBackend } from './model-registry.js';
 import { getRunDir } from './paths.js';
-import { isAlive } from './run-state.js';
+import { isAlive, isRunActive } from './run-state.js';
+
+// Re-exported: pipeline.ts imports isRunActive from this module.
+export { isRunActive };
 
 const DEFAULT_STARTUP_TIMEOUT_MS = 30_000;
 const POLL_INTERVAL_MS = 150;
 
-/** s1-rulings ruling 3/6: a `running` run counts as active while its heartbeat is this fresh. */
-const ACTIVE_RUN_FRESH_HEARTBEAT_SECS = 300;
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
 const controllerEntryPath = join(__dirname, 'dispatch-controller-entry.ts');
@@ -116,25 +117,6 @@ function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
 
-/**
- * s1-rulings ruling 3: a `running` v2 run counts as active when its heartbeat
- * is fresh OR its recorded pid is alive — a `running` status alone is not
- * enough (a hard-killed controller, e.g. `kill -9`, can leave a stale
- * `running` record behind even with `dispatch-controller-entry.ts`'s
- * unconditional terminal write, since that write can never run if the
- * process itself is killed ungracefully).
- */
-export function isRunActive(state: Record<string, unknown>): boolean {
-  if (state.status !== 'running') return false;
-
-  const heartbeatAt = typeof state.heartbeat_at === 'string' ? Date.parse(state.heartbeat_at) : NaN;
-  const heartbeatAgeSecs = Number.isFinite(heartbeatAt) ? (Date.now() - heartbeatAt) / 1000 : Infinity;
-  const fresh = heartbeatAgeSecs <= ACTIVE_RUN_FRESH_HEARTBEAT_SECS;
-
-  const pidAlive = typeof state.pid === 'number' && isAlive(state.pid);
-
-  return fresh || pidAlive;
-}
 
 /**
  * s1-rulings ruling 3 — the `ACTIVE_RUN_EXISTS` single-flight guard. Same-HO

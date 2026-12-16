@@ -135,6 +135,29 @@ export function signalChildProcessGroup(child: ChildProcess, signal: NodeJS.Sign
 /** v1's heartbeat cadence for `state.json` refresh. Unchanged value — do not retune here. */
 export const HEARTBEAT_INTERVAL_MS = 1000;
 
+/** s1-rulings ruling 3/6: a `running` run counts as active while its heartbeat is this fresh. */
+export const ACTIVE_RUN_FRESH_HEARTBEAT_SECS = 300;
+
+/**
+ * s1-rulings ruling 3: a `running` v2 run counts as active when its heartbeat
+ * is fresh OR its recorded pid is alive — a `running` status alone is not
+ * enough (a hard-killed controller, e.g. `kill -9`, can leave a stale
+ * `running` record behind even with `dispatch-controller-entry.ts`'s
+ * unconditional terminal write, since that write can never run if the
+ * process itself is killed ungracefully).
+ */
+export function isRunActive(state: Record<string, unknown>): boolean {
+  if (state.status !== 'running') return false;
+
+  const heartbeatAt = typeof state.heartbeat_at === 'string' ? Date.parse(state.heartbeat_at) : NaN;
+  const heartbeatAgeSecs = Number.isFinite(heartbeatAt) ? (Date.now() - heartbeatAt) / 1000 : Infinity;
+  const fresh = heartbeatAgeSecs <= ACTIVE_RUN_FRESH_HEARTBEAT_SECS;
+
+  const pidAlive = typeof state.pid === 'number' && isAlive(state.pid);
+
+  return fresh || pidAlive;
+}
+
 export interface HeartbeatHandle {
   stop(): void;
 }

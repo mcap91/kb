@@ -163,13 +163,17 @@ describe('BASE_DRIFT (WK-0152) — tracked wiki (the normal repo shape)', () => 
 
   // Why: chained HOs run on an immutable dispatch/ branch, and the orchestrator edits the WK mid-chain by design (decision 8).
   it('never refuses a chained HO, even unstamped and after drift', async () => {
-    git(repo, 'branch', 'dispatch/HO-9000');
+    // Admission now refuses an implement handoff whose base_ref is not its
+    // work item's chain end, so dispatch/HO-9000 must be a REAL chain head: makeDeliveredHead
+    // writes its implement handoff (work_item WK-9152, slice SLICE_ID) and cuts the branch one
+    // commit ahead of the pre-drift HEAD.
+    const head = await makeDeliveredHead({ dir: repo, hoId: 'HO-9000', workItem: 'WK-9152', slice: SLICE_ID });
     await writeFile(join(repo, 'src', 'app.ts'), 'export const v = 2;\n');
     commitAll(repo, 'touch app');
-    const result = await checkAdmission(makeHandoff({ base_ref: 'dispatch/HO-9000' }), repo);
+    const result = await checkAdmission(makeHandoff({ base_ref: head.branch }), repo);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.data.baseSha).toBe(stampSha);
+    expect(result.data.baseSha).toBe(head.sha);
   });
 });
 
@@ -382,13 +386,14 @@ describe('createHandoff stamping (WK-0152)', () => {
   });
 
   // Why: chained HOs are exempt from the gate, so they carry no stamp.
-  // A slice chains on the work item's last unmerged delivery; code sets base_ref now,
-  // so the caller no longer passes it — give the work item a real delivered head instead.
+  // A slice row already delivered by the chain head refuses as already_delivered, so
+  // the chained call here is a fix-up of that same row — it still sets base_ref and still carries no
+  // stamp, which is what this test pins.
   it('writes no stamp for a chained HO', async () => {
     initRepo(repo);
     commitAll(repo, 'init');
     const head = await makeDeliveredHead({ dir: repo, hoId: 'HO-0001', workItem: 'WK-9152', slice: SLICE_ID });
-    const created = await createHandoff(handoffOpts(repo));
+    const created = await createHandoff(handoffOpts(repo, { base_ref: head.branch, fixup_context: 'F1: fix it' }));
     expect(created.ok).toBe(true);
     if (!created.ok) return;
     const parsed = await parseHandoff(created.data.handoffPath);

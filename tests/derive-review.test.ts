@@ -947,6 +947,19 @@ describe('deriveReview — WK-0132 Slice 2', () => {
       expect(await handoffFiles()).toEqual(before);
     });
 
+    it("the second row's cell done with no delivery refuses SLICES_UNDELIVERED naming it, and the message names no status edit", async () => {
+      await writeSlicesWorkItem([{ id: 's1' }, { id: 's2', status: 'done' }]);
+      const head = await makeDeliveredHead({ dir: tempDir, hoId: 'HO-0001', workItem: SLICES_WK, slice: 's1' });
+      await writeResponseDoc(tempDir, head.hoId);
+
+      const result = await deriveReview({ dir: tempDir, handoff_id: head.hoId });
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('SLICES_UNDELIVERED');
+      expect(result.message).toContain('s2');
+      expect(result.message).not.toContain('set its status');
+    });
+
     it('with both rows delivered the review derives with kind whole_chain', async () => {
       await writeSlicesWorkItem([{ id: 's1' }, { id: 's2' }]);
       const first = await makeDeliveredHead({ dir: tempDir, hoId: 'HO-0001', workItem: SLICES_WK, slice: 's1' });
@@ -1403,11 +1416,26 @@ describe('deriveReview: a review after a finished review covers only the fix-up'
 
   const git = (...args: string[]): string => execFileSync('git', args, { cwd: tempDir }).toString().trim();
 
-  /** An implement HO authored, committed and delivered on `dispatch/<id>` off `fromRef`; its run and response doc written. */
-  async function deliver(overrides: Partial<CreateHandoffOpts>, fromRef: string): Promise<{ id: string; sha: string }> {
+  /**
+   * An implement HO authored, committed and delivered on `dispatch/<id>` off `fromRef`; its run and
+   * response doc written. `stripFixupContext`: the slice gate now refuses a fix-up call with a blank
+   * `fixup_context` as a re-delivery of an already-delivered row, so a member meant to carry none (to
+   * pin derive-review's "(none recorded)" rendering) is authored with a placeholder value that is
+   * then removed from the written file, never from a blank call.
+   */
+  async function deliver(
+    overrides: Partial<CreateHandoffOpts>,
+    fromRef: string,
+    stripFixupContext = false,
+  ): Promise<{ id: string; sha: string }> {
     const created = await createFixtureHandoff(baseImplementOpts({ dir: tempDir, ...overrides }));
     if (!created.ok) throw new Error(created.message);
     const id = created.data.handoffId;
+    if (stripFixupContext) {
+      const handoffPath = created.data.handoffPath;
+      const text = await readFile(handoffPath, 'utf-8');
+      await writeFile(handoffPath, text.replace(/^fixup_context:.*$\n/m, ''), 'utf-8');
+    }
     await writeResponseDoc(tempDir, id);
     git('add', '-A');
     git('commit', '-q', '-m', `author ${id}`);
@@ -1500,7 +1528,7 @@ describe('deriveReview: a review after a finished review covers only the fix-up'
 
   it('lists a member with no fixup_context as "(none recorded)"', async () => {
     const { a } = await reviewedHead({});
-    const f = await deliver({ base_ref: `dispatch/${a.id}` }, `dispatch/${a.id}`);
+    const f = await deliver({ base_ref: `dispatch/${a.id}`, fixup_context: 'placeholder' }, `dispatch/${a.id}`, true);
     const { content } = await derive(f.id);
     expect(content).toContain(`#### ${f.id}\n\n(none recorded)`);
   });
