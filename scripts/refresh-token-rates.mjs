@@ -194,21 +194,8 @@ function readCurrentTable(tokenRatesPath) {
 function writeAtomic(targetPath, content) {
   const dir = dirname(targetPath);
   const tmpPath = join(dir, `.${basename(targetPath)}.tmp-${process.pid}-${Math.random().toString(36).slice(2)}`);
-  try {
-    writeFileSync(tmpPath, content);
-    renameSync(tmpPath, targetPath);
-  } catch (err) {
-    // A write_scope bind grants this exact file, never the directory around
-    // it (AGENTS.md) — the temp-file-plus-rename dance needs to create and
-    // unlink a directory entry, which such a mount refuses even though the
-    // file's own bytes are writable. Fall back to writing the file in
-    // place; the normal (unsandboxed) path above stays atomic.
-    if (err.code === 'EROFS' || err.code === 'EACCES') {
-      writeFileSync(targetPath, content);
-      return;
-    }
-    throw err;
-  }
+  writeFileSync(tmpPath, content);
+  renameSync(tmpPath, targetPath);
 }
 
 function formatRefusal({ currentCount, newCount, fewerRows, droppedKeys, staleAcceptLost }) {

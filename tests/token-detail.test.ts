@@ -768,6 +768,8 @@ describe('WK-0266 — rate_key_prefix: exact prefixed rate lookup (AC2, AC4 bite
     // Pinned table (test seam): only the openrouter/-prefixed key carries a row, never
     // the bare id (no pattern/alias fallback) — a refresh never changes this figure.
     const table = rateTableLoad({ [OPENROUTER_PREFIX + modelId]: rates });
+    expect(table.state).toBe('ok');
+    if (table.state !== 'ok') return;
     expect(table.rows[modelId]).toBeUndefined();
     expect(table.rows[OPENROUTER_PREFIX + modelId]).toBeDefined();
 

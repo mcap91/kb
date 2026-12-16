@@ -277,3 +277,21 @@ describe('CLI: --check writes nothing', () => {
     expect(fs.readFileSync(tokenRatesPath, 'utf8')).toBe(before);
   });
 });
+
+describe('CLI: write failure leaves the table untouched (no non-atomic fallback)', () => {
+  it('fails and leaves the table byte-for-byte when contract/ is read-only, even though inputs would otherwise write', async () => {
+    if (process.getuid?.() === 0) return;
+    const { scriptPath, tokenRatesPath, kbRoot } = await setupKbRoot({ 'one-model': { input_per_1m: 1 } });
+    const contractDir = join(kbRoot, 'contract');
+    const before = fs.readFileSync(tokenRatesPath, 'utf8');
+    fs.chmodSync(contractDir, 0o555);
+    try {
+      const { status, stderr } = run(scriptPath, ['--commit', A_COMMIT, '--from', FIXTURE_PATH]);
+      expect(status).not.toBe(0);
+      expect(stderr).toContain('EACCES');
+    } finally {
+      fs.chmodSync(contractDir, 0o755);
+    }
+    expect(fs.readFileSync(tokenRatesPath, 'utf8')).toBe(before);
+  });
+});
