@@ -3610,6 +3610,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       piVersion,
       backendFingerprint: fingerprint ?? undefined,
       effort: opts.effort,
+      startedAt: runStartTime.toISOString(),
       wikiCommit,
       inferenceProvider,
       mountWrites,

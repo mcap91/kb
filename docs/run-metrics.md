@@ -52,11 +52,12 @@ below.
 ## How dispatch meets the required set
 
 - **Built now:** `state.json` per run (ids, model, status, start, heartbeat, end, outcome, error); the
-  response doc with tokens, cost, estimated cost and coverage; `worker-output.log`, scrubbed as written;
-  `provider-usage.jsonl`; `validation-evidence.json`. `status` gives runtime and heartbeat age.
+  response doc with tokens, cost, estimated cost and coverage, and the run's own `started_at`/
+  `completed_at` (ISO 8601 UTC, code's own clock, not the agent's report); `worker-output.log`, scrubbed
+  as written; `provider-usage.jsonl`; `validation-evidence.json`. `status` gives runtime and heartbeat age.
 - **Not built yet:** per-stage timing, tool-call counts, the metrics store with its probes and
-  `metrics-report` (WK-0245); start and end in the response doc (WK-0285); OpenTelemetry keys
-  (`gen_ai.usage.*`, planned in WK-0245); a run record with a config hash and input hashes.
+  `metrics-report` (WK-0245); OpenTelemetry keys (`gen_ai.usage.*`, planned in WK-0245); a run record with
+  a config hash and input hashes.
 - **Cost, billed and estimate kept apart:** `cost_usd` is a real billed amount only when one exists —
   today, a Pi run whose forwarder tap saw a cost on every relayed response for the run. Every other run
   writes `cost_usd: null` with one `cost_usd_reason` from a closed list: `no_usage` (no worker usage ever

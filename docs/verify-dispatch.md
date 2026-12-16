@@ -247,7 +247,7 @@ The minimal repeatable case: one file, one line, all nine pipeline stages.
 | 6 | worker execution | `RD/worker-output.log` non-empty; response frontmatter has `total_tokens` and `cost_usd` (a number, or `null` with `cost_usd_reason`); for a pi-family backend, the response doc's `## Token Detail` table has `rate_key` (the exact rate-table key looked up, WK-0266 s1) and `provider_cost_coverage` (`k/n` 2xx responses from `RD/provider-usage.jsonl` that carried a cost, WK-0266 s2) rows |
 | 7 | delivery | `git rev-parse --verify refs/heads/dispatch/HO-XXXX` resolves; its tip commit's author/committer is `kb-dispatch <dispatch@kb.local>`, message `dispatch: HO-XXXX`; `RD/state.json` has `delivery_status: "delivered"` |
 | 8 | auto-commit | A commit on the branch you dispatched from, by `kb-dispatch <dispatch@kb.local>`, message `chore: dispatch HO-XXXX <outcome> (<backend>/<model>)`, touching `HO-XXXX.md` + `HO-XXXX.response.md` |
-| 9 | response doc | `wiki/handoffs/HO-XXXX.response.md` frontmatter has `handoff_id`, `outcome`, `branch`, `wiki_commit`; the HO's own frontmatter gains `run_id`, `response`, `agent`, `branch` |
+| 9 | response doc | `wiki/handoffs/HO-XXXX.response.md` frontmatter has `handoff_id`, `outcome`, `branch`, `wiki_commit`, `started_at`, `completed_at`; the HO's own frontmatter gains `run_id`, `response`, `agent`, `branch` |
 
 `RD/provider-usage.jsonl` (WK-0266) is the host-side forwarder's own tap: one JSON line per
 relayed HTTP response (`status`, `content_type`, `generation_id`, `providers`, `header_provider`,

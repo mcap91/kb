@@ -659,6 +659,15 @@ export interface CaptureOpts {
    * effort was not requested.
    */
   effort?: string;
+  /**
+   * The run's own start time, in `Date.prototype.toISOString` form, taken
+   * from code's own clock before any clone/jail work begins -- never the
+   * worker's report. Rendered as `started_at` in the response doc
+   * frontmatter, directly after `effort_requested`; omitted when the
+   * caller doesn't pass one, in which case the doc still writes
+   * `completed_at` alone.
+   */
+  startedAt?: string;
   /** Best-effort backend fingerprint — host/model always present when probed, serverVersion null when the backend has no version endpoint (S3 ruling 8). */
   backendFingerprint?: BackendFingerprint;
   /**
@@ -1159,6 +1168,8 @@ export async function writeResponseDoc(opts: CaptureOpts): Promise<DispatchResul
     `changed_files: ${changedFilesYaml}`,
     `credentials_granted: ${credentialsGrantedYaml}`,
     `effort_requested: ${opts.effort ?? ''}`,
+    ...(opts.startedAt ? [`started_at: ${opts.startedAt}`] : []),
+    `completed_at: ${new Date().toISOString()}`,
   ];
   if (opts.compaction && opts.compaction.total > 0) {
     frontmatterLines.push(`compaction_total: ${opts.compaction.total}`);
