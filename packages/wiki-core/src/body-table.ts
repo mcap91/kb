@@ -325,7 +325,7 @@ export function readResolutions(wk: string): Result<ResolutionRow[]> {
   return ok(rows);
 }
 // ---------------------------------------------------------------------------
-// WK-0412 s1: setSliceStatus — the one cell writer for the "## Slices" table.
+// setSliceStatus — the one cell writer for the "## Slices" table.
 // ---------------------------------------------------------------------------
 
 /** `[start, end)` ranges of every HTML comment (`<!-- ... -->`) in `text`, in order. */

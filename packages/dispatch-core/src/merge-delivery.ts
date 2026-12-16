@@ -185,7 +185,7 @@ export interface MergeDeliveryResult {
   overrideRecord?: string;
   /** Judgments recorded for the chain's review findings; all zero when no review has findings. */
   judgments: { total: number; fix: number; dismiss: number; defer: number };
-  /** Repo-relative path of the committed judgments record; set only when a review had findings. */
+  /** Repo-relative path of the committed judgments record; set whenever the record is committed (a review had findings, or the merge left a row out — slicesNotRequired not empty). */
   judgmentsRecord?: string;
   /** Finished `code_review` handoffs on chain members. */
   reviewCount: number;

@@ -1,6 +1,6 @@
 /**
  * Comments and test headers carry no real work-item record id paired with a slice
- * reference (shape `<prefix>-NNNN sN`, e.g. "WK-0412 s2"). Provenance belongs in git
+ * reference (shape `<prefix>-NNNN sN`, e.g. "WK-NNNN s2"). Provenance belongs in git
  * history and the wiki, not the artifact; made-up fixture ids (WK-0001, WK-9xxx, ...)
  * are unaffected since this pattern requires an adjoining slice reference.
  */
@@ -38,6 +38,8 @@ const SOURCE_FILES = [
   'tests/slices-contract-text.test.ts',
   'tests/dispatch-v2-config.test.ts',
   'tests/interface-smoke.test.ts',
+  'packages/wiki-core/src/body-table.ts',
+  'tests/slice-chain-source-hygiene.test.ts',
 ];
 
 function readRepoFile(repoRelativePath: string): string {
@@ -62,5 +64,20 @@ describe('no record id paired with a slice reference in code or tests', () => {
     const lines = readRepoFile('tests/abandon-delivery.test.ts').split('\n');
     const headerLine = lines[3] ?? '';
     expect(RECORD_ID_PATTERN.test(headerLine)).toBe(false);
+  });
+});
+
+describe('judgmentsRecord doc comment reflects when the record is committed', () => {
+  it('merge-delivery.ts no longer limits judgmentsRecord to "a review had findings" alone', () => {
+    const source = readRepoFile('packages/dispatch-core/src/merge-delivery.ts');
+    expect(source).not.toContain('set only when a review had findings');
+  });
+
+  it('the doc comment directly above judgmentsRecord mentions slicesNotRequired', () => {
+    const lines = readRepoFile('packages/dispatch-core/src/merge-delivery.ts').split('\n');
+    const fieldIndex = lines.findIndex((line) => line.trim().startsWith('judgmentsRecord?: string;'));
+    expect(fieldIndex).toBeGreaterThan(0);
+    const commentLine = lines[fieldIndex - 1] ?? '';
+    expect(commentLine).toContain('slicesNotRequired');
   });
 });
