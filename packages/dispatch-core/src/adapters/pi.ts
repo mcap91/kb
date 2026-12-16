@@ -12,9 +12,10 @@
  * - `--mode json` always exits 0, even on error — the adapter must parse the
  *   JSON-lines stream for `stopReason: "error"` on `message_end`/`turn_end`;
  *   exit code alone is not evidence of outcome.
- * - Per-turn `usage` (incl. computed `cost`) rides on every assistant
- *   `message_end` event; there is no end-of-run summary event, so usage is
- *   summed across all of them.
+ * - Per-turn `usage` rides on every assistant `message_end` event; there is
+ *   no end-of-run summary event, so usage is summed across all of them. The
+ *   stream's own per-turn `usage.cost` is never read — the only billed-cost
+ *   source is the forwarder's provider-usage tap (pipeline.ts).
  * - `--approve` is required in non-interactive (`-p`) mode, else Pi silently
  *   skips project-local resources (`defaultProjectTrust: "ask"`).
  */
@@ -52,10 +53,9 @@ export interface PiInvocation {
 
 export interface PiUsage {
   totalTokens: number;
-  costUsd: number;
   /**
    * Per-field split (WK-0123), summed across every assistant `message_end`
-   * event exactly like `totalTokens`/`costUsd` above. `null` when the field
+   * event exactly like `totalTokens` above. `null` when the field
    * never appeared in ANY event of the stream (older captures, or a
    * provider that genuinely doesn't report it) — never a fabricated 0.
    * DEC-0009 capture-first ruling (`wiki/issues/WK-0123.md`): a real
@@ -252,7 +252,6 @@ export function parsePiOutput(stdout: string): DispatchResult<PiResult> {
 
   let parsedCount = 0;
   let totalTokens = 0;
-  let costUsd = 0;
   let inputTokens = 0;
   let outputTokens = 0;
   let cacheReadTokens = 0;
@@ -319,9 +318,6 @@ export function parsePiOutput(stdout: string): DispatchResult<PiResult> {
         if (typeof usage.totalTokens === 'number') {
           totalTokens += usage.totalTokens;
         }
-        if (isRecord(usage.cost) && typeof usage.cost.total === 'number') {
-          costUsd += usage.cost.total;
-        }
         // WK-0123 (DEC-0009 capture-first ruling): real captured
         // Pi/OpenRouter streams carry this split under `usage.input/output/
         // cacheRead/cacheWrite/reasoning` — verified against
@@ -387,7 +383,6 @@ export function parsePiOutput(stdout: string): DispatchResult<PiResult> {
       hasAgentEnd: false,
       usage: {
         totalTokens: 0,
-        costUsd: 0,
         inputTokens: null,
         outputTokens: null,
         cacheReadTokens: null,
@@ -440,7 +435,6 @@ export function parsePiOutput(stdout: string): DispatchResult<PiResult> {
     hasAgentEnd,
     usage: {
       totalTokens,
-      costUsd,
       inputTokens: sawInputTokens ? inputTokens : null,
       outputTokens: sawOutputTokens ? outputTokens : null,
       cacheReadTokens: sawCacheReadTokens ? cacheReadTokens : null,

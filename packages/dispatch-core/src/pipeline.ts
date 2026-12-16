@@ -47,7 +47,7 @@ import {
 } from './model-registry.js';
 import { assemblePrompt } from './assemble.js';
 import { buildInvocation, buildModelsJson, parsePiOutput } from './adapters/pi.js';
-import { buildInvocation as buildCodexInvocation, parseCodexOutput } from './adapters/codex.js';
+import { buildInvocation as buildCodexInvocation, parseCodexOutput, mapCodexUsageToWorkerUsageDetail } from './adapters/codex.js';
 import { buildInvocation as buildClaudeInvocation, parseClaudeOutput } from './adapters/claude.js';
 import { execBash, MAX_BUFFER_BYTES } from './exec-direct.js';
 import {
@@ -87,7 +87,7 @@ import {
   DELIVERY_SCAN_CAP_BYTES,
   type DeliveryOutcome,
 } from './delivery.js';
-import { writeResponseDoc, buildProvenanceWriteBack, type WorkerUsageDetail, type ProviderCostCoverage } from './capture.js';
+import { writeResponseDoc, buildProvenanceWriteBack, normalizeRawTokenCounts, type WorkerUsageDetail, type ProviderCostCoverage } from './capture.js';
 import { commitArtifacts, hostPathRoots, redactHostPaths } from './commit-artifacts.js';
 import { stageReviewEvidence, validateDelivery, type HostValidationSummary } from './host-validation.js';
 import { runPreflight, gateGitVersion } from './preflight.js';
@@ -834,8 +834,9 @@ export function summarizeProviderUsage(records: ProviderUsageRecord[]): Provider
   const k = numericCostRecords.length;
   const billedPartialSum = numericCostRecords.reduce((sum, r) => sum + (r.cost as number), 0);
   // Ruling 3: all-or-nothing — a partial sum is never written as cost_usd,
-  // only shown separately (billedPartialSum) in the coverage row.
-  const costUsd = n > 0 && k === n ? billedPartialSum : 0;
+  // only shown separately (billedPartialSum) in the coverage row. Anything
+  // short of full coverage is an unknown bill, never an evidenced 0.
+  const costUsd = n > 0 && k === n ? billedPartialSum : null;
 
   const seenProviders: string[] = [];
   for (const record of twoxx) {
@@ -3270,7 +3271,10 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
         cacheWriteTokens: piParsed.data.usage.cacheWriteTokens,
         reasoningTokens: piParsed.data.usage.reasoningTokens,
         totalTokens: piParsed.data.usage.totalTokens,
-        costUsd: piParsed.data.usage.costUsd,
+        // Overridden unconditionally below (step 15c) from the forwarder's
+        // provider-usage tap — the one source of a billed amount for this
+        // family; Pi's own per-turn usage.cost is never read.
+        costUsd: null,
       };
       lastAssistantText = piParsed.data.lastAssistantText;
       compaction = piParsed.data.compaction;
@@ -3285,19 +3289,14 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       logVerbose(verbose, `codex outcome: ${codexParsed.data.outcome}`);
 
       workerOutcome = codexParsed.data.outcome;
-      // CodexUsage carries no cost figure (adapters/codex.ts module doc) —
-      // costUsd stays 0, so capture.ts's est_cost_usd always rate-table-
-      // estimates for codex. No cache-write field either (Codex only reports
-      // cached_input_tokens, a read-side cache figure).
-      workerUsage = {
-        inputTokens: codexParsed.data.usage.inputTokens,
-        outputTokens: codexParsed.data.usage.outputTokens,
-        cacheReadTokens: codexParsed.data.usage.cachedInputTokens,
-        cacheWriteTokens: null,
-        reasoningTokens: codexParsed.data.usage.reasoningOutputTokens,
-        totalTokens: codexParsed.data.usage.inputTokens + codexParsed.data.usage.outputTokens,
-        costUsd: 0,
-      };
+      // One normalizer, one mapping function (item 2/3) — no hand-rolled
+      // cache-subtraction arithmetic here. CodexUsage carries no cost figure
+      // at all (adapters/codex.ts module doc); the mapping's own placeholder
+      // `costUsd: 0` is overridden to `null` here — Codex never reports a
+      // bill, so capture.ts's resolveCostUsd reports `not_reported` (or
+      // `seat_billing`), never an evidenced zero.
+      workerUsage = mapCodexUsageToWorkerUsageDetail(codexParsed.data.usage);
+      workerUsage.costUsd = null;
       lastAssistantText = codexParsed.data.lastAssistantText;
       stopReason = codexParsed.data.stopReason;
     } else {
@@ -3309,15 +3308,36 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       logVerbose(verbose, `claude outcome: ${claudeParsed.data.outcome}`);
 
       workerOutcome = claudeParsed.data.outcome;
-      workerUsage = {
-        inputTokens: claudeParsed.data.usage.inputTokens,
-        outputTokens: claudeParsed.data.usage.outputTokens,
-        cacheReadTokens: claudeParsed.data.usage.cacheReadInputTokens,
-        cacheWriteTokens: claudeParsed.data.usage.cacheCreationInputTokens,
-        reasoningTokens: null,
-        totalTokens: claudeParsed.data.usage.inputTokens + claudeParsed.data.usage.outputTokens,
-        costUsd: claudeParsed.data.usage.costUsd,
-      };
+      // One normalizer (item 2/4): Claude's own input count already excludes
+      // cache (includesCache: false), so this is a disjointness passthrough,
+      // not a subtraction — kept on the same function as Codex's so neither
+      // family hand-rolls its own arithmetic.
+      {
+        const normalized = normalizeRawTokenCounts(
+          {
+            inputTokens: claudeParsed.data.usage.inputTokens,
+            cacheReadTokens: claudeParsed.data.usage.cacheReadInputTokens,
+            cacheWriteTokens: claudeParsed.data.usage.cacheCreationInputTokens,
+            cacheWrite1hTokens: claudeParsed.data.usage.cacheCreationEphemeral1hInputTokens,
+            outputTokens: claudeParsed.data.usage.outputTokens,
+            reasoningTokens: claudeParsed.data.usage.thinkingTokens,
+          },
+          false,
+        );
+        workerUsage = {
+          ...normalized,
+          totalTokens:
+            (normalized.inputTokens ?? 0) +
+            (normalized.cacheReadTokens ?? 0) +
+            (normalized.cacheWriteTokens ?? 0) +
+            (normalized.outputTokens ?? 0),
+          // Claude's CLI reports no bill, only its own `total_cost_usd`
+          // list-price estimate (never read — adapters/claude.ts module
+          // doc); capture.ts's resolveCostUsd reports `not_reported` (or
+          // `seat_billing`), never an evidenced zero.
+          costUsd: null,
+        };
+      }
       lastAssistantText = claudeParsed.data.lastAssistantText;
       stopReason = claudeParsed.data.stopReason;
     }

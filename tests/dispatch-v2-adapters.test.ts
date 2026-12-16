@@ -74,8 +74,10 @@ describe('adapters/codex.ts — parseCodexOutput (S6c, golden fixture)', () => {
 
     expect(result.data.outcome).toBe('completed');
     // turn.completed's usage object, verbatim from the fixture's last line.
-    expect(result.data.usage.inputTokens).toBe(92367);
-    expect(result.data.usage.outputTokens).toBeGreaterThan(0);
+    const { usage } = result.data;
+    if (!usage) throw new Error('expected a turn.completed usage object');
+    expect(usage.inputTokens).toBe(92367);
+    expect(usage.outputTokens).toBeGreaterThan(0);
     expect(result.data.lastAssistantText.length).toBeGreaterThan(0);
     // The LAST item.completed/agent_message in the stream (item_17), not an
     // earlier intermediate narration step — proves the "overwritten on every
@@ -222,7 +224,9 @@ describe('adapters/claude.ts — parseClaudeOutput (S6c, golden fixtures)', () =
     if (!result.ok) return;
 
     expect(result.data.outcome).toBe('completed');
-    expect(result.data.usage.costUsd).toBeGreaterThan(0);
+    // adapters/claude.ts no longer reads a dollar figure at all (total_cost_usd
+    // is the CLI's own list-price estimate, not a bill) — the field is gone.
+    expect(result.data.usage).not.toHaveProperty('costUsd');
     expect(result.data.usage.outputTokens).toBeGreaterThan(0);
     expect(result.data.lastAssistantText.length).toBeGreaterThan(0);
     expect(result.data.lastAssistantText).toContain('Files created');

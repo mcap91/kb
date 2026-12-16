@@ -57,8 +57,29 @@ below.
 - **Not built yet:** per-stage timing, tool-call counts, the metrics store with its probes and
   `metrics-report` (WK-0245); start and end in the response doc (WK-0285); OpenTelemetry keys
   (`gen_ai.usage.*`, planned in WK-0245); a run record with a config hash and input hashes.
-- **Known conflict, cost:** on seat billing the response doc writes `cost_usd: 0`. This page says an
-  unknown value is null with its reason. WK-0285 owns the cost wording.
+- **Cost, billed and estimate kept apart:** `cost_usd` is a real billed amount only when one exists —
+  today, a Pi run whose forwarder tap saw a cost on every relayed response for the run. Every other run
+  writes `cost_usd: null` with one `cost_usd_reason` from a closed list: `no_usage` (no worker usage ever
+  reached capture), `seat_billing` (the backend bills a subscription seat, any family), `incomplete_coverage`
+  (Pi: some but not all of the run's relayed responses carried a cost), `not_reported` (every other case,
+  including Codex and Claude always, since neither CLI reports a bill). `est_cost_usd` is always token counts
+  times the one vendored rate table, for every family and both billing kinds, and never copies a billed
+  figure even when one exists; the response doc's `rate_table` row names that table's own capture date, or
+  reports it unreadable. The table's own limits: a Codex run prices at the table's base cache-write rate,
+  since the stream names no tier; a long-context pricing tier that applies per request is never applied; and
+  the jailed Claude worker cannot start subagents, so its usage covers only its own calls. A sum of billed
+  amounts over several runs states how many of them had a known amount (`k/n`) and is never presented as the
+  bill for all of them; a sum of estimates names the runs whose own estimate was unavailable.
+- **The rate table itself:** `contract/token-rates.json` is the one table every `est_cost_usd` prices
+  from. It is regenerated whole, never hand-edited, by `scripts/refresh-token-rates.mjs` from LiteLLM's
+  `model_prices_and_context_window.json` at one named upstream commit. Its stamp (`_source`,
+  `_upstream_commit`, `_upstream_sha256`, `_captured`, `_model_count`, `_notes`) names that commit, the
+  sha256 of the bytes the script read, the capture date, the row count, and — in `_notes` — any
+  registry-named key whose loss the refresh accepted (`--accept-lost`). A kb developer refreshes it with
+  `node scripts/refresh-token-rates.mjs --commit <sha>` (add `--from <path>` to convert a local copy
+  instead of fetching, `--accept-lost <key>` to accept a named, listed loss, or `--check` to report what
+  would change without writing). A consuming repo gets a newer table only by pulling a newer kb; no
+  dispatch run ever makes a network call for pricing.
 - **Known conflict, transcripts:** `.agent-runs/` is runtime state, and `cleanup` deletes run folders
   after 7 days. A transcript that must last is copied with its sha256 to a durable data folder outside the
   repository. WK-0291 rules on one data home for metrics and run files.

@@ -44,6 +44,8 @@ export interface TokenRateEntry {
   output_per_1m: number | null;
   cache_read_per_1m: number | null;
   cache_write_per_1m: number | null;
+  /** Rate for the one-hour cache-write tier; `null` when the row carries no such split (every vendored row today). */
+  cache_write_1h_per_1m: number | null;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -54,37 +56,58 @@ function numberOrNull(value: unknown): number | null {
   return typeof value === 'number' ? value : null;
 }
 
-let cachedTokenRates: Record<string, TokenRateEntry> | null = null;
+let cachedTokenRates: RateTableLoad | null = null;
 
 /**
- * Load + parse the vendored `contract/token-rates.json` (WK-0123). Keys
- * starting with `_` are metadata (`_source`/`_captured`/`_notes`), not model
- * rows, and are skipped. Cached after the first read. Missing/malformed file
- * degrades to `{}` — every model then estimates to `null` (unavailable),
- * never a fabricated rate.
+ * Load + parse the vendored `contract/token-rates.json`. Keys starting with
+ * `_` are metadata (`_source`/`_captured`/`_notes`), not model rows, and are
+ * skipped. Cached after the first read. A missing file, a file that doesn't
+ * parse as JSON, or a parsed value that isn't an object all report back as
+ * `{ state: 'unreadable', cause }` — never swallowed into a silent empty
+ * table — so every estimate on the run that hit this becomes `unavailable
+ * (table_unreadable)` rather than a rate table that looks merely sparse. A
+ * table that DOES read and parse, but carries no string `_captured` field,
+ * still reports `{ state: 'ok', captured: null, rows }`: its rows price
+ * normally, the `rate_table` Token Detail row just has no date to show
+ * (rendered `unreadable (no_captured)` there — a display fact about that
+ * one row, not a pricing failure).
  */
-export function loadTokenRates(): Record<string, TokenRateEntry> {
+export function loadTokenRates(): RateTableLoad {
   if (cachedTokenRates) return cachedTokenRates;
-  const table: Record<string, TokenRateEntry> = {};
+
+  let raw: string;
   try {
-    const raw = readFileSync(TOKEN_RATES_PATH, 'utf8');
-    const parsed = JSON.parse(raw) as unknown;
-    if (isRecord(parsed)) {
-      for (const [key, value] of Object.entries(parsed)) {
-        if (key.startsWith('_') || !isRecord(value)) continue;
-        table[key] = {
-          input_per_1m: numberOrNull(value.input_per_1m),
-          output_per_1m: numberOrNull(value.output_per_1m),
-          cache_read_per_1m: numberOrNull(value.cache_read_per_1m),
-          cache_write_per_1m: numberOrNull(value.cache_write_per_1m),
-        };
-      }
-    }
+    raw = readFileSync(TOKEN_RATES_PATH, 'utf8');
   } catch {
-    // Missing/malformed vendored table — degrade to empty (every model
-    // estimates to unavailable rather than throwing).
+    cachedTokenRates = { state: 'unreadable', cause: 'missing' };
+    return cachedTokenRates;
   }
-  cachedTokenRates = table;
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    cachedTokenRates = { state: 'unreadable', cause: 'malformed' };
+    return cachedTokenRates;
+  }
+  if (!isRecord(parsed)) {
+    cachedTokenRates = { state: 'unreadable', cause: 'malformed' };
+    return cachedTokenRates;
+  }
+
+  const rows: Record<string, TokenRateEntry> = {};
+  for (const [key, value] of Object.entries(parsed)) {
+    if (key.startsWith('_') || !isRecord(value)) continue;
+    rows[key] = {
+      input_per_1m: numberOrNull(value.input_per_1m),
+      output_per_1m: numberOrNull(value.output_per_1m),
+      cache_read_per_1m: numberOrNull(value.cache_read_per_1m),
+      cache_write_per_1m: numberOrNull(value.cache_write_per_1m),
+      cache_write_1h_per_1m: numberOrNull(value.cache_write_1h_per_1m),
+    };
+  }
+  const captured = typeof parsed._captured === 'string' ? parsed._captured : null;
+  cachedTokenRates = { state: 'ok', captured, rows };
   return cachedTokenRates;
 }
 
@@ -93,27 +116,54 @@ export function loadTokenRates(): Record<string, TokenRateEntry> {
  * `{totalTokens, costUsd}` pair. Each adapter family reports a different
  * subset of fields; a field the family doesn't report is `null`, never a
  * fabricated 0 (0 means "reported zero", not "unknown").
+ *
+ * One convention (every category counted once, on every family): these
+ * categories are disjoint. `inputTokens` is ordinary input only — never
+ * cache-read, never cache-written. `cacheReadTokens`, `cacheWriteTokens`
+ * and `outputTokens` are each their own category, never double-counted into
+ * `inputTokens` or one another. `cacheWrite1hTokens` is the part of
+ * `cacheWriteTokens` written at the one-hour cache tier — a SUBSET of
+ * `cacheWriteTokens`, not an addition to it — and is `null` when the family
+ * reports no tier split at all. `reasoningTokens` is part of `outputTokens`
+ * (shown in `## Token Detail`, never priced on its own). `totalTokens` is
+ * the sum of input + cache read + cache write + output — except Codex,
+ * whose own raw input counter already includes the cache figures, so its
+ * mapping (`adapters/codex.ts`'s `mapCodexUsageToWorkerUsageDetail`) derives
+ * `totalTokens` differently (see that function's doc comment).
+ *
+ * `cacheWrite1hTokens` is declared optional so the many existing test
+ * fixtures that build a `WorkerUsageDetail` by hand, outside this field's
+ * own write scope, still typecheck; `normalizeUsage` below turns a missing
+ * (`undefined`) value into `null` ("unknown"), same as every other field.
  */
 export interface WorkerUsageDetail {
   inputTokens: number | null;
   outputTokens: number | null;
   cacheReadTokens: number | null;
   cacheWriteTokens: number | null;
+  cacheWrite1hTokens?: number | null;
   reasoningTokens: number | null;
-  /** Family-reported (Pi) or summed input+output (Codex/Claude). */
+  /** Family-reported (Pi) or summed disjoint categories (Codex/Claude; Codex's own rule differs — see above). */
   totalTokens: number;
-  /** Provider-reported cost; 0 when the provider doesn't report one (Codex) or the backend is a subscription seat. */
-  costUsd: number;
+  /**
+   * A real billed amount, or `null` when none is known. The only source of a
+   * billed amount is the Pi forwarder's provider-usage tap coverage
+   * (`summarizeProviderUsage` in pipeline.ts): the sum when every 2xx record
+   * for the run carries a numeric cost, `null` otherwise. Every other family
+   * (Codex, Claude) is always `null` here — neither one's CLI output is a
+   * bill (Claude's `total_cost_usd` is the CLI's own list-price estimate; Codex
+   * reports no cost figure at all) — `writeResponseDoc`'s `resolveCostUsd`
+   * supplies the reason code. A full-coverage sum of `0` is an evidenced
+   * zero and is kept as `0`, never promoted to `null`. Declared optional,
+   * like `cacheWrite1hTokens` above, so the many existing hand-built test
+   * fixtures (including a family's own usage object passed straight
+   * through, which no longer carries this field at all) still typecheck;
+   * `normalizeUsage` below turns a missing (`undefined`) value into `null`
+   * ("unknown"), same as every other field.
+   */
+  costUsd?: number | null;
 }
 
-/**
- * Compute `est_cost_usd` from the vendored rate table (WK-0123). Provider-
- * reported cost is authoritative when present and the backend isn't a
- * subscription seat; otherwise the estimate is rate-table-derived. Pi's
- * `WorkerUsageDetail` carries only `totalTokens` (no input/output split — see
- * the operator ruling in `wiki/issues/WK-0123.md`), so that case degrades to a
- * bounded `floor–ceiling` range rather than inventing a single blended number.
- */
 /**
  * Older/looser callers (pre-WK-0123 test fixtures constructing `piResult`
  * by hand) may pass a `usage` object with only `{totalTokens, costUsd}` —
@@ -121,17 +171,105 @@ export interface WorkerUsageDetail {
  * case. Normalize both to `null` ("unknown") so the rest of this module only
  * ever has to check one falsy-ish sentinel.
  */
-function normalizeUsage(usage: WorkerUsageDetail): WorkerUsageDetail {
+interface NormalizedUsage {
+  inputTokens: number | null;
+  outputTokens: number | null;
+  cacheReadTokens: number | null;
+  cacheWriteTokens: number | null;
+  cacheWrite1hTokens: number | null;
+  reasoningTokens: number | null;
+  totalTokens: number;
+  costUsd: number | null;
+}
+
+function normalizeUsage(usage: WorkerUsageDetail): NormalizedUsage {
   return {
     inputTokens: usage.inputTokens ?? null,
     outputTokens: usage.outputTokens ?? null,
     cacheReadTokens: usage.cacheReadTokens ?? null,
     cacheWriteTokens: usage.cacheWriteTokens ?? null,
+    cacheWrite1hTokens: usage.cacheWrite1hTokens ?? null,
     reasoningTokens: usage.reasoningTokens ?? null,
     totalTokens: usage.totalTokens ?? 0,
-    costUsd: usage.costUsd ?? 0,
+    // undefined only ever comes from a legacy hand-built test fixture; it
+    // means "unknown", same as every other field here — never a fabricated 0.
+    costUsd: usage.costUsd ?? null,
   };
 }
+
+/** True when every one of `usage`'s four priced categories is unknown and the total is 0 — "no usage ever reached capture". */
+function isNoUsage(usage: NormalizedUsage): boolean {
+  return (
+    usage.inputTokens === null &&
+    usage.outputTokens === null &&
+    usage.cacheReadTokens === null &&
+    usage.cacheWriteTokens === null &&
+    usage.totalTokens === 0
+  );
+}
+
+/** Raw per-category counts as a family's CLI reports them, before disjointness normalization (item 2). */
+export interface RawFamilyUsage {
+  inputTokens: number | null;
+  cacheReadTokens: number | null;
+  cacheWriteTokens: number | null;
+  cacheWrite1hTokens: number | null;
+  outputTokens: number | null;
+  reasoningTokens: number | null;
+}
+
+/**
+ * Turn a family's raw token counts into `WorkerUsageDetail`'s disjoint
+ * categories — the one normalizer every family's mapping goes through
+ * (item 2), so no caller hand-rolls the cache-subtraction arithmetic.
+ * `includesCache` declares whether `raw.inputTokens` already contains the
+ * cache read/write counts (Codex: yes; Claude/Pi: no). When it does, input
+ * is `raw.inputTokens - cacheReadTokens - cacheWriteTokens`; a `null`
+ * cache-write count or a negative remainder makes input `null` rather than
+ * a wrong number (the caller's `computeEstCostUsd` turns that into
+ * `counters_inconsistent`). Does not compute `totalTokens`/`costUsd` — each
+ * family's own call site derives those under its own rule.
+ */
+export function normalizeRawTokenCounts(
+  raw: RawFamilyUsage,
+  includesCache: boolean,
+): Pick<
+  WorkerUsageDetail,
+  'inputTokens' | 'outputTokens' | 'cacheReadTokens' | 'cacheWriteTokens' | 'cacheWrite1hTokens' | 'reasoningTokens'
+> {
+  let inputTokens = raw.inputTokens;
+  if (includesCache && inputTokens !== null) {
+    if (raw.cacheReadTokens === null || raw.cacheWriteTokens === null) {
+      inputTokens = null;
+    } else {
+      const remainder = inputTokens - raw.cacheReadTokens - raw.cacheWriteTokens;
+      inputTokens = remainder < 0 ? null : remainder;
+    }
+  }
+  return {
+    inputTokens,
+    outputTokens: raw.outputTokens,
+    cacheReadTokens: raw.cacheReadTokens,
+    cacheWriteTokens: raw.cacheWriteTokens,
+    cacheWrite1hTokens: raw.cacheWrite1hTokens,
+    reasoningTokens: raw.reasoningTokens,
+  };
+}
+
+/**
+ * Rate-table load result — `loadTokenRates()`'s own return shape, threaded
+ * through `computeEstCostUsd`/`writeResponseDoc` as a test seam so a table
+ * refresh never changes a pinned test figure (`CaptureOpts.rateTableLoad`
+ * below). Absent means "use the vendored table as today" (`loadTokenRates()`).
+ * `'ok'` with `captured: null` means the table read and parsed fine but
+ * carries no `_captured` field — rows still price normally; only the
+ * `rate_table` Token Detail row has no date to show. `'unreadable'` (a
+ * missing file, or one that doesn't parse as a JSON object) makes every
+ * estimate on the run `unavailable (table_unreadable)`.
+ */
+export type RateTableLoad =
+  | { state: 'ok'; captured: string | null; rows: Record<string, TokenRateEntry> }
+  | { state: 'unreadable'; cause: string };
 
 /**
  * Rate-table lookup key (WK-0266 ruling 5): exactly `rateKeyPrefix + modelId`,
@@ -144,51 +282,96 @@ export function resolveRateKey(modelId: string | undefined, rateKeyPrefix: strin
   return (rateKeyPrefix ?? '') + modelId;
 }
 
+/**
+ * Compute `est_cost_usd` — always tokens × the rate table, for every family
+ * and both billing kinds; a billed `cost_usd` is never substituted in, even
+ * when one exists (item 1/3: the estimate and the bill are kept apart). A
+ * nonzero category with no rate never prices at 0 — it makes the whole
+ * estimate `unavailable (<reason>)`, with exactly one reason, the first that
+ * applies in this fixed order: `no_usage` (every category null and total
+ * 0), `table_unreadable` (an unreadable `rateTableLoad`), `no_model_id`,
+ * `no_row` (no table row at the looked-up key), `counters_inconsistent`
+ * (input null while output is not, or one-hour cache writes exceed cache
+ * writes), `no_rate:<row>` (the first `## Token Detail` row, in its own
+ * display order, whose count is nonzero and whose rate is `null`). The Pi
+ * total-only case (input and output both `null`, total above 0) is the one
+ * exception to the reason ladder — it keeps its existing bounded
+ * floor-ceiling range, never a blended number.
+ */
 export function computeEstCostUsd(
   rawUsage: WorkerUsageDetail,
   modelId: string | undefined,
   billing: 'seat' | 'api' | undefined,
   rateKeyPrefix?: string,
+  rateTableLoad?: RateTableLoad,
 ): string {
   const usage = normalizeUsage(rawUsage);
-  const useRateTable = billing === 'seat' || usage.costUsd === 0;
-  if (!useRateTable) {
-    return `$${usage.costUsd.toFixed(4)}`;
+
+  if (isNoUsage(usage)) {
+    return 'unavailable (no_usage)';
+  }
+
+  const load = rateTableLoad ?? loadTokenRates();
+  if (load.state === 'unreadable') {
+    return 'unavailable (table_unreadable)';
+  }
+
+  if (!modelId) {
+    return 'unavailable (no_model_id)';
   }
 
   const rateKey = resolveRateKey(modelId, rateKeyPrefix);
-  const rate = rateKey ? loadTokenRates()[rateKey] : undefined;
-  if (!rate) return 'unavailable';
+  const table = load.rows;
+  const rate = rateKey ? table[rateKey] : undefined;
+  if (!rate) {
+    return 'unavailable (no_row)';
+  }
 
-  const hasSplit = usage.inputTokens !== null && usage.outputTokens !== null;
-  if (!hasSplit) {
-    // Pi total-only ruling: bounded range, never a blended figure.
-    if (usage.totalTokens <= 0 || rate.input_per_1m === null || rate.output_per_1m === null) return 'unavailable';
+  // Pi total-only ruling (unchanged): a genuinely split-less stream reports
+  // BOTH input and output as null — bounded range, never a blended figure.
+  // (Input null while output is NOT null is a different case — counters_
+  // inconsistent, checked below — never this range.)
+  if (usage.inputTokens === null && usage.outputTokens === null) {
+    if (usage.totalTokens <= 0 || rate.input_per_1m === null || rate.output_per_1m === null) {
+      return 'unavailable (no_usage)';
+    }
     const floor = (usage.totalTokens / 1_000_000) * rate.input_per_1m;
     const ceiling = (usage.totalTokens / 1_000_000) * rate.output_per_1m;
-    return `$${floor.toFixed(4)}–$${ceiling.toFixed(4)}`;
+    return `${formatDollarAmount(floor)}–${formatDollarAmount(ceiling)}`;
   }
 
+  const oneHourExceedsCacheWrite =
+    usage.cacheWrite1hTokens !== null &&
+    usage.cacheWriteTokens !== null &&
+    usage.cacheWrite1hTokens > usage.cacheWriteTokens;
+  if ((usage.inputTokens === null && usage.outputTokens !== null) || oneHourExceedsCacheWrite) {
+    return 'unavailable (counters_inconsistent)';
+  }
+
+  // `## Token Detail` display order — the order `no_rate:<row>` names the
+  // first offending row in.
+  const priceRows: Array<{ row: string; count: number | null; rate: number | null }> = [
+    { row: 'input_tokens', count: usage.inputTokens, rate: rate.input_per_1m },
+    { row: 'output_tokens', count: usage.outputTokens, rate: rate.output_per_1m },
+    { row: 'cache_read_tokens', count: usage.cacheReadTokens, rate: rate.cache_read_per_1m },
+    { row: 'cache_write_tokens', count: usage.cacheWriteTokens, rate: rate.cache_write_per_1m },
+    { row: 'cache_write_1h_tokens', count: usage.cacheWrite1hTokens, rate: rate.cache_write_1h_per_1m },
+  ];
+  for (const priceRow of priceRows) {
+    if (priceRow.count !== null && priceRow.count !== 0 && priceRow.rate === null) {
+      return `unavailable (no_rate:${priceRow.row})`;
+    }
+  }
+
+  const cacheWrite1h = usage.cacheWrite1hTokens ?? 0;
+  const cacheWriteNonOneHour = (usage.cacheWriteTokens ?? 0) - cacheWrite1h;
   let total = 0;
-  let anyRate = false;
-  if (usage.inputTokens !== null && rate.input_per_1m !== null) {
-    total += (usage.inputTokens / 1_000_000) * rate.input_per_1m;
-    anyRate = true;
-  }
-  if (usage.outputTokens !== null && rate.output_per_1m !== null) {
-    total += (usage.outputTokens / 1_000_000) * rate.output_per_1m;
-    anyRate = true;
-  }
-  if (usage.cacheReadTokens !== null && rate.cache_read_per_1m !== null) {
-    total += (usage.cacheReadTokens / 1_000_000) * rate.cache_read_per_1m;
-    anyRate = true;
-  }
-  if (usage.cacheWriteTokens !== null && rate.cache_write_per_1m !== null) {
-    total += (usage.cacheWriteTokens / 1_000_000) * rate.cache_write_per_1m;
-    anyRate = true;
-  }
-  if (!anyRate) return 'unavailable';
-  return `$${total.toFixed(4)}`;
+  total += ((usage.inputTokens ?? 0) / 1_000_000) * (rate.input_per_1m ?? 0);
+  total += ((usage.outputTokens ?? 0) / 1_000_000) * (rate.output_per_1m ?? 0);
+  total += ((usage.cacheReadTokens ?? 0) / 1_000_000) * (rate.cache_read_per_1m ?? 0);
+  total += (cacheWriteNonOneHour / 1_000_000) * (rate.cache_write_per_1m ?? 0);
+  total += (cacheWrite1h / 1_000_000) * (rate.cache_write_1h_per_1m ?? 0);
+  return formatDollarAmount(total);
 }
 
 function formatTokenCount(value: number | null): string {
@@ -196,11 +379,107 @@ function formatTokenCount(value: number | null): string {
 }
 
 /**
+ * Convert a finite number to a plain decimal string, never JS's exponent
+ * notation (`toString()`/`toPrecision()` switch to `1.2e-7` below 1e-6) —
+ * used for the frontmatter `cost_usd` number, which keeps its full value.
+ * Walks the mantissa/exponent of the engine's own scientific-notation
+ * string rather than guessing a fixed digit count, so it's exact for any
+ * magnitude `toFixed`'s 0-100 digit cap can't reach either.
+ */
+function toPlainDecimalString(value: number): string {
+  if (value === 0) return '0';
+  const str = Math.abs(value).toString();
+  const sign = value < 0 ? '-' : '';
+  const match = /^(\d+)(?:\.(\d+))?e([+-]\d+)$/i.exec(str);
+  if (!match) return sign + str;
+  const [, intPart, fracPart = '', expStr] = match;
+  const exp = parseInt(expStr, 10);
+  const digits = intPart + fracPart;
+  const pointPos = intPart.length + exp;
+  let result: string;
+  if (pointPos <= 0) {
+    result = `0.${'0'.repeat(-pointPos)}${digits}`;
+  } else if (pointPos >= digits.length) {
+    result = digits + '0'.repeat(pointPos - digits.length);
+  } else {
+    result = `${digits.slice(0, pointPos)}.${digits.slice(pointPos)}`;
+  }
+  return sign + result;
+}
+
+/**
+ * Render a dollar amount (item 5's precision rule): four decimals for
+ * $0.0001 or more (unchanged from before); a NONZERO amount below $0.0001
+ * rounds to two significant digits and renders in plain decimals — never
+ * `$0.0000`, never exponent form. An amount of exactly `0` stays `$0.0000`
+ * (an evidenced zero is not "a nonzero amount below the threshold").
+ */
+function formatDollarAmount(amount: number): string {
+  if (amount === 0) return '$0.0000';
+  const abs = Math.abs(amount);
+  if (abs >= 0.0001) return `$${amount.toFixed(4)}`;
+  const sign = amount < 0 ? '-' : '';
+  const rounded = Number(abs.toPrecision(2));
+  return `${sign}$${toPlainDecimalString(rounded)}`;
+}
+
+/** `resolveCostUsd`'s result: a billed amount, or `null` plus the one reason code that explains it. */
+export interface CostUsdResolution {
+  value: number | null;
+  reason: string | null;
+}
+
+/**
+ * Resolved billed amount plus, when it's `null`, the one reason code that
+ * explains it — the single place `writeResponseDoc`'s frontmatter, Token
+ * Detail `cost_usd` row and `## Usage` line all read from, so the three
+ * never drift. Order of the reason ladder (item 1): `no_usage` first (no
+ * worker usage ever reached capture, or the record's four priced categories
+ * are all `null` with total 0); then, only once a real usage record exists
+ * and carries no billed amount: `seat_billing` (the backend bills a
+ * subscription seat — applies to every family); `incomplete_coverage` (Pi:
+ * some but not all of the run's 2xx forwarder records carried a cost);
+ * `not_reported` (Codex and Claude always; Pi when none of its 2xx records
+ * carried a cost, including zero records).
+ */
+function resolveCostUsd(
+  piResult: CaptureOpts['piResult'],
+  billing: 'seat' | 'api' | undefined,
+  providerCostCoverage: ProviderCostCoverage | undefined,
+): CostUsdResolution {
+  const usage = piResult ? normalizeUsage(piResult.usage) : undefined;
+  if (!usage || isNoUsage(usage)) {
+    return { value: null, reason: 'no_usage' };
+  }
+  if (usage.costUsd !== null) {
+    return { value: usage.costUsd, reason: null };
+  }
+  if (billing === 'seat') {
+    return { value: null, reason: 'seat_billing' };
+  }
+  if (providerCostCoverage && providerCostCoverage.k > 0 && providerCostCoverage.k < providerCostCoverage.n) {
+    return { value: null, reason: 'incomplete_coverage' };
+  }
+  return { value: null, reason: 'not_reported' };
+}
+
+/** Render the Token Detail `cost_usd` cell: `$X` when billed, `— (<code>)` otherwise. */
+function formatCostUsdCell(costUsd: CostUsdResolution): string {
+  return costUsd.value !== null ? formatDollarAmount(costUsd.value) : `— (${costUsd.reason})`;
+}
+
+/** Render the Token Detail `rate_table` row (item 4): the table's own capture date, or why it has none. */
+function formatRateTableRow(load: RateTableLoad): string {
+  if (load.state === 'unreadable') return `unreadable (${load.cause})`;
+  return load.captured ? `captured ${load.captured}` : 'unreadable (no_captured)';
+}
+
+/**
  * Per-run coverage of the forwarder's provider-usage tap (WK-0266 rulings 1,
  * 3, 7) — `n` is the number of 2xx `provider-usage.jsonl` records for the
  * run, `k` is how many of those carry a numeric `cost`, `costUsd` is the
- * billed `cost_usd` figure the WK-0123 precedence rule (ruling 4, unchanged)
- * actually used (the full sum when `k === n`, otherwise `0`), and
+ * billed amount this coverage is evidence for (the full sum when `k === n`
+ * and `n > 0`, `null` otherwise — a full-coverage sum of 0 stays `0`), and
  * `billedPartialSum` is the sum of just the `k` known costs — shown in the
  * `provider_cost_coverage` row when `k < n` so the known dollars stay
  * visible even though the total undercounts (ruling 3).
@@ -208,7 +487,7 @@ function formatTokenCount(value: number | null): string {
 export interface ProviderCostCoverage {
   n: number;
   k: number;
-  costUsd: number;
+  costUsd: number | null;
   billedPartialSum: number;
 }
 
@@ -226,15 +505,16 @@ function formatProviderCostCoverage(coverage: ProviderCostCoverage | undefined):
   // n === 0 (no 2xx records at all) always has k === n (0 === 0), so it
   // falls through to the plain "k/n" branch below without a special case.
   if (k === n) return `${k}/${n}`;
-  return `${k}/${n} ($${billedPartialSum.toFixed(4)} billed)`;
+  return `${k}/${n} (${formatDollarAmount(billedPartialSum)} billed)`;
 }
 
 /**
  * Render the `## Token Detail` section (WK-0123): the full per-field
- * breakdown a family reports (nulls render as `—`), plus both the
- * provider-reported `cost_usd` and the rate-table-derived `est_cost_usd`.
- * Frontmatter keeps the old rolled-up `total_tokens`/`cost_usd` pair for
- * backward compat; this section is the new, non-lossy detail.
+ * breakdown a family reports (nulls render as `—`), plus the billed
+ * `cost_usd` (a dollar figure or `— (<reason>)`) and the rate-table-derived
+ * `est_cost_usd`. Frontmatter keeps the old rolled-up `total_tokens`/
+ * `cost_usd` pair for backward compat; this section is the new, non-lossy
+ * detail.
  */
 function formatTokenDetailSection(
   rawUsage: WorkerUsageDetail | undefined,
@@ -242,23 +522,28 @@ function formatTokenDetailSection(
   billing: 'seat' | 'api' | undefined,
   rateKeyPrefix: string | undefined,
   providerCostCoverage: ProviderCostCoverage | undefined,
+  rateTableLoad: RateTableLoad | undefined,
+  costUsd: CostUsdResolution,
 ): string[] {
   if (!rawUsage) return [];
   const usage = normalizeUsage(rawUsage);
-  const estCostUsd = computeEstCostUsd(usage, modelId, billing, rateKeyPrefix);
+  const estCostUsd = computeEstCostUsd(rawUsage, modelId, billing, rateKeyPrefix, rateTableLoad);
   const rateKey = resolveRateKey(modelId, rateKeyPrefix);
+  const load = rateTableLoad ?? loadTokenRates();
   const rows: Array<[string, string]> = [
     ['input_tokens', formatTokenCount(usage.inputTokens)],
     ['output_tokens', formatTokenCount(usage.outputTokens)],
     ['cache_read_tokens', formatTokenCount(usage.cacheReadTokens)],
     ['cache_write_tokens', formatTokenCount(usage.cacheWriteTokens)],
+    ['cache_write_1h_tokens', formatTokenCount(usage.cacheWrite1hTokens)],
     ['reasoning_tokens', formatTokenCount(usage.reasoningTokens)],
     ['total_tokens', formatTokenCount(usage.totalTokens)],
-    ['cost_usd', `$${(billing === 'seat' ? 0 : usage.costUsd).toFixed(4)}`],
+    ['cost_usd', formatCostUsdCell(costUsd)],
     ['est_cost_usd', estCostUsd],
     // WK-0266 ruling 7: additive row, shown whenever Token Detail renders,
     // including when a billed cost makes the rate-table lookup unnecessary.
     ['rate_key', rateKey ?? formatTokenCount(null)],
+    ['rate_table', formatRateTableRow(load)],
   ];
   const coverageValue = formatProviderCostCoverage(providerCostCoverage);
   if (coverageValue !== undefined) {
@@ -305,6 +590,12 @@ export interface CaptureOpts {
    * rate-table lookup. Defaults to `''` when absent (unchanged lookup).
    */
   rateKeyPrefix?: string;
+  /**
+   * Optional rate-table load result (test seam; see `RateTableLoad`'s own
+   * doc comment) — absent means `computeEstCostUsd` uses the vendored
+   * `contract/token-rates.json` as today.
+   */
+  rateTableLoad?: RateTableLoad;
   /**
    * Forwarder provider-usage-tap coverage for this run (WK-0266 ruling 7) —
    * threaded only for the `pi` family (pipeline.ts's call site), since that
@@ -684,10 +975,26 @@ function formatChangedFilesSection(delivery: DeliveryOutcome): string {
   return files.map((file) => `- ${file}`).join('\n');
 }
 
-function formatUsageSection(piResult: CaptureOpts['piResult'], billing?: 'seat' | 'api'): string {
-  if (!piResult) return '- Tokens: unavailable\n- Cost: unavailable';
-  const cost = billing === 'seat' ? 0 : piResult.usage.costUsd;
-  return `- Tokens: ${piResult.usage.totalTokens}\n- Cost: $${cost}`;
+/**
+ * Render `## Usage` (item 5): the tokens line reads `unavailable` under the
+ * same `no_usage` condition the frontmatter's `total_tokens: null` uses; the
+ * cost line always names both figures — `billed $X` or `billed unknown
+ * (<code>)` — followed by `estimate <E>`, where `<E>` is exactly the
+ * `est_cost_usd` Token Detail row's own value (the caller computes both from
+ * the same inputs).
+ */
+function formatUsageSection(
+  piResult: CaptureOpts['piResult'],
+  costUsd: CostUsdResolution,
+  estCostUsd: string,
+): string {
+  const noUsage = costUsd.reason === 'no_usage';
+  const tokensLine = noUsage ? '- Tokens: unavailable' : `- Tokens: ${piResult?.usage.totalTokens ?? 0}`;
+  const costLine =
+    costUsd.value !== null
+      ? `- Cost: billed ${formatDollarAmount(costUsd.value)}; estimate ${estCostUsd}`
+      : `- Cost: billed unknown (${costUsd.reason}); estimate ${estCostUsd}`;
+  return `${tokensLine}\n${costLine}`;
 }
 
 /**
@@ -807,6 +1114,18 @@ function formatBackendFingerprint(fingerprint: BackendFingerprint): string {
   return `${fingerprint.host}|${fingerprint.model}|${fingerprint.serverVersion ?? 'unknown'}`;
 }
 
+/** Placeholder fed to `computeEstCostUsd` when no `piResult` reached capture at all — every category unknown, total 0, so the estimate reads `unavailable (no_usage)` same as a genuinely empty stream. */
+const EMPTY_USAGE: WorkerUsageDetail = {
+  inputTokens: null,
+  outputTokens: null,
+  cacheReadTokens: null,
+  cacheWriteTokens: null,
+  cacheWrite1hTokens: null,
+  reasoningTokens: null,
+  totalTokens: 0,
+  costUsd: null,
+};
+
 /**
  * Build the `HO-XXXX.response.md` content and write it into the run dir.
  * Structured frontmatter header (outcome/model/isolation/usage/branch/changed
@@ -818,8 +1137,11 @@ export async function writeResponseDoc(opts: CaptureOpts): Promise<DispatchResul
   const verdict = deriveVerdict(delivery, handoff.mode as HandoffMode, piResult, opts.recoveryEvidence, opts.accumulatedText);
   const branch = deriveBranch(handoff.id, delivery);
   const changedFiles = delivery.status === 'delivered' ? delivery.changedFiles : [];
-  const totalTokens = piResult?.usage.totalTokens ?? 0;
-  const costUsd = opts.billing === 'seat' ? 0 : (piResult?.usage.costUsd ?? 0);
+  const costUsd = resolveCostUsd(piResult, opts.billing, opts.providerCostCoverage);
+  const noUsage = costUsd.reason === 'no_usage';
+  const totalTokens = noUsage ? null : (piResult?.usage.totalTokens ?? 0);
+  const usageForEstimate = piResult?.usage ?? EMPTY_USAGE;
+  const estCostUsd = computeEstCostUsd(usageForEstimate, opts.modelId, opts.billing, opts.rateKeyPrefix, opts.rateTableLoad);
   const changedFilesYaml = `[${changedFiles.map((file) => JSON.stringify(file)).join(', ')}]`;
   const credentialsGrantedYaml = `[${(opts.credentialsGranted ?? []).map((name) => JSON.stringify(name)).join(', ')}]`;
 
@@ -829,8 +1151,10 @@ export async function writeResponseDoc(opts: CaptureOpts): Promise<DispatchResul
     `outcome: ${verdict.outcome}`,
     `model: ${model ?? ''}`,
     `isolation_backend: ${isolationBackend ?? ''}`,
-    `total_tokens: ${totalTokens}`,
-    `cost_usd: ${costUsd}`,
+    `total_tokens: ${totalTokens === null ? 'null' : totalTokens}`,
+    ...(costUsd.value !== null
+      ? [`cost_usd: ${toPlainDecimalString(costUsd.value)}`]
+      : [`cost_usd: null`, `cost_usd_reason: ${costUsd.reason}`]),
     `branch: ${branch}`,
     `changed_files: ${changedFilesYaml}`,
     `credentials_granted: ${credentialsGrantedYaml}`,
@@ -901,9 +1225,9 @@ export async function writeResponseDoc(opts: CaptureOpts): Promise<DispatchResul
     formatChangedFilesSection(delivery),
     '',
     '## Usage',
-    formatUsageSection(piResult, opts.billing),
+    formatUsageSection(piResult, costUsd, estCostUsd),
     '',
-    ...formatTokenDetailSection(piResult?.usage, opts.modelId, opts.billing, opts.rateKeyPrefix, opts.providerCostCoverage),
+    ...formatTokenDetailSection(piResult?.usage, opts.modelId, opts.billing, opts.rateKeyPrefix, opts.providerCostCoverage, opts.rateTableLoad, costUsd),
     '## Worker Report (evidence, not verdict)',
     '',
     formatWorkerReportSection(workerReportText),
