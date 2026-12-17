@@ -1469,29 +1469,59 @@ export function buildClaudeSettingsJson(
 }
 
 /**
- * Build the run's forwarder allowlist (DEC-0011 ruling 2/3, WK-0104): Pi's
- * one model endpoint, or the SaaS family's vendor domain set (`CLAUDE_VENDOR_HOSTS`/
- * `CODEX_VENDOR_HOSTS` above), unioned with every granted credential profile's
- * `endpoints` set (`credResolution.credentialEndpoints` — credentials.ts's
- * `resolveCredentials`). Pure/sync — never gates, never fails.
+ * An allowlist entry "names a port" when it ends in `:<digits>` and the part
+ * before that colon is a bracketed IPv6 literal or holds no colon of its own
+ * (— the same split rule `repo-config.ts`'s `isValidEndpointEntry` and the
+ * generated forwarder's `matchesAllowlist` use). Every entry
+ * `buildAllowedHosts` is given here already passed that validation at
+ * profile-load time, so this only needs to detect the split, never
+ * re-validate the port's range.
+ */
+function endpointNamesPort(entry: string): boolean {
+  const match = /^(.*):([0-9]{1,5})$/.exec(entry);
+  if (!match) return false;
+  const host = match[1];
+  if (/^\[[0-9A-Fa-f:.]+\]$/.test(host)) return true;
+  return !host.includes(':');
+}
+
+/**
+ * Build the run's forwarder allowlist: every entry is a host-and-port pair,
+ * `<host>:<port>`.
+ * Pi: the host of `base_url` with its own port (the URL's explicit port,
+ * else 443 for `https:`/80 for `http:`); a Pi model with no `base_url`
+ * contributes no entry (model resolution already refuses that case). Codex
+ * and Claude: every host of the family's vendor set (`CLAUDE_VENDOR_HOSTS`/
+ * `CODEX_VENDOR_HOSTS` above), each on port 443. Plus every granted
+ * credential profile's `endpoints` entries (`credResolution.credentialEndpoints`
+ * — credentials.ts's `resolveCredentials`): kept as written when an entry
+ * already names a port, with `:443` appended when it does not. Pure/sync —
+ * never gates, never fails.
  * @internal pipeline.ts internal — exported only for direct unit testing.
  */
 export function buildAllowedHosts(
   model: ResolvedModel,
   credResolution: CredentialResolution,
 ): string[] {
-  let familyHosts: string[];
+  let familyEntries: string[];
   if (model.family === 'pi') {
-    // Pi: single endpoint = target hostname
-    const hostname = model.baseUrl ? new URL(model.baseUrl).hostname : 'localhost';
-    familyHosts = [hostname];
+    if (model.baseUrl) {
+      const url = new URL(model.baseUrl);
+      const port = url.port.length > 0 ? Number(url.port) : url.protocol === 'https:' ? 443 : 80;
+      familyEntries = [`${url.hostname}:${port}`];
+    } else {
+      familyEntries = [];
+    }
   } else if (model.family === 'claude') {
-    familyHosts = [...CLAUDE_VENDOR_HOSTS];
+    familyEntries = CLAUDE_VENDOR_HOSTS.map((host) => `${host}:443`);
   } else {
-    familyHosts = [...CODEX_VENDOR_HOSTS];
+    familyEntries = CODEX_VENDOR_HOSTS.map((host) => `${host}:443`);
   }
-  // Append credential endpoint sets (WK-0104 ruling 3)
-  return [...familyHosts, ...credResolution.credentialEndpoints];
+  // Append credential endpoint sets, defaulting a portless entry to 443.
+  const credentialEntries = credResolution.credentialEndpoints.map((entry) =>
+    endpointNamesPort(entry) ? entry : `${entry}:443`,
+  );
+  return [...familyEntries, ...credentialEntries];
 }
 
 /**

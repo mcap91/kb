@@ -333,17 +333,19 @@ Because the jail has no network stack, two small Node.js processes bridge a sing
   forwarder over a bind-mounted unix socket — a dumb byte shovel, no HTTP awareness, so it never
   buffers and never breaks SSE streaming.
 
-**The granted endpoint set** is a union, built fresh per run:
+**The granted endpoint set** is a set of host-and-port pairs, built fresh per run:
 
-- Pi: its one resolved model endpoint.
-- Codex/Claude: the family's vendor domain set (e.g. Claude: `api.anthropic.com`,
+- Pi: the host and port of its one resolved model `base_url`.
+- Codex/Claude: the family's vendor hosts (e.g. Claude: `api.anthropic.com`,
   `auth.anthropic.com`, `console.anthropic.com`, `claude.ai`; Codex covers both the API-key and
-  ChatGPT-seat backends).
+  ChatGPT-seat backends), each on port 443.
 - Plus every **granted** credential profile's own `endpoints` array (see "Credentials" below).
 
-`web: true` bypasses the allowlist entirely — the flag itself is the grant, open egress to anywhere.
-`web: false` (the default) restricts the forwarder to exactly the set above; every other destination is
-refused and logged to the run's destination log. SaaS backends (Codex/Claude) work under `web: false` —
+A local model server on `127.0.0.1` or on a LAN host grants that one port, never the other services of
+that host. `web: true` bypasses the allowlist entirely — the flag itself is the grant, open egress to
+anywhere. `web: false` (the default) restricts the forwarder to exactly the host-and-port pairs above;
+every other destination is refused and logged to the run's destination log. A denied request gets a 403
+that names the destination and the reason. SaaS backends (Codex/Claude) work under `web: false` —
 their vendor sets are built in. `web: true` is never required just to make a SaaS family function.
 
 **The pi backend key and the forwarder.** For the pi family the backend key never enters the jail at all.
@@ -395,9 +397,10 @@ Each variable's file path lives in the host config instead (`host.json`, see "Ho
   load with `BAD_RECORD`, naming the profile and the entry, because the name is interpolated unquoted
   into the generated credential export script. A `secrets_file`/path-shaped `inject` (the pre-cutover
   name → path object) refuses the same way, naming `profiles.json`, the profile and `inject`.
-- `endpoints` (optional) is the array of hostnames — exact or `*.suffix` wildcard — this profile grants
-  network access to. Appended to the forwarder's granted endpoint set only when the profile is named in
-  the HO's `credentials:` field.
+- `endpoints` (optional) is the array of destinations this profile grants network access to: each entry
+  is `host` or `host:port`, exact or `*.suffix`; an entry with no port grants port 443 only. A malformed
+  entry refuses `BAD_RECORD` at profile load, naming the profile, the field path, and the entry. Appended
+  to the forwarder's granted endpoint set only when the profile is named in the HO's `credentials:` field.
 - An HO names profiles by name only (`credentials: ["aws"]`); it never carries a secret value.
 - **`PROFILE_NOT_CONFIGURED`** — a granted profile, or one of its `inject` variables, is absent from the
   host config; naming the handoff, the profile, the variable when one is missing, and the host config

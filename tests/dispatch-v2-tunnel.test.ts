@@ -28,6 +28,9 @@ import {
   TUNNEL_SOCKET_NAME,
 } from '../packages/dispatch-core/src/tunnel.js';
 import type { TunnelConfig } from '../packages/dispatch-core/src/tunnel.js';
+import { buildAllowedHosts } from '../packages/dispatch-core/src/pipeline.js';
+import type { ResolvedModel } from '../packages/dispatch-core/src/model-registry.js';
+import type { CredentialResolution } from '../packages/dispatch-core/src/credentials.js';
 
 const baseConfig: TunnelConfig = {
   socketPath: '/mnt/c/Users/test/.kb-dispatch/runs/HO-0001/RUN-1/tunnel.sock',
@@ -237,7 +240,7 @@ describe('allowlist matching in generated forwarder', () => {
     // Must NOT contain the old single-target check
     expect(forwarderScript).not.toContain('hostname === TARGET.hostname && port === TARGET_PORT');
     // Must contain the new allowlist check
-    expect(forwarderScript).toContain('matchesAllowlist(hostname)');
+    expect(forwarderScript).toContain('matchesAllowlist(hostname, port)');
   });
 
   it('wildcard matching supports *.suffix entries', () => {
@@ -248,7 +251,7 @@ describe('allowlist matching in generated forwarder', () => {
       webEnabled: false,
     };
     const { forwarderScript } = buildTunnelScripts(config);
-    expect(forwarderScript).toContain("entry.startsWith('*.')");
+    expect(forwarderScript).toContain("entryHost.startsWith('*.')");
   });
 
   it('falls back to an empty (closed) allowlist on malformed ALLOWED_HOSTS_JSON, never throws', () => {
@@ -263,6 +266,83 @@ describe('allowlist matching in generated forwarder', () => {
     };
     const { forwarderScript } = buildTunnelScripts(config);
     expect(forwarderScript).toMatch(/catch\s*\{\s*return \[\];\s*\}/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// buildAllowedHosts (pipeline.ts): every entry is a host-and-port pair.
+// ---------------------------------------------------------------------------
+
+function makeAllowedHostsModel(overrides: Partial<ResolvedModel> = {}): ResolvedModel {
+  return {
+    family: 'pi',
+    slug: 'deepseek',
+    backend: 'openrouter',
+    modelId: 'deepseek/deepseek-v4-flash-0731',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    apiKeyEnv: 'OPENROUTER_API_KEY',
+    secretsFile: null,
+    availableOn: ['openrouter'],
+    contextWindow: 131072,
+    ...overrides,
+  };
+}
+
+function makeCredentialResolution(credentialEndpoints: string[] = []): CredentialResolution {
+  return {
+    granted: [],
+    injections: [],
+    backendApiKeyEnv: null,
+    backendSecretsFile: null,
+    credentialEndpoints,
+  };
+}
+
+describe('buildAllowedHosts', () => {
+  it('pi: https://openrouter.ai/api/v1 gives [openrouter.ai:443] (no explicit port -> 443 for https)', () => {
+    const model = makeAllowedHostsModel({ baseUrl: 'https://openrouter.ai/api/v1' });
+    expect(buildAllowedHosts(model, makeCredentialResolution())).toEqual(['openrouter.ai:443']);
+  });
+
+  it('pi: http://localhost:11434/v1 gives [localhost:11434] (explicit port kept as written)', () => {
+    const model = makeAllowedHostsModel({ baseUrl: 'http://localhost:11434/v1' });
+    expect(buildAllowedHosts(model, makeCredentialResolution())).toEqual(['localhost:11434']);
+  });
+
+  it('pi: http://gpu.lan/v1 gives [gpu.lan:80] (no explicit port -> 80 for http)', () => {
+    const model = makeAllowedHostsModel({ baseUrl: 'http://gpu.lan/v1' });
+    expect(buildAllowedHosts(model, makeCredentialResolution())).toEqual(['gpu.lan:80']);
+  });
+
+  it('pi: a null baseUrl contributes no entry', () => {
+    const model = makeAllowedHostsModel({ baseUrl: null });
+    expect(buildAllowedHosts(model, makeCredentialResolution())).toEqual([]);
+  });
+
+  it('claude: every vendor host, each on port 443', () => {
+    const model = makeAllowedHostsModel({ family: 'claude', baseUrl: null });
+    expect(buildAllowedHosts(model, makeCredentialResolution())).toEqual([
+      'api.anthropic.com:443',
+      'auth.anthropic.com:443',
+      'console.anthropic.com:443',
+      'claude.ai:443',
+    ]);
+  });
+
+  it('codex: every vendor host, each on port 443', () => {
+    const model = makeAllowedHostsModel({ family: 'codex', baseUrl: null });
+    expect(buildAllowedHosts(model, makeCredentialResolution())).toEqual([
+      'api.openai.com:443',
+      'auth.openai.com:443',
+      'chatgpt.com:443',
+      'ab.chatgpt.com:443',
+    ]);
+  });
+
+  it('credential entries: a portless entry gets :443 appended, a ported entry is kept as written, both after the family entries', () => {
+    const model = makeAllowedHostsModel({ baseUrl: 'http://localhost:11434/v1' });
+    const cred = makeCredentialResolution(['*.amazonaws.com', 'api.example.com:8443']);
+    expect(buildAllowedHosts(model, cred)).toEqual(['localhost:11434', '*.amazonaws.com:443', 'api.example.com:8443']);
   });
 });
 

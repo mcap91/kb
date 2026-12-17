@@ -34,9 +34,11 @@ export interface CredentialResolution {
   /** The resolved backend's api_key_env (if any) — also injected script-side. */
   backendApiKeyEnv: string | null;
   backendSecretsFile: string | null;
-  /** Endpoint hostnames from all granted profiles' endpoints arrays (DEC-0011/WK-0104) —
-   *  appended to the forwarder's allowed destinations by pipeline.ts's buildAllowedHosts.
-   *  Always an array, never undefined, even when no credentials are granted. */
+  /** Host-and-port endpoints from all granted profiles' endpoints arrays (each entry is
+   *  `<host>` or `<host>:<port>`, exact or `*.suffix`) — appended to the forwarder's granted
+   *  endpoint set by pipeline.ts's buildAllowedHosts, which adds `:443` to an entry that names
+   *  no port of its own. Always an array, never undefined, even when no credentials are
+   *  granted. */
   credentialEndpoints: string[];
 }
 

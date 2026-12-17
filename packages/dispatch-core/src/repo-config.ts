@@ -82,9 +82,10 @@ export interface ModelTableEntry {
 export interface ProfileEntry {
   /** Variable names this profile injects; each variable's file path lives in the host config (host-config.ts), never here. */
   inject: string[];
-  /** Endpoint hostnames this credential grants access to (exact + *.suffix wildcards).
-   *  Appended to the forwarder's allowed destinations when this profile is granted
-   *  (DEC-0011/WK-0104). */
+  /** Host-and-port destinations this credential grants access to: each entry is `<host>` or
+   *  `<host>:<port>` (exact or `*.suffix`); an entry with no port grants port 443 only (the
+   *  pipeline appends `:443` before handing it to the forwarder). Appended to the forwarder's
+   *  granted endpoint set when this profile is granted. */
   endpoints?: string[];
 }
 
@@ -355,6 +356,55 @@ function validateModelTableEntry(slug: string, raw: unknown): DispatchResult<Mod
   return ok(entry);
 }
 
+/**
+ * Forwarder allowlist entry form: `<host>` or `<host>:<port>`.
+ * `<host>` is a plain host name/IPv4 literal (labels of `[A-Za-z0-9_-]` joined
+ * by single dots, no trailing dot, at most 253 chars), a bracketed IPv6
+ * literal (`[` + `[0-9A-Fa-f:.]` + `]`), or `*.` followed by a host name of
+ * at least two labels. `<port>` is 1-5 ASCII digits whose value is 1-65535.
+ * An entry "names a port" only when it ends in `:<digits>` AND the part
+ * before that colon is a bracketed IPv6 literal or holds no colon of its
+ * own -- this is the same split rule the generated forwarder and
+ * `buildAllowedHosts` (pipeline.ts) use, so a profile's `endpoints` entry
+ * that loads here is guaranteed well-formed by the time either of those
+ * reads it.
+ */
+const HOST_LABEL_SRC = '[A-Za-z0-9_-]+';
+const PLAIN_HOST_RE = new RegExp(`^${HOST_LABEL_SRC}(\\.${HOST_LABEL_SRC})*$`);
+const WILDCARD_HOST_RE = new RegExp(`^\\*\\.${HOST_LABEL_SRC}(\\.${HOST_LABEL_SRC})+$`);
+const IPV6_LITERAL_RE = /^\[[0-9A-Fa-f:.]+\]$/;
+const PORT_DIGITS_RE = /^[0-9]{1,5}$/;
+const TRAILING_PORT_RE = /^(.*):([0-9]+)$/;
+
+function isValidHostPart(host: string): boolean {
+  if (IPV6_LITERAL_RE.test(host)) return true;
+  if (host.length === 0 || host.length > 253) return false;
+  return PLAIN_HOST_RE.test(host) || WILDCARD_HOST_RE.test(host);
+}
+
+/**
+ * Validates one `endpoints` entry against the form above. Returns false for
+ * anything outside the form -- an empty string, an out-of-range or
+ * non-numeric port, an unbracketed IPv6 literal, a path, or a bare `*.`
+ * wildcard with fewer than two labels.
+ */
+function isValidEndpointEntry(entry: string): boolean {
+  if (entry.length === 0) return false;
+  const match = TRAILING_PORT_RE.exec(entry);
+  if (match) {
+    const host = match[1];
+    const portDigits = match[2];
+    const hostIsBracketedV6 = IPV6_LITERAL_RE.test(host);
+    if (hostIsBracketedV6 || !host.includes(':')) {
+      if (!PORT_DIGITS_RE.test(portDigits)) return false;
+      const port = Number(portDigits);
+      if (port < 1 || port > 65535) return false;
+      return isValidHostPart(host);
+    }
+  }
+  return isValidHostPart(entry);
+}
+
 function validateProfileEntry(name: string, raw: unknown): DispatchResult<ProfileEntry> {
   if (!isPlainObject(raw)) {
     return fail('BAD_RECORD', `Profile "${name}" in profiles.json must be an object.`);
@@ -402,6 +452,14 @@ function validateProfileEntry(name: string, raw: unknown): DispatchResult<Profil
   if (raw.endpoints !== undefined) {
     if (!Array.isArray(raw.endpoints) || !raw.endpoints.every((host) => typeof host === 'string')) {
       return fail('BAD_RECORD', `Profile "${name}" in profiles.json: "endpoints" must be an array of strings when present.`);
+    }
+    for (const [i, entry] of (raw.endpoints as string[]).entries()) {
+      if (!isValidEndpointEntry(entry)) {
+        return fail(
+          'BAD_RECORD',
+          `profiles.json: ${name}.endpoints[${i}] (${JSON.stringify(entry)}) is not a valid <host> or <host>:<port> entry.`,
+        );
+      }
     }
     profileEntry.endpoints = raw.endpoints as string[];
   }

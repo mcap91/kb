@@ -909,6 +909,48 @@ describe('repo-config.ts — wiki/.dispatch/ table loaders', () => {
       expect(result.message).toContain('hf');
     });
 
+    it('loads a profile whose endpoints mix a wildcard, an explicit port, and a bracketed IPv6:port entry', async () => {
+      await writeDispatchConfig(
+        dir,
+        'profiles.json',
+        JSON.stringify({
+          schema_version: 1,
+          aws: {
+            inject: ['AWS_ACCESS_KEY_ID'],
+            endpoints: ['*.amazonaws.com', 'api.example.com:8443', '[::1]:8000'],
+          },
+        }),
+      );
+
+      const result = await loadProfilesConfig(dir);
+      expect(result.ok, JSON.stringify(result)).toBe(true);
+      if (!result.ok) return;
+      expect(result.data.profiles.aws.endpoints).toEqual(['*.amazonaws.com', 'api.example.com:8443', '[::1]:8000']);
+    });
+
+    it.each([
+      '',
+      'api.example.com:0',
+      'api.example.com:65536',
+      'api.example.com:https',
+      '::1',
+      '*.com',
+    ])('refuses endpoints entry %j as not a valid <host> or <host>:<port> entry, naming profiles.json, aws.endpoints[0] and the entry', async (entry) => {
+      await writeDispatchConfig(
+        dir,
+        'profiles.json',
+        JSON.stringify({ schema_version: 1, aws: { inject: [], endpoints: [entry] } }),
+      );
+
+      const result = await loadProfilesConfig(dir);
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('BAD_RECORD');
+      expect(result.message).toContain('profiles.json');
+      expect(result.message).toContain('aws.endpoints[0]');
+      expect(result.message).toContain(entry);
+    });
+
     it('rejects a planted host path anywhere in profiles.json, naming the file and field path, and loads clean before/after', async () => {
       const clean = JSON.stringify({ schema_version: 1, aws: { inject: ['AWS_ACCESS_KEY_ID'], endpoints: ['*.amazonaws.com'] } });
       await writeDispatchConfig(dir, 'profiles.json', clean);

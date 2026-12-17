@@ -41,7 +41,7 @@ to configure models and backends for your repository.
 |------|---------|---------------|
 | \`models.json\` | Model slug → available backends + provider model_id | \`{}\` |
 | \`backends.json\` | Backend name → family, base_url, api_key_env | \`{}\` |
-| \`profiles.json\` | Credential profiles (schema_version 1, inject variable names + optional endpoints) | \`{"schema_version": 1}\` |
+| \`profiles.json\` | Credential profiles (schema_version 1, inject variable names + optional endpoints; an endpoint is \`host\` or \`host:port\`, port 443 when none is named) | \`{"schema_version": 1}\` |
 | \`validation.json\` | Optional, not scaffolded: commands the host runs against a delivery before review (docs/dispatch-protocol.md "Host Validation Evidence") | \`absent = no command; merge-delivery refuses NO_VALIDATION_REGISTRY unless an operator overrides\` |
 | \`limits.json\` | Optional, not scaffolded: the operator cap on a handoff's \`timeout_secs\`, plus an optional repo default | absent = 3600s cap, no repo default |
 
@@ -251,9 +251,10 @@ the host config (see "Host config" above), keyed by this same profile name.
 ## SaaS backends (codex/claude)
 
 SaaS backends work under \`web:false\` — each family has a built-in vendor domain
-allowlist. Setting \`web: true\` on a handoff is NOT needed to make codex or claude
-function; use it only when the worker itself needs to fetch external resources
-(research mode, dataset downloads, etc.).
+allowlist: every vendor host is a host-and-port entry too, granted port 443 when none is named, exactly like a profile endpoint.
+Setting \`web: true\` on a handoff is NOT needed to make codex or claude function; use
+it only when the worker itself needs to fetch external resources (research mode,
+dataset downloads, etc.).
 `;
 
 export async function initDispatch(opts: InitDispatchOpts): Promise<DispatchResult<InitDispatchResult>> {

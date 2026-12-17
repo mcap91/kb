@@ -123,7 +123,15 @@ import {
   TUNNEL_RELAY_SCRIPT_NAME,
   type TunnelConfig,
 } from '../packages/dispatch-core/src/tunnel.js';
-import { buildPiBaseUrl, runDispatch, summarizeProviderUsage, type ProviderUsageRecord } from '../packages/dispatch-core/src/pipeline.js';
+import {
+  buildAllowedHosts,
+  buildPiBaseUrl,
+  runDispatch,
+  summarizeProviderUsage,
+  type ProviderUsageRecord,
+} from '../packages/dispatch-core/src/pipeline.js';
+import type { ResolvedModel } from '../packages/dispatch-core/src/model-registry.js';
+import type { CredentialResolution } from '../packages/dispatch-core/src/credentials.js';
 import * as execDirectModule from '../packages/dispatch-core/src/exec-direct.js';
 import { ok as dispatchOk } from '../packages/dispatch-core/src/errors.js';
 import * as spawnIsolatedModule from '../packages/dispatch-core/src/spawn-isolated.js';
@@ -325,6 +333,59 @@ function curlStatus(
   });
 }
 
+/**
+ * Like `curlStatus`, but also returns the response body text --
+ * `curlStatus` itself discards the body (`-o /dev/null`), which the new
+ * allowlist-enforcement tests below need to assert on (the exact denial
+ * text). Same scrubbing and argument shape as `curlStatus`.
+ */
+function curlStatusAndBody(
+  url: string,
+  opts: { env?: NodeJS.ProcessEnv; extraArgs?: string[]; timeoutMs?: number } = {},
+): Promise<{ status: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    let env = opts.env;
+    if (!env) {
+      env = { ...process.env };
+      for (const key of PROXY_ENV_VARS) delete env[key];
+    }
+    const args = [
+      '-s',
+      '-w',
+      '\n%{http_code}',
+      '--max-time',
+      String((opts.timeoutMs ?? 5000) / 1000),
+      ...(opts.extraArgs ?? []),
+      url,
+    ];
+    const child = spawn('curl', args, { env });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (d) => (stdout += d));
+    child.stderr.on('data', (d) => (stderr += d));
+    child.once('error', (err) => reject(new Error(`curl failed to spawn for ${url}: ${err.message}`)));
+    child.once('close', (code) => {
+      if (code !== 0) {
+        reject(new Error(`curl exited ${code} for ${url}: ${stderr.trim() || '(no stderr)'}`));
+        return;
+      }
+      const lastNewline = stdout.lastIndexOf('\n');
+      if (lastNewline === -1) {
+        reject(new Error(`curl produced unexpected output "${stdout}" for ${url}: ${stderr.trim() || '(no stderr)'}`));
+        return;
+      }
+      const body = stdout.slice(0, lastNewline);
+      const statusText = stdout.slice(lastNewline + 1).trim();
+      const status = Number(statusText);
+      if (!Number.isInteger(status)) {
+        reject(new Error(`curl produced a non-numeric status "${statusText}" for ${url}: ${stderr.trim() || '(no stderr)'}`));
+        return;
+      }
+      resolve({ status, body });
+    });
+  });
+}
+
 interface ReceivedRequest {
   url?: string;
   method?: string;
@@ -344,6 +405,8 @@ interface TunnelHarness {
   providerUsagePath?: string;
   /** Path the forwarder's own stdout/stderr is captured to (the pipeline's real `forwarder.log`). */
   forwarderLogPath: string;
+  /** The destination log path (tunnel-destinations.log) the harness writes under its tmpDir. */
+  logPath: string;
 }
 
 /**
@@ -356,6 +419,23 @@ async function startTunnelHarness(opts: {
   requestHandler: (req: IncomingMessage, res: ServerResponse) => void;
   webEnabled?: boolean;
   allowedHosts?: string[];
+  /**
+   * Builds the allowlist from the stub's own OS-assigned port,
+   * which is only known once the stub is already listening -- an alternative
+   * to a literal `allowedHosts` array for callers (like `buildAllowedHosts`)
+   * that need that port as an input. Takes precedence over `allowedHosts`
+   * when both are given.
+   */
+  allowedHostsFor?: (stubPort: number) => string[];
+  /**
+   * Overrides the forwarder's 6th argv verbatim (never
+   * JSON.stringify'd from `config.allowedHosts`) -- the malformed-allowlist
+   * tests below need to plant raw text/non-string entries `buildAllowedHosts`
+   * itself never produces.
+   */
+  allowedHostsRawArg?: string;
+  /** Like `allowedHostsRawArg`, but computed after the stub's port is known (same ordering need as `allowedHostsFor`). */
+  allowedHostsRawArgFor?: (stubPort: number) => string;
   /** WK-0266: when true, pass a provider-usage.jsonl path as the forwarder's 6th argv so its tap is active. */
   providerUsage?: boolean;
   /**
@@ -392,7 +472,7 @@ async function startTunnelHarness(opts: {
   const config: TunnelConfig = {
     socketPath,
     targetUrl: `http://${stubHost}:${stubPort}/v1`,
-    allowedHosts: opts.allowedHosts ?? [stubHost],
+    allowedHosts: opts.allowedHostsFor ? opts.allowedHostsFor(stubPort) : (opts.allowedHosts ?? [`${stubHost}:${stubPort}`]),
     webEnabled: opts.webEnabled ?? false,
   };
   const { forwarderScript, relayScript } = buildTunnelScripts(config);
@@ -402,7 +482,8 @@ async function startTunnelHarness(opts: {
   await writeFile(relayPath, relayScript, 'utf8');
 
   const providerUsagePath = opts.providerUsage ? join(tmpDir, 'provider-usage.jsonl') : undefined;
-  const forwarderArgs = [forwarderPath, socketPath, config.targetUrl, config.webEnabled ? 'true' : 'false', logPath, JSON.stringify(config.allowedHosts)];
+  const allowedHostsArg = opts.allowedHostsRawArgFor ? opts.allowedHostsRawArgFor(stubPort) : (opts.allowedHostsRawArg ?? JSON.stringify(config.allowedHosts));
+  const forwarderArgs = [forwarderPath, socketPath, config.targetUrl, config.webEnabled ? 'true' : 'false', logPath, allowedHostsArg];
   if (providerUsagePath) forwarderArgs.push(providerUsagePath);
   const forwarderLogPath = join(tmpDir, 'forwarder.log');
   const forwarderLogFd = openSync(forwarderLogPath, 'a');
@@ -417,7 +498,7 @@ async function startTunnelHarness(opts: {
   const relay = spawn(process.execPath, [relayPath, String(relayPort), socketPath], { stdio: ['ignore', 'pipe', 'pipe'] });
   await waitForListen(relayPort);
 
-  return { tmpDir, stub, stubHost, stubPort, relayPort, forwarder, relay, config, providerUsagePath, forwarderLogPath };
+  return { tmpDir, stub, stubHost, stubPort, relayPort, forwarder, relay, config, providerUsagePath, forwarderLogPath, logPath };
 }
 
 function killAndWait(child: ChildProcess, timeoutMs = 2000): Promise<void> {
@@ -439,6 +520,114 @@ async function stopTunnelHarness(harness: TunnelHarness): Promise<void> {
   await Promise.all([killAndWait(harness.forwarder), killAndWait(harness.relay)]);
   await new Promise<void>((resolve) => harness.stub.close(() => resolve()));
   await rm(harness.tmpDir, { recursive: true, force: true });
+}
+
+// ---------------------------------------------------------------------------
+// A "canary" is a second, independently-started real listener
+// standing in for a destination that must NEVER be reached when it is not on
+// the allowlist -- it counts raw TCP connections (its own 'connection'
+// event, which fires even for a request the canary's own HTTP parser never
+// gets to see) and completed requests, so "zero connections" is proof the
+// forwarder denied before ever dialing out, not merely that the client gave
+// up first.
+// ---------------------------------------------------------------------------
+
+interface Canary {
+  host: string;
+  port: number;
+  received: ReceivedRequest[];
+  connectionCount: () => number;
+  stop: () => Promise<void>;
+}
+
+function startCanary(host: string): Promise<Canary> {
+  return new Promise((resolve, reject) => {
+    const received: ReceivedRequest[] = [];
+    let connections = 0;
+    const server = createHttpServer((req, res) => {
+      received.push({ url: req.url, method: req.method, headers: req.headers });
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.end('CANARY_OK');
+    });
+    server.on('connection', () => {
+      connections += 1;
+    });
+    server.once('error', reject);
+    server.listen(0, host, () => {
+      const address = server.address();
+      if (!address || typeof address === 'string') {
+        reject(new Error('startCanary: failed to bind'));
+        return;
+      }
+      resolve({
+        host,
+        port: address.port,
+        received,
+        connectionCount: () => connections,
+        stop: () => new Promise<void>((res) => server.close(() => res())),
+      });
+    });
+  });
+}
+
+/** Splits a raw HTTP/1.x response's head from its body on the blank-line separator. */
+function parseHttpResponseText(raw: string): { statusLine: string; headers: Record<string, string>; body: string } {
+  const sepIdx = raw.indexOf('\r\n\r\n');
+  if (sepIdx === -1) return { statusLine: raw.split('\r\n')[0] ?? '', headers: {}, body: '' };
+  const head = raw.slice(0, sepIdx);
+  const body = raw.slice(sepIdx + 4);
+  const lines = head.split('\r\n');
+  const headers: Record<string, string> = {};
+  for (const line of lines.slice(1)) {
+    const idx = line.indexOf(':');
+    if (idx !== -1) headers[line.slice(0, idx).trim().toLowerCase()] = line.slice(idx + 1).trim();
+  }
+  return { statusLine: lines[0], headers, body };
+}
+
+/**
+ * Writes a raw `CONNECT <authority> HTTP/1.1` request straight to the
+ * relay's TCP port and returns whatever the forwarder sent back within
+ * `waitMs` -- long enough for a denial's full (short) body, or for the
+ * "200 Connection Established" line on an allowed authority (the socket is
+ * then destroyed from this end; the test never actually tunnels TLS
+ * through it).
+ */
+function rawConnect(relayPort: number, authority: string, waitMs = 300): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const sock = netConnect({ host: '127.0.0.1', port: relayPort });
+    let buf = '';
+    sock.on('data', (d) => {
+      buf += d.toString('utf8');
+    });
+    sock.on('error', reject);
+    sock.on('connect', () => {
+      sock.write(`CONNECT ${authority} HTTP/1.1\r\n\r\n`);
+    });
+    setTimeout(() => {
+      sock.destroy();
+      resolve(buf);
+    }, waitMs);
+  });
+}
+
+/** Writes a raw request line straight to the relay's TCP port (bypassing curl/Node's own URL parsing) and returns whatever came back. */
+function rawRequestLine(relayPort: number, requestLine: string, waitMs = 300): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const sock = netConnect({ host: '127.0.0.1', port: relayPort });
+    let buf = '';
+    sock.on('data', (d) => {
+      buf += d.toString('utf8');
+    });
+    sock.on('error', reject);
+    sock.on('connect', () => {
+      sock.write(`${requestLine}\r\nHost: x\r\n\r\n`);
+    });
+    setTimeout(() => {
+      sock.destroy();
+      resolve(buf);
+    }, waitMs);
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -753,6 +942,329 @@ describe.skipIf(process.platform === 'win32')('WK-0160: real forwarder+relay+stu
       },
       10_000,
     );
+  });
+
+
+  // -------------------------------------------------------------------
+  // The forwarder allows a destination by host AND port, never
+  // by host alone. Two real listeners on 127.0.0.2: A is the granted model
+  // endpoint (the harness's own stub), B is a canary the test starts itself
+  // that must never be reached.
+  // -------------------------------------------------------------------
+  describe('host-and-port allowlist enforcement (A granted, B canary)', () => {
+    let harness: TunnelHarness | undefined;
+    let canaryB: Canary | undefined;
+    let received: ReceivedRequest[] = [];
+
+    afterEach(async () => {
+      if (harness) await stopTunnelHarness(harness);
+      if (canaryB) await canaryB.stop();
+      harness = undefined;
+      canaryB = undefined;
+    });
+
+    it(
+      'denies an absolute-URI GET to B (canary) with the exact refusal text, B sees zero connections; a raw CONNECT to B gets the same 403 shape and closes; a GET/CONNECT to A (granted) is allowed; the destination log records all three',
+      async () => {
+        canaryB = await startCanary('127.0.0.2');
+        const cB = canaryB;
+        harness = await startTunnelHarness({
+          requestHandler: (req, res) => {
+            received.push({ url: req.url, method: req.method, headers: req.headers });
+            res.writeHead(200, { 'content-type': 'text/plain' });
+            res.end('STUB_OK');
+          },
+          allowedHostsFor: (stubPort) =>
+            buildAllowedHosts(
+              { family: 'pi', slug: 'x', backend: 'x', modelId: 'x', baseUrl: `http://127.0.0.2:${stubPort}/v1`, apiKeyEnv: null, secretsFile: null, availableOn: [], contextWindow: 131072 } as ResolvedModel,
+              { granted: [], injections: [], backendApiKeyEnv: null, backendSecretsFile: null, credentialEndpoints: [] } as CredentialResolution,
+            ),
+        });
+        const h = harness;
+
+        // (a) absolute-URI GET to B through the proxy -> 403, exact body, B untouched.
+        const resultA403 = await curlStatusAndBody(`http://${cB.host}:${cB.port}/canary`, {
+          extraArgs: ['-x', `http://127.0.0.1:${h.relayPort}`],
+        });
+        expect(resultA403.status).toBe(403);
+        expect(resultA403.body).toBe(`tunnel: destination ${cB.host}:${cB.port} denied: not in this run's granted endpoints (web: false)`);
+        expect(cB.connectionCount()).toBe(0);
+
+        // (b) raw CONNECT to B -> 403 Forbidden, Content-Type, correct Content-Length, same body, socket closes; B untouched.
+        const rawB = await rawConnect(h.relayPort, `${cB.host}:${cB.port}`);
+        const parsedB = parseHttpResponseText(rawB);
+        expect(parsedB.statusLine.startsWith('HTTP/1.1 403')).toBe(true);
+        expect(parsedB.headers['content-type']).toBe('text/plain');
+        expect(parsedB.body).toBe(resultA403.body);
+        expect(Number(parsedB.headers['content-length'])).toBe(Buffer.byteLength(resultA403.body));
+        expect(cB.connectionCount()).toBe(0);
+
+        // (c) control: absolute-URI GET to A -> 200, A received it; raw CONNECT to A -> 200.
+        const statusA = await curlStatus(`http://${h.stubHost}:${h.stubPort}/v1/granted`, {
+          extraArgs: ['-x', `http://127.0.0.1:${h.relayPort}`],
+        });
+        expect(statusA).toBe(200);
+        expect(received).toHaveLength(1);
+        const rawA = await rawConnect(h.relayPort, `${h.stubHost}:${h.stubPort}`);
+        expect(rawA.split('\r\n')[0].startsWith('HTTP/1.1 200')).toBe(true);
+
+        // (d) the destination log holds denied lines naming B (for both (a) and (b)) and an allowed line naming A.
+        const log = await readFile(h.logPath, 'utf8');
+        const deniedLines = log.split('\n').filter((l) => l.includes('denied') && l.includes(`${cB.host}:${cB.port}`));
+        expect(deniedLines.length).toBeGreaterThanOrEqual(2);
+        expect(log).toMatch(new RegExp(`allowed`));
+        expect(log.split('\n').some((l) => l.includes('allowed') && l.includes(`${h.stubHost}:${h.stubPort}`))).toBe(true);
+
+        // (e) a malformed CONNECT port is denied too (never read as 443).
+        const rawAbc = await rawConnect(h.relayPort, `${cB.host}:abc`);
+        expect(rawAbc.split('\r\n')[0].startsWith('HTTP/1.1 403')).toBe(true);
+        const rawZero = await rawConnect(h.relayPort, `${cB.host}:0`);
+        expect(rawZero.split('\r\n')[0].startsWith('HTTP/1.1 403')).toBe(true);
+      },
+      15_000,
+    );
+
+    it(
+      'the check bites: on the unchanged forwarder/pipeline the host-only allowlist would have allowed the canary (host-only match) -- documents what a regression here would look like',
+      async () => {
+        // This test documents the pre-fix failure mode directly: a pre-fix
+        // allowlist entry carries no port at all (just the bare host), so an
+        // unpatched matchesAllowlist(hostname) would match ANY port on that
+        // host -- including the canary's own port, since both listeners
+        // share host 127.0.0.2. The fixed forwarder's allowlist entries are
+        // always host:port, so a bare-host entry (as the old code would have
+        // emitted) never matches anything (the entry-form rule: "an allowlist
+        // entry that... names no port, never matches anything"). This proves
+        // the new closed-by-default behavior for exactly the entry shape the
+        // old code used to produce.
+        canaryB = await startCanary('127.0.0.2');
+        const cB = canaryB;
+        harness = await startTunnelHarness({
+          requestHandler: (req, res) => {
+            res.end('STUB_OK');
+          },
+          allowedHosts: [cB.host], // the OLD bare-host entry shape (no port)
+        });
+        const h = harness;
+
+        const status = await curlStatus(`http://${cB.host}:${cB.port}/canary`, {
+          extraArgs: ['-x', `http://127.0.0.1:${h.relayPort}`],
+        });
+        expect(status).toBe(403); // closed: a portless entry never matches (would have been 200 pre-fix)
+        expect(cB.connectionCount()).toBe(0);
+      },
+      10_000,
+    );
+  });
+
+  // -------------------------------------------------------------------
+  // Credential and vendor cases -- a CredentialResolution's
+  // credentialEndpoints feed buildAllowedHosts exactly like a Pi baseUrl.
+  // -------------------------------------------------------------------
+  describe('credential endpoint entries through buildAllowedHosts', () => {
+    let harness: TunnelHarness | undefined;
+    let canaryB: Canary | undefined;
+
+    afterEach(async () => {
+      if (harness) await stopTunnelHarness(harness);
+      if (canaryB) await canaryB.stop();
+      harness = undefined;
+      canaryB = undefined;
+    });
+
+    it('a credential endpoint naming A\'s own host:port grants exactly A, not B', async () => {
+      canaryB = await startCanary('127.0.0.2');
+      const cB = canaryB;
+      let receivedA: ReceivedRequest[] = [];
+      harness = await startTunnelHarness({
+        requestHandler: (req, res) => {
+          receivedA.push({ url: req.url, method: req.method, headers: req.headers });
+          res.end('STUB_OK');
+        },
+        allowedHostsFor: (stubPort) =>
+          buildAllowedHosts(
+            { family: 'claude', slug: 'x', backend: 'x', modelId: 'x', baseUrl: null, apiKeyEnv: null, secretsFile: null, availableOn: [], contextWindow: 131072 } as ResolvedModel,
+            { granted: ['aws'], injections: [], backendApiKeyEnv: null, backendSecretsFile: null, credentialEndpoints: [`127.0.0.2:${stubPort}`] } as CredentialResolution,
+          ),
+      });
+      const h = harness;
+
+      const statusA = await curlStatus(`http://${h.stubHost}:${h.stubPort}/v1/granted`, {
+        extraArgs: ['-x', `http://127.0.0.1:${h.relayPort}`],
+      });
+      expect(statusA).toBe(200);
+      expect(receivedA).toHaveLength(1);
+
+      const statusB = await curlStatus(`http://${cB.host}:${cB.port}/canary`, {
+        extraArgs: ['-x', `http://127.0.0.1:${h.relayPort}`],
+      });
+      expect(statusB).toBe(403);
+      expect(cB.connectionCount()).toBe(0);
+    }, 10_000);
+
+    it('a credential endpoint with no port grants port 443 only -- A on a non-443 port is denied', async () => {
+      harness = await startTunnelHarness({
+        requestHandler: (_req, res) => {
+          res.end('STUB_OK');
+        },
+        allowedHostsFor: () =>
+          buildAllowedHosts(
+            { family: 'claude', slug: 'x', backend: 'x', modelId: 'x', baseUrl: null, apiKeyEnv: null, secretsFile: null, availableOn: [], contextWindow: 131072 } as ResolvedModel,
+            { granted: ['aws'], injections: [], backendApiKeyEnv: null, backendSecretsFile: null, credentialEndpoints: ['127.0.0.2'] } as CredentialResolution,
+          ),
+      });
+      const h = harness;
+
+      const statusA = await curlStatus(`http://${h.stubHost}:${h.stubPort}/v1/granted`, {
+        extraArgs: ['-x', `http://127.0.0.1:${h.relayPort}`],
+      });
+      expect(statusA).toBe(403); // granted entry resolved to 127.0.0.2:443, not the stub's real (non-443) port
+    }, 10_000);
+  });
+
+  // -------------------------------------------------------------------
+  // Entry-form matching rules, through the real
+  // forwarder started with a hand-written raw allowlist.
+  // -------------------------------------------------------------------
+  describe('entry-form matching rules through the real forwarder', () => {
+    let harness: TunnelHarness | undefined;
+    let canaryC: Canary | undefined;
+
+    afterEach(async () => {
+      if (harness) await stopTunnelHarness(harness);
+      if (canaryC) await canaryC.stop();
+      harness = undefined;
+      canaryC = undefined;
+    });
+
+    it(
+      'case-insensitive exact match, wildcard-on-its-own-port-only, suffix-stops-at-a-dot, invalid host form never matches, and a non-port suffix is not a port',
+      async () => {
+        canaryC = await startCanary('127.0.0.1');
+        const cC = canaryC;
+        harness = await startTunnelHarness({
+          requestHandler: (_req, res) => {
+            res.end('STUB_OK');
+          },
+          allowedHostsRawArg: JSON.stringify([`LOCALHOST:${cC.port}`, '*.example.test:443']),
+        });
+        const h = harness;
+
+        const localhostLower = await rawConnect(h.relayPort, `localhost:${cC.port}`);
+        expect(localhostLower.split('\r\n')[0].startsWith('HTTP/1.1 200')).toBe(true);
+
+        const localhostMixed = await rawConnect(h.relayPort, `LocalHost:${cC.port}`);
+        expect(localhostMixed.split('\r\n')[0].startsWith('HTTP/1.1 200')).toBe(true);
+
+        const deniedCases = [
+          'localhost:1', // another port
+          'a.example.test:80', // wildcard on its own port only
+          'evilexample.test:443', // suffix match stops at a dot
+          'x!y.example.test:443', // a host outside the form never matches
+          'localhost:1e3', // not a port
+        ];
+        for (const authority of deniedCases) {
+          const raw = await rawConnect(h.relayPort, authority);
+          expect(raw.split('\r\n')[0].startsWith('HTTP/1.1 403'), `expected 403 for ${authority}, got: ${JSON.stringify(raw)}`).toBe(true);
+        }
+      },
+      15_000,
+    );
+  });
+
+  // -------------------------------------------------------------------
+  // A malformed/partly-malformed allowlist argument stays
+  // closed (never throws) and the forwarder stays up for later requests.
+  // -------------------------------------------------------------------
+  describe('malformed allowlist argument stays closed, forwarder stays up', () => {
+    let harness: TunnelHarness | undefined;
+    let received: ReceivedRequest[] = [];
+
+    afterEach(async () => {
+      if (harness) await stopTunnelHarness(harness);
+      harness = undefined;
+    });
+
+    it('completely malformed JSON ("not json") denies every request but keeps answering', async () => {
+      harness = await startTunnelHarness({
+        requestHandler: (req, res) => {
+          received.push({ url: req.url, method: req.method, headers: req.headers });
+          res.end('STUB_OK');
+        },
+        allowedHostsRawArg: 'not json',
+      });
+      const h = harness;
+
+      const status1 = await curlStatus(`http://${h.stubHost}:${h.stubPort}/v1/one`, {
+        extraArgs: ['-x', `http://127.0.0.1:${h.relayPort}`],
+      });
+      expect(status1).toBe(403);
+
+      const status2 = await curlStatus(`http://${h.stubHost}:${h.stubPort}/v1/two`, {
+        extraArgs: ['-x', `http://127.0.0.1:${h.relayPort}`],
+      });
+      expect(status2).toBe(403); // still answered -- the forwarder process is alive
+    }, 10_000);
+
+    it('non-string entries planted in an otherwise-valid JSON array are dropped, never matched, and never crash the forwarder', async () => {
+      received = [];
+      harness = await startTunnelHarness({
+        requestHandler: (req, res) => {
+          received.push({ url: req.url, method: req.method, headers: req.headers });
+          res.end('STUB_OK');
+        },
+        // buildAllowedHosts itself never produces a non-string entry -- this
+        // plants [123, null, '<stub-host>:<stub-port>'] by hand, computed
+        // once the stub's OS-assigned port is known.
+        allowedHostsRawArgFor: (stubPort) => JSON.stringify([123, null, `127.0.0.2:${stubPort}`]),
+      });
+      const h = harness;
+
+      const statusGranted = await curlStatus(`http://${h.stubHost}:${h.stubPort}/v1/granted`, {
+        extraArgs: ['-x', `http://127.0.0.1:${h.relayPort}`],
+      });
+      expect(statusGranted).toBe(200);
+
+      const statusOther = await curlStatus(`http://127.0.0.2:9999/other`, {
+        extraArgs: ['-x', `http://127.0.0.1:${h.relayPort}`],
+      });
+      expect(statusOther).toBe(403);
+
+      const statusThird = await curlStatus(`http://${h.stubHost}:${h.stubPort}/v1/third`, {
+        extraArgs: ['-x', `http://127.0.0.1:${h.relayPort}`],
+      });
+      expect(statusThird).toBe(200); // still answered -- the forwarder process is alive
+    }, 10_000);
+  });
+
+  // -------------------------------------------------------------------
+  // An unparseable absolute-URI request line no longer kills
+  // the forwarder process (today's `new URL()` call has no try/catch).
+  // -------------------------------------------------------------------
+  describe('an unparseable absolute URI gets 400, never crashes the forwarder', () => {
+    let harness: TunnelHarness | undefined;
+
+    afterEach(async () => {
+      if (harness) await stopTunnelHarness(harness);
+      harness = undefined;
+    });
+
+    it('a port above 65535 in an absolute-URI request line gets 400, and the forwarder answers the next request', async () => {
+      harness = await startTunnelHarness({
+        requestHandler: (_req, res) => {
+          res.end('STUB_OK');
+        },
+      });
+      const h = harness;
+
+      const raw = await rawRequestLine(h.relayPort, 'GET http://127.0.0.2:99999/x HTTP/1.1');
+      expect(raw.split('\r\n')[0].startsWith('HTTP/1.1 400')).toBe(true);
+
+      const status = await curlStatus(`http://${h.stubHost}:${h.stubPort}/v1/after-bad-url`, {
+        extraArgs: ['-x', `http://127.0.0.1:${h.relayPort}`],
+      });
+      expect(status).toBe(200); // the forwarder process is still alive
+    }, 10_000);
   });
 
   describe('no proxy-loop on loopback (19227fc class)', () => {

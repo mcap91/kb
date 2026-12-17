@@ -107,7 +107,7 @@ export const REFERENCE = [
   '',
   "Credential liveness is the orchestrator's job — kb verifies files exist and contain the named var, but never executes credential commands.",
   '',
-  'Credential profiles carry an optional `endpoints` array — the hostnames the credential grants network access to (e.g. `["*.amazonaws.com"]` for AWS). The forwarder allows these destinations only when the profile is granted. Credentials are usable under `web:false` only; `credentials_granted` + `web: true` is a hard refusal (`CREDENTIALS_WITH_WEB`).',
+  'Credential profiles carry an optional `endpoints` array — host names with an optional `:port` (e.g. `["*.amazonaws.com"]` for AWS); port 443 when none is named. The forwarder allows these destinations only when the profile is granted. Credentials are usable under `web:false` only; `credentials_granted` + `web: true` is a hard refusal (`CREDENTIALS_WITH_WEB`).',
   '',
   'Run `check-environment` for host-tier facts and the invocation contract.',
   '',

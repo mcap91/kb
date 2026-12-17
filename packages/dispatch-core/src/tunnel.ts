@@ -48,9 +48,10 @@ export interface TunnelConfig {
   socketPath: string;
   /** The real inference endpoint URL — used for origin-form routing (Pi sends requests directly to this address via the relay). SaaS families use proxy protocol instead. */
   targetUrl: string;
-  /** Allowed destination hostnames. Exact matches + *.suffix wildcards.
-   *  Pi = [targetUrl's hostname]. Codex/Claude = vendor domain set.
-   *  Credential endpoint sets are appended by the pipeline.
+  /** Allowed destinations, each a host-and-port pair (`<host>:<port>`, exact or
+   *  `*.suffix:<port>`). Pi = [the host and port of targetUrl]. Codex/Claude = the
+   *  vendor domain set, each on port 443. Credential profile endpoints are appended
+   *  by the pipeline, with `:443` added to an entry that names no port of its own.
    *  web:true short-circuits past this list. */
   allowedHosts: string[];
   /** web:true = open egress; web:false = allowlist-restricted (DEC-0011/WK-0104) */
@@ -322,22 +323,64 @@ const TARGET = new URL(TARGET_URL);
 const TARGET_IS_TLS = TARGET.protocol === 'https:';
 const TARGET_PORT = Number(TARGET.port) || (TARGET_IS_TLS ? 443 : 80);
 
-// Allowed destination hostnames (DEC-0011/WK-0104): exact matches + *.suffix
-// wildcards, JSON-encoded by pipeline.ts (buildAllowedHosts) and passed as
-// argv[6]. Falls back to an empty allowlist on missing/malformed JSON — a
-// closed default, never an open one.
+// Allowed destinations: each entry is a host-and-port pair, '<host>:<port>'
+// (exact or '*.suffix:<port>'), JSON-encoded by pipeline.ts (buildAllowedHosts)
+// and passed as argv[6]. Falls back to an empty allowlist on missing/malformed
+// JSON, and a non-string entry is dropped right here — a closed default,
+// never an open one.
 const ALLOWED_HOSTS = (() => {
-  try { return JSON.parse(ALLOWED_HOSTS_JSON || '[]'); }
+  let parsed;
+  try { parsed = JSON.parse(ALLOWED_HOSTS_JSON || '[]'); }
   catch { return []; }
+  if (!Array.isArray(parsed)) return [];
+  return parsed.filter((entry) => typeof entry === 'string');
 })();
 
-function matchesAllowlist(hostname) {
-  for (const entry of ALLOWED_HOSTS) {
-    if (entry.startsWith('*.')) {
-      const suffix = entry.slice(1);
-      if (hostname.endsWith(suffix) || hostname === entry.slice(2)) return true;
-    } else {
-      if (hostname === entry) return true;
+// Host-part forms: a plain host name/IPv4 literal (dot-joined
+// labels of [A-Za-z0-9_-], no trailing dot, at most 253 chars) or a
+// bracketed IPv6 literal ('[' + [0-9a-f:.] + ']'). A request host outside
+// this form never matches anything, wildcard entry or not.
+function isValidHostForm(host) {
+  if (/^\\[[0-9a-f:.]+\\]$/.test(host)) return true;
+  if (host.length === 0 || host.length > 253) return false;
+  return /^[a-z0-9_-]+(\\.[a-z0-9_-]+)*$/.test(host);
+}
+
+// Splits one ALLOWED_HOSTS entry into { host, port }, or returns null when
+// the entry names no port at all — such an entry never matches anything
+// (closed). An entry "names a port" only when it ends in ':<digits>' AND the
+// part before that colon is a bracketed IPv6 literal or holds no colon of
+// its own (the same split rule repo-config.ts's isValidEndpointEntry and
+// pipeline.ts's buildAllowedHosts use).
+function parseAllowlistEntry(entry) {
+  const match = /^(.*):([0-9]+)$/.exec(entry);
+  if (!match) return null;
+  const host = match[1];
+  const isBracketedV6 = /^\\[[0-9a-f:.]+\\]$/.test(host.toLowerCase());
+  if (!isBracketedV6 && host.indexOf(':') !== -1) return null;
+  if (!/^[0-9]{1,5}$/.test(match[2])) return null;
+  const port = Number(match[2]);
+  if (port < 1 || port > 65535) return null;
+  return { host, port };
+}
+
+// Matches a request's (hostname, port) against ALLOWED_HOSTS: both the host
+// and the port must match the same entry. Host comparison is
+// case-insensitive (both sides lowercased); a '*.suffix' entry matches the
+// bare suffix and every name under it, on its own port only.
+function matchesAllowlist(hostname, port) {
+  const reqHost = String(hostname).toLowerCase();
+  if (!isValidHostForm(reqHost)) return false;
+  for (const rawEntry of ALLOWED_HOSTS) {
+    const parsed = parseAllowlistEntry(rawEntry);
+    if (!parsed) continue;
+    if (parsed.port !== port) continue;
+    const entryHost = parsed.host.toLowerCase();
+    if (entryHost.startsWith('*.')) {
+      const suffix = entryHost.slice(1);
+      if (reqHost === entryHost.slice(2) || reqHost.endsWith(suffix)) return true;
+    } else if (reqHost === entryHost) {
+      return true;
     }
   }
   return false;
@@ -354,18 +397,72 @@ function logDestination(method, destination, allowed) {
   }
 }
 
-// web:false — the granted endpoint set only (DEC-0011/WK-0104): Pi's one
-// model endpoint, or the SaaS family's vendor domain set, plus any granted
-// credential profile's endpoint set — all folded into ALLOWED_HOSTS by
-// pipeline.ts before spawn. Origin-form requests (no destination named at
-// all — Pi's baseUrl points straight at this forwarder) still resolve to
-// TARGET below, which the pipeline always includes in ALLOWED_HOSTS for the
-// "pi" family, so this check alone is sufficient — no separate TARGET
-// special-case is needed here.
-// web:true — open egress (ruling 4): the flag itself is the grant.
+// Strips the brackets off a bracketed IPv6 literal for dialling — matching/
+// display keep the brackets, net.connect()/http(s).request() need the bare
+// address.
+function dialHost(host) {
+  if (host.length > 1 && host.charAt(0) === '[' && host.charAt(host.length - 1) === ']') {
+    return host.slice(1, -1);
+  }
+  return host;
+}
+
+// web:false — the granted endpoint set only: Pi's one model endpoint, or
+// the SaaS family's vendor domain set, plus any granted credential profile's
+// endpoint set — all folded into ALLOWED_HOSTS by pipeline.ts before spawn,
+// every entry a host-and-port pair. Origin-form requests (no destination
+// named at all — Pi's baseUrl points straight at this forwarder) still
+// resolve to TARGET below, which the pipeline always includes in
+// ALLOWED_HOSTS for the "pi" family, so this check alone is sufficient —
+// no separate TARGET special-case is needed here.
+// web:true — open egress: the flag itself is the grant.
 function destinationAllowed(hostname, port) {
   if (WEB_ENABLED) return true;
-  return matchesAllowlist(hostname);
+  return matchesAllowlist(hostname, port);
+}
+
+// Builds the standard denial body: shared by a denied plain
+// request and a denied CONNECT, including the malformed-authority case,
+// which substitutes the raw authority text in place of '<host>:<port>'.
+function deniedBody(destination) {
+  return 'tunnel: destination ' + destination + " denied: not in this run's granted endpoints (web: false)";
+}
+
+// Parses a CONNECT authority (web:false path) by the entry-form rule:
+// 'host:port', '[v6]:port', or a host alone ('[::1]', 'example.com') meaning
+// port 443. Returns null when a port part is present but is not an integer
+// 1-65535 (e.g. 'example.com:abc', 'example.com:0') -- such an authority is
+// denied, never read as 443.
+function parseAuthority(raw) {
+  if (/^\\[[0-9a-f:.]+\\]$/.test(raw.toLowerCase())) {
+    return { host: raw, port: 443 };
+  }
+  const lastColon = raw.lastIndexOf(':');
+  if (lastColon === -1) {
+    return { host: raw, port: 443 };
+  }
+  const before = raw.slice(0, lastColon);
+  const after = raw.slice(lastColon + 1);
+  const beforeIsBracketedV6 = /^\\[[0-9a-f:.]+\\]$/.test(before.toLowerCase());
+  if (beforeIsBracketedV6 || before.indexOf(':') === -1) {
+    if (!/^[0-9]{1,5}$/.test(after)) return null;
+    const port = Number(after);
+    if (port < 1 || port > 65535) return null;
+    return { host: before, port };
+  }
+  return { host: raw, port: 443 };
+}
+
+// Builds a raw 'HTTP/1.1 403 Forbidden' response for a denied
+// CONNECT -- a correct Content-Length, then the same denial body a plain
+// request gets, then the caller closes the socket.
+function buildConnectDenial(body) {
+  return (
+    'HTTP/1.1 403 Forbidden\\r\\n' +
+    'Content-Type: text/plain\\r\\n' +
+    'Content-Length: ' + Buffer.byteLength(body) + '\\r\\n\\r\\n' +
+    body
+  );
 }
 
 // Plain HTTP: handles an absolute-URI request line (a bash tool under
@@ -382,7 +479,18 @@ const server = http.createServer((req, res) => {
   let destIsTls;
 
   if (isAbsolute) {
-    const parsed = new URL(url);
+    let parsed;
+    try {
+      parsed = new URL(url);
+    } catch (err) {
+      // Today this throws uncaught and kills the forwarder process -- a
+      // malformed absolute-URI request line must instead get a clean 400
+      // and leave the forwarder running for the next request.
+      logDestination(req.method || 'GET', url, false);
+      res.writeHead(400, { 'content-type': 'text/plain' });
+      res.end('tunnel: destination not a valid URL');
+      return;
+    }
     destHostname = parsed.hostname;
     destIsTls = parsed.protocol === 'https:';
     destPort = Number(parsed.port) || (destIsTls ? 443 : 80);
@@ -395,12 +503,12 @@ const server = http.createServer((req, res) => {
   }
 
   const allowed = destinationAllowed(destHostname, destPort);
-  const destDisplay = (destIsTls ? 'https://' : 'http://') + destHostname + ':' + destPort + destPath;
+  const destDisplay = destHostname + ':' + destPort;
   logDestination(req.method || 'GET', destDisplay, allowed);
 
   if (!allowed) {
     res.writeHead(403, { 'content-type': 'text/plain' });
-    res.end('tunnel: destination not allowed (web:false)');
+    res.end(deniedBody(destDisplay));
     return;
   }
 
@@ -428,7 +536,7 @@ const server = http.createServer((req, res) => {
 
   const upstreamReq = transport.request(
     {
-      hostname: destHostname,
+      hostname: dialHost(destHostname),
       port: destPort,
       method: req.method,
       path: destPath,
@@ -482,19 +590,49 @@ const server = http.createServer((req, res) => {
 // call straight at the granted endpoint's own host:port.
 server.on('connect', (req, clientSocket, head) => {
   const target = req.url || '';
-  const sepIndex = target.lastIndexOf(':');
-  const hostname = sepIndex === -1 ? target : target.slice(0, sepIndex);
-  const port = Number(sepIndex === -1 ? '443' : target.slice(sepIndex + 1)) || 443;
-  const allowed = destinationAllowed(hostname, port);
 
-  logDestination('CONNECT', hostname + ':' + port, allowed);
-
-  if (!allowed) {
-    clientSocket.end('HTTP/1.1 403 Forbidden\\r\\n\\r\\n');
+  if (WEB_ENABLED) {
+    // web:true — the flag itself is the grant; unchanged parsing of
+    // the authority (a later change widens this further).
+    const sepIndex = target.lastIndexOf(':');
+    const hostname = sepIndex === -1 ? target : target.slice(0, sepIndex);
+    const port = Number(sepIndex === -1 ? '443' : target.slice(sepIndex + 1)) || 443;
+    logDestination('CONNECT', hostname + ':' + port, true);
+    const upstreamSocket = net.connect(port, hostname, () => {
+      clientSocket.write('HTTP/1.1 200 Connection Established\\r\\n\\r\\n');
+      if (head && head.length) upstreamSocket.write(head);
+      upstreamSocket.pipe(clientSocket);
+      clientSocket.pipe(upstreamSocket);
+    });
+    upstreamSocket.on('error', () => {
+      clientSocket.destroy();
+    });
+    clientSocket.on('error', () => {
+      upstreamSocket.destroy();
+    });
     return;
   }
 
-  const upstreamSocket = net.connect(port, hostname, () => {
+  // web:false: the authority is parsed strictly — a malformed port part
+  // denies before ever dialing out, printing the authority exactly as
+  // received in place of '<host>:<port>'.
+  const parsedAuthority = parseAuthority(target);
+  if (parsedAuthority === null) {
+    logDestination('CONNECT', target, false);
+    clientSocket.end(buildConnectDenial(deniedBody(target)));
+    return;
+  }
+
+  const destDisplay = parsedAuthority.host + ':' + parsedAuthority.port;
+  const allowed = matchesAllowlist(parsedAuthority.host, parsedAuthority.port);
+  logDestination('CONNECT', destDisplay, allowed);
+
+  if (!allowed) {
+    clientSocket.end(buildConnectDenial(deniedBody(destDisplay)));
+    return;
+  }
+
+  const upstreamSocket = net.connect(parsedAuthority.port, dialHost(parsedAuthority.host), () => {
     clientSocket.write('HTTP/1.1 200 Connection Established\\r\\n\\r\\n');
     if (head && head.length) upstreamSocket.write(head);
     // Bidirectional pipe — no buffering, so the TLS handshake and everything
