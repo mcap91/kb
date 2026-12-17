@@ -1335,6 +1335,30 @@ another unmerged implement branch of the same work item whose commits still cont
 name already exists (a second abandon of the same handoff landing on the same commit), it deletes
 `refs/heads/dispatch/<id>` instead of renaming, since the old name would no longer point anywhere new.
 
+### `commit-record`
+
+Commits one work-item record, `wiki/issues/<wk>.md`, by exact path, in the repository that holds the
+wiki — the mother checkout in the tracked shape, the nested `wiki/` repo in the nested-private shape (see
+"Admission" above for the two shapes). The commit subject is `record: <wk>: <message>`, authored and
+committed as `kb-dispatch <dispatch@kb.local>`, the same pinned identity every other dispatch commit
+uses. It never pushes, and it never commits any path other than that one record. When the server's
+environment sets `KB_SEAT_WORK_ITEM`, it refuses `FORBIDDEN_FIELD` for any `wk` other than that one —
+the tool exists for a seat bound to one work item as much as for the operator.
+
+It refuses, in order: a malformed `wk` or `message` (`MISSING_FIELD`); a `wk` that differs from a bound
+`KB_SEAT_WORK_ITEM` (`FORBIDDEN_FIELD`); a missing record, a directory or symlink at the record path, or
+a record reached only through a symlinked `wiki/issues` parent (`FILE_NOT_FOUND`). A record with no
+change against `HEAD` returns `commit: null` and makes no commit.
+
+**Order for a fresh-HEAD handoff.** Commit the record before `create-handoff`: a commit made after
+`create-handoff` moves `HEAD` past that handoff's stamp and the next dispatch of it refuses `BASE_DRIFT`
+until `restamp` runs. A chained handoff (`base_ref` set) has no stamp to refresh, so the order does not
+matter for it.
+
+`commitPaths`, the plumbing underneath this tool and `commitArtifacts`, moves `HEAD` only when no other
+commit has landed there since it read `HEAD`; a competing commit in between is rebuilt against, not
+reverted or dropped.
+
 ### `cleanup`
 
 Removes orphaned `.agent-runs/reviews/` and `.agent-runs/runs/` directories past a retention window

@@ -36,7 +36,7 @@ using the SDK's high-level `McpServer` + `registerTool` API.
 | `value-usage` | Own the Claude+Codex JSONL read, price via a vendored LiteLLM table (by model+provider) for a date window | `dir`, `since`, `until` | — | read-only |
 | `value-finalize` | Render the deterministic VAL body and frontmatter numerics from frozen `value-report` + `value-usage` JSON and operator-ratified per-row days | `dir`, `report`, `usage`, `ratified` | — | |
 
-## kb-dispatch (11 tools)
+## kb-dispatch (12 tools)
 
 v2 only — there is no review/launch token pipeline, no operator config directory, and no agent
 registry. `dispatch` gates and runs the full pipeline (admission → clone → jail → worker → delivery →
@@ -59,6 +59,7 @@ timeout elapses first — the run keeps going; re-run the watch.
 | `derive-review` | Create a `code_review` HO from a delivered `implement` HO. After a finished review it covers only the commits that review did not see (refuses when it already covers the head). Refuses `SLICES_UNDELIVERED` while a slice of the work item has no delivery in the chain. Its result carries `hostValidation` and `evidenceRelativePath`, never the test output. Does not dispatch it — dispatch separately | `dir`, `handoff_id` | — | operator |
 | `init-dispatch` | Scaffold `wiki/.dispatch/` config tables (`models.json`, `backends.json`, `profiles.json`) + write-once README, and write the host-local `host.json` config (empty skeleton) when absent | `dir` | — | operator |
 | `restamp` | Set an HO's `base_sha` (and `base_wiki_sha`, when declared) to current HEAD — the remediation for a `BASE_DRIFT` refusal. Re-read the declared files first; this does not re-read them | `dir`, `handoff` | — | |
+| `commit-record` | Commit one work-item record (`wiki/issues/<wk>.md`) by exact path, in the repository that holds the wiki | `dir`, `wk`, `message` | — | only the `KB_SEAT_WORK_ITEM` id when that variable is set; never pushes |
 | `merge-delivery` | Merge the chain's last delivery into the target; gates on test evidence and one judgment per review finding. Refuses `SLICES_UNDELIVERED` while a slice row of the work item has no delivery in the chain; no override clears it. A merge that leaves out a slice row (a closed status) commits the list in its judgments record. After the merge it writes `done` into each slice row the chain delivered and commits it; when a row's status must be written, it refuses `DIRTY_REPO` first while that record has uncommitted edits | `dir`, `handoff_id` | `judgments`, `override_reason`, `override_actor` | operator, destructive; `judgments` is a list of `{ review?, finding, judgment: fix\|dismiss\|defer, reason? }` |
 | `abandon-delivery` | Move an unmerged implement delivery branch out of its work item's chain (renamed `dispatch/<id>` → `abandoned/<id>/<sha>`, never deleted). Refuses a merged branch, a branch inside a chain, and any active implement run of the work item | `dir`, `handoff_id` | — | |
 | `stop-run` | Stop a run's worker, save its work on a salvage branch, and wait up to a minute for the result. Already-terminal runs return `ok` with a note, not an error | `dir`, `run_id` | — | operator, destructive |

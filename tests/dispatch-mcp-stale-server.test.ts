@@ -73,6 +73,8 @@ function callArgs(dir: string): Record<string, unknown> {
     run_id: 'RUN-00000000-0000-0000-0000-000000000000',
     subject: 'stale-server-test',
     allowed_agents: ['pi'],
+    wk: 'WK-9001',
+    message: 'stale-server-test',
   };
 }
 

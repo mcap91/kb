@@ -19,7 +19,7 @@
  * commit (neither path differs from `HEAD`) is a silent no-op, not a warning.
  */
 import { execFile as execFileCb } from 'node:child_process';
-import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { lstat, mkdtemp, realpath, rm } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -42,6 +42,14 @@ function logVerbose(verbose: boolean | undefined, message: string): void {
  * merge-delivery's override provenance must commit or the merge refuses):
  * every git failure is returned as a `DispatchResult` failure, never thrown
  * or swallowed. `ok(null)` means nothing differed from `HEAD` — no commit.
+ *
+ * `HEAD` moves with a compare-and-swap (`git update-ref HEAD <commit> <head>`),
+ * never unconditionally: a competing commit landed between the `HEAD` read
+ * and the move makes git refuse the swap instead of reverting or dropping it.
+ * On that refusal this rebuilds once against the new `HEAD` (re-running every
+ * step from the `HEAD` read onward) and retries the swap; a second refusal,
+ * or a refusal while `HEAD` had not moved at all, fails closed naming the
+ * commits involved.
  */
 export async function commitPaths(opts: {
   /** Any directory inside the owning repo (DEC-0038 point 5). */
@@ -67,17 +75,6 @@ export async function commitPaths(opts: {
     const indexFile = join(indexTmpDir, 'index');
     const indexEnv = { ...process.env, GIT_INDEX_FILE: indexFile };
 
-    await execFile('git', ['read-tree', 'HEAD'], { cwd: repoRoot, env: indexEnv });
-    await execFile('git', ['add', '--', ...opts.paths], { cwd: repoRoot, env: indexEnv });
-    const { stdout: treeOut } = await execFile('git', ['write-tree'], { cwd: repoRoot, env: indexEnv });
-    const tree = treeOut.trim();
-
-    const { stdout: headOut } = await execFile('git', ['rev-parse', 'HEAD'], { cwd: repoRoot });
-    const head = headOut.trim();
-
-    const { stdout: headTreeOut } = await execFile('git', ['rev-parse', 'HEAD^{tree}'], { cwd: repoRoot });
-    if (tree === headTreeOut.trim()) return ok(null); // no-op: staged content matches HEAD exactly
-
     const commitEnv = {
       ...indexEnv,
       GIT_COMMITTER_NAME: 'kb-dispatch',
@@ -85,21 +82,54 @@ export async function commitPaths(opts: {
       GIT_AUTHOR_NAME: 'kb-dispatch',
       GIT_AUTHOR_EMAIL: 'dispatch@kb.local',
     };
-    const { stdout: commitOut } = await execFile('git', ['commit-tree', tree, '-p', head, '-m', opts.message], {
-      cwd: repoRoot,
-      env: commitEnv,
-    });
-    const commit = commitOut.trim();
 
-    // Normal advance (not a force-reset) — HEAD moves to the new commit the
-    // same way an ordinary commit would.
-    await execFile('git', ['update-ref', 'HEAD', commit], { cwd: repoRoot });
+    let head = (await execFile('git', ['rev-parse', 'HEAD'], { cwd: repoRoot })).stdout.trim();
 
-    // Sync the real index: the isolated-index commit advanced HEAD but left
-    // the real index stale. Without this, `git status` still reports the
-    // paths as dirty and the next dispatch hits DIRTY_REPO.
-    await execFile('git', ['reset', 'HEAD', '--', ...opts.paths], { cwd: repoRoot });
-    return ok(commit);
+    // At most one rebuild: attempt 0 is the normal path; attempt 1 only
+    // happens when attempt 0's update-ref lost a race against a commit that
+    // landed in between, and HEAD actually moved (see the catch body below).
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await execFile('git', ['read-tree', head], { cwd: repoRoot, env: indexEnv });
+      await execFile('git', ['add', '--', ...opts.paths], { cwd: repoRoot, env: indexEnv });
+      const { stdout: treeOut } = await execFile('git', ['write-tree'], { cwd: repoRoot, env: indexEnv });
+      const tree = treeOut.trim();
+
+      const { stdout: headTreeOut } = await execFile('git', ['rev-parse', `${head}^{tree}`], { cwd: repoRoot });
+      if (tree === headTreeOut.trim()) return ok(null); // no-op: staged content matches this HEAD exactly
+
+      const { stdout: commitOut } = await execFile('git', ['commit-tree', tree, '-p', head, '-m', opts.message], {
+        cwd: repoRoot,
+        env: commitEnv,
+      });
+      const commit = commitOut.trim();
+
+      try {
+        // Compare-and-swap: git refuses when HEAD is no longer `head`, instead
+        // of reverting or dropping whatever landed there in between.
+        await execFile('git', ['update-ref', 'HEAD', commit, head], { cwd: repoRoot });
+      } catch (err) {
+        const currentHead = (await execFile('git', ['rev-parse', 'HEAD'], { cwd: repoRoot })).stdout.trim();
+        if (attempt === 0 && currentHead !== head) {
+          // A competing commit landed; rebuild once against the new HEAD.
+          head = currentHead;
+          continue;
+        }
+        return fail(
+          'FILE_WRITE_ERROR',
+          `Failed to advance HEAD to ${commit} for ${opts.paths.join(', ')} in ${repoRoot}: HEAD was ${head}, is now ${currentHead}: ${err}`,
+          err,
+        );
+      }
+
+      // Sync the real index: the isolated-index commit advanced HEAD but left
+      // the real index stale. Without this, `git status` still reports the
+      // paths as dirty and the next dispatch hits DIRTY_REPO.
+      await execFile('git', ['reset', 'HEAD', '--', ...opts.paths], { cwd: repoRoot });
+      return ok(commit);
+    }
+
+    // Unreachable: every loop iteration above returns.
+    return fail('FILE_WRITE_ERROR', `Failed to commit ${opts.paths.join(', ')}: exhausted rebuild retries.`);
   } catch (err) {
     return fail('FILE_WRITE_ERROR', `Failed to commit ${opts.paths.join(', ')}: ${err}`, err);
   } finally {
@@ -107,6 +137,73 @@ export async function commitPaths(opts: {
       await rm(indexTmpDir, { recursive: true, force: true }).catch(() => {});
     }
   }
+}
+
+/**
+ * Commit `wiki/issues/<wk>.md` by exact path, in the repo that holds the
+ * wiki (see `probeWikiSource`/`classifyWikiShape` elsewhere in dispatch-core
+ * for the two shapes this can mean). Lets a seat that may not run git commit
+ * its own work-item record before the next dispatch reads it — the same
+ * path `create-handoff`'s `resolveSliceOpts` and `checkUncommittedReadFirst`
+ * already treat as the record of a slice handoff.
+ *
+ * Refuses, in order: a malformed `wk` or `message` (`MISSING_FIELD`); a
+ * `wk` that differs from a bound `boundWorkItem` (`FORBIDDEN_FIELD`); a
+ * missing, non-regular-file, or symlink-reached record path
+ * (`FILE_NOT_FOUND`). Commits via `commitPaths` with a fixed `cwd`/`paths`
+ * — it names no other path and never pushes.
+ */
+export async function commitWorkItemRecord(opts: {
+  /** Target repo directory (the repo that holds the wiki, in either shape). */
+  dir: string;
+  /** Work-item id, shaped WK-####. */
+  wk: string;
+  /** One line, 1 to 200 characters. */
+  message: string;
+  /** When set, the only work-item id this call may commit. */
+  boundWorkItem?: string;
+}): Promise<DispatchResult<{ commit: string | null; path: string }>> {
+  const { dir, wk, boundWorkItem } = opts;
+
+  if (!/^WK-\d{4}$/.test(wk)) {
+    return fail('MISSING_FIELD', `wk must match /^WK-\\d{4}$/; got: ${wk}`);
+  }
+
+  const message = opts.message.trim();
+  if (message.length === 0 || message.length > 200 || /[\r\n]/.test(message)) {
+    return fail('MISSING_FIELD', `message must be 1 to 200 characters with no line break; got: ${JSON.stringify(opts.message)}`);
+  }
+
+  if (boundWorkItem !== undefined && boundWorkItem !== wk) {
+    return fail(
+      'FORBIDDEN_FIELD',
+      `This server is bound to work item ${boundWorkItem} (KB_SEAT_WORK_ITEM); it can commit only that work item's record, not ${wk}.`,
+    );
+  }
+
+  const relativePath = `wiki/issues/${wk}.md`;
+  const path = join(dir, relativePath);
+  try {
+    const stat = await lstat(path);
+    if (!stat.isFile()) {
+      return fail('FILE_NOT_FOUND', `${relativePath} under ${dir} is not a regular file (symlink or directory).`);
+    }
+    const [real, realDir] = await Promise.all([realpath(path), realpath(resolve(dir))]);
+    const expected = join(realDir, 'wiki', 'issues', `${wk}.md`);
+    if (real !== expected) {
+      return fail('FILE_NOT_FOUND', `${relativePath} under ${dir} resolves to ${real}, outside wiki/issues/ of ${dir} (a symlinked parent directory).`);
+    }
+  } catch (err) {
+    return fail('FILE_NOT_FOUND', `${relativePath} does not exist under ${dir}.`, err);
+  }
+
+  const committed = await commitPaths({
+    cwd: join(dir, 'wiki', 'issues'),
+    paths: [path],
+    message: `record: ${wk}: ${message}`,
+  });
+  if (!committed.ok) return committed;
+  return ok({ commit: committed.data, path: relativePath });
 }
 
 /**

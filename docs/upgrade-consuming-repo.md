@@ -218,5 +218,5 @@ For strict stdio clients, use direct `node --import ... server.ts` registrations
   normal mode without resetting existing allocations.
 - Use `--mcp-client codex` to get `codex mcp add` commands instead of writing `.mcp.json`.
 - Use `--no-agent-instructions` to skip the managed block entirely.
-- `derive-review`, `merge-delivery`, `abandon-delivery`, and `stop-run` are MCP-only today — `dispatch-cli`
-  does not expose them as subcommands. Use the corresponding `kb-dispatch` MCP tool.
+- `derive-review`, `merge-delivery`, `abandon-delivery`, `commit-record`, and `stop-run` are MCP-only today —
+  `dispatch-cli` does not expose them as subcommands. Use the corresponding `kb-dispatch` MCP tool.

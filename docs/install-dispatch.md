@@ -268,12 +268,13 @@ Dispatch MCP exposes:
 - `merge-delivery`
 - `abandon-delivery`
 - `restamp`
+- `commit-record`
 - `stop-run`
 
 `dispatch` always runs in background mode: the tool returns a `runId` immediately, plus a `watch`
 command to poll for terminal status. `wait-for-run` and `init-dispatch` are also available as
-`dispatch-cli` subcommands; `derive-review`, `merge-delivery`, `abandon-delivery`, and `stop-run` are
-MCP-only today.
+`dispatch-cli` subcommands; `derive-review`, `merge-delivery`, `abandon-delivery`, `commit-record`, and
+`stop-run` are MCP-only today.
 
 Typical MCP dispatch workflow (see [docs/dispatch-protocol.md](./dispatch-protocol.md#post-run-lifecycle-tools-wk-0132)
 for the full orchestration recipe):

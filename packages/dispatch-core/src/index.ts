@@ -98,7 +98,7 @@ export type { DeriveReviewOpts, DeriveReviewResult } from './derive-review.js';
 export { deriveReview } from './derive-review.js';
 
 // Post-run artifact commit (DEC-0038)
-export { commitArtifacts } from './commit-artifacts.js';
+export { commitArtifacts, commitWorkItemRecord } from './commit-artifacts.js';
 
 // Status
 export { status, readLogTail } from './status.js';

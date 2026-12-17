@@ -73,6 +73,7 @@ export const REFERENCE = [
   '| derive-review | Create a code_review HO from a delivered implement HO |',
   '| merge-delivery | Merge the chain\'s last delivery; gates on test evidence and one judgment per review finding |',
   '| abandon-delivery | Move an unmerged delivery branch out of its work item\'s chain (renamed, never deleted) |',
+  '| commit-record | Commit one work-item record by exact path (only the KB_SEAT_WORK_ITEM id when set); never pushes |',
   "| stop-run | Stop a run's worker, save its work on a salvage branch, and wait up to a minute for the result |",
   '',
   '## Dispatch modes',

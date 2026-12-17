@@ -5,6 +5,7 @@ import {
   abandonDelivery,
   checkEnvironment,
   cleanup,
+  commitWorkItemRecord,
   createHandoff,
   deriveReview,
   initDispatch,
@@ -185,6 +186,22 @@ export const tools: ToolDef[] = [
       handoff: z.string().describe('Relative path to the handoff file (e.g. wiki/handoffs/HO-0034.md)'),
     }),
     handler: async (input) => restamp({ dir: input.dir as string, handoff: input.handoff as string }),
+  },
+  {
+    name: 'commit-record',
+    description: "Commit one work-item record (wiki/issues/<wk>.md) by exact path, in the repository that holds the wiki. Never pushes and never commits another path. When the server's environment sets KB_SEAT_WORK_ITEM, only that work item.",
+    inputSchema: z.object({
+      dir: z.string().describe('Target repo directory'),
+      wk: z.string().describe('Work item id (WK-NNNN) whose wiki/issues/<wk>.md to commit'),
+      message: z.string().describe('One-line commit message, 1 to 200 characters; rendered as "record: <wk>: <message>"'),
+    }),
+    handler: async (input) =>
+      commitWorkItemRecord({
+        dir: input.dir as string,
+        wk: input.wk as string,
+        message: input.message as string,
+        boundWorkItem: process.env.KB_SEAT_WORK_ITEM || undefined,
+      }),
   },
   {
     name: 'stop-run',
