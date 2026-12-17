@@ -249,11 +249,17 @@ any), and the HO's declared `data_mounts`/`export_mounts`. There is no whole-roo
   launch each family's needed files are read once on the host as UTF-8 and carried as a value-list
   snapshot (see "Resolved-value scrubbing"): Claude's `~/.claude/.credentials.json`; Codex's
   `~/.codex/auth.json` only (the host `~/.codex/config.toml` is no longer mounted); Pi needs none (its
-  key is env-injected, its config dir is jail tmpfs). The same bytes are materialized at the same path
-  read-only through bwrap's `--ro-bind-data`, for every mode including `implement` — there is no host
-  copy and no writable auth leaf. A missing or unreadable file stops the run before spawn with
-  `CREDENTIAL_NOT_CONFIGURED`, naming the file only; malformed JSON fails the value-list build, naming
-  the snapshot label only, never the bytes.
+  key is env-injected, its config dir is jail tmpfs). The file materialized in the jail is never those
+  exact host bytes: each family's login rule strips or replaces the login's renewal credential first —
+  Claude's `claudeAiOauth.refreshToken` is removed, Codex's `tokens.refresh_token` is replaced with a
+  placeholder — so a worker holds nothing it could renew with, and a renewal (which would spend the
+  host's single-use refresh token) is never possible from inside the jail. The value list still covers
+  every leaf of the real host bytes, renewal credential included, so it stays scrubbed from worker
+  output. The resulting copy is materialized at the same path read-only through bwrap's
+  `--ro-bind-data`, for every mode including `implement` — there is no host copy and no writable auth
+  leaf. A missing or unreadable file stops the run before spawn with `CREDENTIAL_NOT_CONFIGURED`,
+  naming the file only; malformed JSON fails the value-list build, naming the snapshot label only,
+  never the bytes.
 - **`write_scope` mounts bind exact files for every family** — Claude, Codex, and Pi (Pi binds exactly
   what was declared; Claude and Codex each get the declared file or directory, never a parent widened
   to cover it). A Claude worker edits a write_scope file in place through Bash, with its native `Edit`/
@@ -338,7 +344,11 @@ Because the jail has no network stack, two small Node.js processes bridge a sing
 - Pi: the host and port of its one resolved model `base_url`.
 - Codex/Claude: the family's vendor hosts (e.g. Claude: `api.anthropic.com`,
   `auth.anthropic.com`, `console.anthropic.com`, `claude.ai`; Codex covers both the API-key and
-  ChatGPT-seat backends), each on port 443.
+  ChatGPT-seat backends), each on port 443. The codex vendor set deliberately excludes
+  `auth.openai.com`, the renewal host: the jail copy of a codex login already carries no usable
+  refresh token (see "Wall 1" above), and leaving the renewal host off the allowlist is a second,
+  independent guard — a renewal attempt fails fast at the forwarder even if the first guard were ever
+  bypassed.
 - Plus every **granted** credential profile's own `endpoints` array (see "Credentials" below).
 
 A local model server on `127.0.0.1` or on a LAN host grants that one port, never the other services of
@@ -418,16 +428,18 @@ Each variable's file path lives in the host config instead (`host.json`, see "Ho
   path.
 - **`CREDENTIALS_WITH_WEB`** — `credentials:` and `web: true` are mutually exclusive in the same HO. A
   worker must never hold both a live secret and open network access in the same run.
-- **`CREDENTIAL_EXPIRES_DURING_RUN`** — a claude run that authenticates with the host login file
-  (`~/.claude/.credentials.json`) is refused before any clone or worker when that login's
-  `claudeAiOauth.expiresAt` falls before now plus the run's worker limit plus a 600s margin. The worker
-  holds only a read-only copy of the login, cannot renew it itself, and a host session that renews the
-  login in its last minutes revokes that copy — so a login that ends mid-run stops the worker with a 401
-  and the run's work is spent. Next step: set `timeout_secs` on the handoff to at most the fit the message
-  names, or start or use a Claude Code session on this host so that it renews the login, then dispatch
-  again. This check runs inside the background controller (like every v2 refusal), so `dispatch` returns a
-  run id and the refusal shows up in the run's `state.json` and in `watch`'s output rather than as a
-  synchronous error.
+- **`CREDENTIAL_EXPIRES_DURING_RUN`** — a claude or codex run that authenticates with the host login
+  file (`~/.claude/.credentials.json` or `~/.codex/auth.json`) is refused before any clone or worker when
+  that login's end time falls before now plus the run's worker limit plus a 600s margin: Claude's end is
+  `claudeAiOauth.expiresAt`; Codex's is the `exp` claim of its access token (a JWT), since a codex login
+  also ends — about 10 days after its last renewal. The worker holds only a read-only copy of the login
+  with its renewal credential stripped or replaced (see "Wall 1" above), cannot renew it itself, and a
+  host session that renews the login in its last minutes revokes that copy — so a login that ends mid-run
+  stops the worker with a 401 and the run's work is spent. Next step: set `timeout_secs` on the handoff to
+  at most the fit the message names, or renew the login on this host (a Claude Code session for claude;
+  `codex login` for codex), then dispatch again. This check runs inside the background controller (like
+  every v2 refusal), so `dispatch` returns a run id and the refusal shows up in the run's `state.json` and
+  in `watch`'s output rather than as a synchronous error.
 - A `vars` key that collides with an injected credential's var name (or the backend's own
   `api_key_env`) is refused — a non-secret channel must never be able to shadow or masquerade as a
   credential.

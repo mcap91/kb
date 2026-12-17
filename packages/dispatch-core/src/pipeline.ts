@@ -47,8 +47,8 @@ import {
 } from './model-registry.js';
 import { assemblePrompt } from './assemble.js';
 import { buildInvocation, buildModelsJson, parsePiOutput } from './adapters/pi.js';
-import { buildInvocation as buildCodexInvocation, parseCodexOutput, mapCodexUsageToWorkerUsageDetail } from './adapters/codex.js';
-import { buildInvocation as buildClaudeInvocation, parseClaudeOutput } from './adapters/claude.js';
+import { buildInvocation as buildCodexInvocation, parseCodexOutput, mapCodexUsageToWorkerUsageDetail, CODEX_LOGIN_RULE } from './adapters/codex.js';
+import { buildInvocation as buildClaudeInvocation, parseClaudeOutput, CLAUDE_LOGIN_RULE } from './adapters/claude.js';
 import { execBash, MAX_BUFFER_BYTES } from './exec-direct.js';
 import {
   buildBwrapPlan,
@@ -100,6 +100,7 @@ import {
   checkCredentialPolicy,
   checkLoginLifetime,
   type CredentialResolution,
+  type LoginFileRule,
 } from './credentials.js';
 import {
   buildForwarderEnv,
@@ -132,16 +133,30 @@ const CLAUDE_VENDOR_HOSTS: readonly string[] = [
 
 /**
  * Codex vendor domain set (DEC-0011 ruling 2, WK-0104). Covers both API-key
- * backend (api.openai.com) and ChatGPT-seat backend (chatgpt.com, auth.openai.com,
+ * backend (api.openai.com) and ChatGPT-seat backend (chatgpt.com,
  * ab.chatgpt.com). Evidence-gated: refine from the forwarder's denied-destination
- * log on real runs.
+ * log on real runs. Deliberately excludes `auth.openai.com`, the renewal
+ * host: a jailed codex worker must never renew, because a renewal spends
+ * the host's single-use refresh token and the jail's copy of the login
+ * cannot carry the new one back out.
  */
 const CODEX_VENDOR_HOSTS: readonly string[] = [
   'api.openai.com',
-  'auth.openai.com',
   'chatgpt.com',
   'ab.chatgpt.com',
 ];
+
+/**
+ * Family -> login-file rule, for the families whose host login file carries
+ * a checkable end time (claude, codex). Pi has no login file and so no
+ * entry. The one place pipeline.ts picks a family's `LoginFileRule`
+ * (credentials.ts) for both the launch-end check (step 3d-ii) and the jail
+ * copy (step 12b).
+ */
+const LOGIN_RULE_BY_FAMILY: Partial<Record<BackendFamily, LoginFileRule>> = {
+  claude: CLAUDE_LOGIN_RULE,
+  codex: CODEX_LOGIN_RULE,
+};
 
 /** Which of the three steps resolved the effective worker watchdog bound. */
 type TimeoutLimitSource = 'handoff' | 'repo_default' | 'built_in';
@@ -2115,16 +2130,19 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
     }
     credentialSnapshots.push({ label: file.label, bytes });
 
-    // A claude run authenticating with the host login file (no api_key_env)
-    // is refused here when that login's end time falls before now plus this
-    // run's worker limit plus the renewal/setup margin — the loss otherwise
-    // spent on a run a 401 kills partway through.
-    if (model.family === 'claude' && model.apiKeyEnv === null && file.label === '.claude/.credentials.json') {
+    // A claude or codex run authenticating with the host login file (no
+    // api_key_env) is refused here when that login's end time falls before
+    // now plus this run's worker limit plus the renewal/setup margin — the
+    // loss otherwise spent on a run a 401 (claude) or an expired access
+    // token (codex) kills partway through.
+    const loginRule = model.apiKeyEnv === null ? LOGIN_RULE_BY_FAMILY[model.family] : undefined;
+    if (loginRule) {
       const loginLifetimeResult = checkLoginLifetime({
         bytes,
         nowMs: Date.now(),
         workerLimitSecs: effectiveTimeoutSecs,
         limitSource: TIMEOUT_LIMIT_SOURCE_PHRASE[timeoutLimitSource],
+        rule: loginRule,
       });
       if (!loginLifetimeResult.ok) return loginLifetimeResult;
     }
@@ -2826,28 +2844,37 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
             Object.entries(credentialEnvResult.data).filter(([name]) => name !== backendApiKeyEnvName),
           )
         : credentialEnvResult.data;
-    // 12b-ii. Credential snapshots were read once already, at step 3d above
-    // (moved there so a login's end time is checked before the run dir,
-    // preflight, the clone or the worker); the same bytes are materialized
-    // at the same path in the jail read-only (`--ro-bind-data`, via the
-    // injected file's readOnly flag), never bind-mounted from `$HOME`, with
-    // no second read here.
-    for (let i = 0; i < credentialFiles.length; i += 1) {
-      const file = credentialFiles[i];
-      const snapshot = credentialSnapshots[i];
-      const content = typeof snapshot.bytes === 'string' ? snapshot.bytes : snapshot.bytes.toString('utf8');
-      bwrapInjectedFiles.push({ content, dest: file.path, readOnly: true });
-    }
     // 12b-i. Value list for the stdout/stderr scrubber, built at launch from
     // the exact resolved pairs the worker env injects — never from a
     // re-read that could disagree with what was actually exported — plus the
-    // credential files just read.
+    // credential files just read. Built BEFORE the jail copy below (12b-ii),
+    // so a credential file that is not JSON still refuses
+    // CREDENTIAL_NOT_CONFIGURED here, naming the snapshot label only, rather
+    // than reaching a `jailCopy` call on a value that never parsed.
     const secretValueListResult = buildSecretValueList({
       values: Object.entries(credentialEnvResult.data).map(([name, value]) => ({ name, value })),
       snapshots: credentialSnapshots,
     });
     if (!secretValueListResult.ok) return secretValueListResult;
     ctx.secretValues = secretValueListResult.data;
+    // 12b-ii. Credential snapshots were read once already, at step 3d above
+    // (moved there so a login's end time is checked before the run dir,
+    // preflight, the clone or the worker). The jail never gets those exact
+    // bytes: each family's `LoginFileRule.jailCopy` (credentials.ts,
+    // adapters/claude.ts, adapters/codex.ts) strips or replaces the login's
+    // renewal credential first, so the file materialized in the jail
+    // (`--ro-bind-data`, via the injected file's readOnly flag, never
+    // bind-mounted from `$HOME`) carries nothing a worker could renew with.
+    // The value list just built above still comes from the real host bytes,
+    // so the real renewal credential is still scrubbed from worker output.
+    for (let i = 0; i < credentialFiles.length; i += 1) {
+      const file = credentialFiles[i];
+      const snapshot = credentialSnapshots[i];
+      const bytesText = typeof snapshot.bytes === 'string' ? snapshot.bytes : snapshot.bytes.toString('utf8');
+      const loginRule = LOGIN_RULE_BY_FAMILY[model.family];
+      const content = loginRule ? JSON.stringify(loginRule.jailCopy(JSON.parse(bytesText))) : bytesText;
+      bwrapInjectedFiles.push({ content, dest: file.path, readOnly: true });
+    }
     const proxyUrl = `http://127.0.0.1:${TUNNEL_RELAY_PORT}`;
     const baseWorkerEnv: Record<string, string> = {
       ...buildWorkerEnv({}),

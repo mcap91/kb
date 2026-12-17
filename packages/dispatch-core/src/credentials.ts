@@ -201,29 +201,52 @@ export function buildInjectionScript(resolution: CredentialResolution, handoffVa
 
 /**
  * Margin (seconds) added on top of the worker's own timeout when deciding
- * whether a claude login will outlast a run. Covers two things that eat
- * into the login's remaining life before the worker even gets to use it:
- * the client starts renewing the login about five minutes before it ends,
- * and a host session that renews in that window revokes the worker's
- * read-only copy; and about five minutes of clone and setup happen before
- * the worker starts.
+ * whether a login will outlast a run. Covers two things that eat into the
+ * login's remaining life before the worker even gets to use it: each
+ * client (claude, codex) starts renewing its own login about five minutes
+ * before it ends, and a host session that renews in that window revokes
+ * the worker's read-only copy; and about five minutes of clone and setup
+ * happen before the worker starts.
  */
 export const LOGIN_END_MARGIN_SECS = 600;
 
 /**
- * Refuse a claude run whose login (`~/.claude/.credentials.json`) ends
- * before the run can finish. Pure/sync, like the rest of this module: takes
- * the file's already-read bytes, never reads the file itself. Bytes that
- * are not JSON, or that carry no usable `claudeAiOauth.expiresAt`, are
- * `ok(null)` here -- a parse failure is refused later by
- * `buildSecretValueList`, and a file with no usable end time has nothing to
- * check.
+ * One family's login-file rule: how to read its end time out of the
+ * parsed file, how to build the jail's copy of it (with its renewal
+ * credential removed/replaced), and how a refusal names it. Each
+ * family-owning adapter exports exactly one value of this type
+ * (`CLAUDE_LOGIN_RULE` in `adapters/claude.ts`, `CODEX_LOGIN_RULE` in
+ * `adapters/codex.ts`) -- this module declares the shape only and never
+ * names a family itself.
+ */
+export interface LoginFileRule {
+  /** How a refusal names it: 'claude login', 'codex login'. */
+  subject: string;
+  /** How a refusal names the file: '~/.claude/.credentials.json', '~/.codex/auth.json'. */
+  fileDisplay: string;
+  /** The login's end time in ms since epoch, or `null` when the parsed value carries no usable end time. Pure, never throws. */
+  endMs(parsed: unknown): number | null;
+  /** A copy of the parsed value with its renewal credential removed/replaced. Pure, never throws, never mutates its argument. */
+  jailCopy(parsed: unknown): unknown;
+  /** The second next step of a refusal (the renewal instruction). */
+  renewStep: string;
+}
+
+/**
+ * Refuse a run whose login ends before the run can finish. Pure/sync, like
+ * the rest of this module: takes the file's already-read bytes, never
+ * reads the file itself, and the family's `rule` for reading its end time
+ * and naming a refusal. Bytes that are not JSON, or whose parsed value
+ * carries no usable end time per `rule.endMs`, are `ok(null)` here -- a
+ * parse failure is refused later by `buildSecretValueList`, and a file
+ * with no usable end time has nothing to check.
  */
 export function checkLoginLifetime(opts: {
   bytes: string;
   nowMs: number;
   workerLimitSecs: number;
   limitSource: string;
+  rule: LoginFileRule;
 }): DispatchResult<null> {
   let parsed: unknown;
   try {
@@ -232,14 +255,11 @@ export function checkLoginLifetime(opts: {
     return ok(null);
   }
 
-  const expiresAt = (parsed as { claudeAiOauth?: { expiresAt?: unknown } } | null)?.claudeAiOauth?.expiresAt;
-  if (typeof expiresAt !== 'number' || !Number.isFinite(expiresAt)) {
+  const expiresAt = opts.rule.endMs(parsed);
+  if (expiresAt === null) {
     return ok(null);
   }
   const expiresAtDate = new Date(expiresAt);
-  if (Number.isNaN(expiresAtDate.getTime())) {
-    return ok(null);
-  }
 
   const neededUntilMs = opts.nowMs + (opts.workerLimitSecs + LOGIN_END_MARGIN_SECS) * 1000;
   if (expiresAt >= neededUntilMs) {
@@ -248,17 +268,14 @@ export function checkLoginLifetime(opts: {
 
   const fitSecs = Math.floor((expiresAt - opts.nowMs) / 1000) - LOGIN_END_MARGIN_SECS;
   const neededUntilDate = new Date(neededUntilMs);
-  const renewalStep =
-    "start or use a Claude Code session on this host so that it renews the login (a session renews it in " +
-    "the login's last minutes, and the new login lasts about 8 hours), then dispatch again.";
   const nextStep =
     fitSecs >= 60
-      ? `set timeout_secs on the handoff to at most ${fitSecs}, or ${renewalStep}`
-      : renewalStep;
+      ? `set timeout_secs on the handoff to at most ${fitSecs}, or ${opts.rule.renewStep}`
+      : opts.rule.renewStep;
 
   return fail(
     'CREDENTIAL_EXPIRES_DURING_RUN',
-    `The claude login in ~/.claude/.credentials.json ends at ${expiresAtDate.toISOString()}, before this run ` +
+    `The ${opts.rule.subject} in ${opts.rule.fileDisplay} ends at ${expiresAtDate.toISOString()}, before this run ` +
       `could finish: it needs the login until ${neededUntilDate.toISOString()} (worker limit ${opts.workerLimitSecs}s ` +
       `from ${opts.limitSource}, plus a ${LOGIN_END_MARGIN_SECS}s margin). A login that ends during a run stops ` +
       `the worker with a 401. Next step: ${nextStep}`,

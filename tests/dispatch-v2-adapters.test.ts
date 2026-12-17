@@ -35,8 +35,8 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { parseCodexOutput, buildInvocation as buildCodexInvocation } from '../packages/dispatch-core/src/adapters/codex.js';
-import { parseClaudeOutput, buildInvocation as buildClaudeInvocation } from '../packages/dispatch-core/src/adapters/claude.js';
+import { parseCodexOutput, buildInvocation as buildCodexInvocation, CODEX_LOGIN_RULE, CODEX_JAIL_REFRESH_PLACEHOLDER } from '../packages/dispatch-core/src/adapters/codex.js';
+import { parseClaudeOutput, buildInvocation as buildClaudeInvocation, CLAUDE_LOGIN_RULE } from '../packages/dispatch-core/src/adapters/claude.js';
 import { resolveModelFromConfig, type ResolvedModel } from '../packages/dispatch-core/src/model-registry.js';
 import { writeHostConfig } from './helpers/host-config-fixture.js';
 
@@ -406,5 +406,121 @@ describe('model-registry.ts — resolveModelFromConfig threads codex family thro
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// adapters/claude.ts — CLAUDE_LOGIN_RULE (WK-9336 fixture: jailCopy/endMs facts)
+// ---------------------------------------------------------------------------
+
+describe('adapters/claude.ts — CLAUDE_LOGIN_RULE', () => {
+  it('jailCopy removes only claudeAiOauth.refreshToken, keeping every other field', () => {
+    const input = {
+      claudeAiOauth: {
+        accessToken: 'planted-claude-access-0123456789',
+        refreshToken: 'planted-claude-refresh-0123456789',
+        expiresAt: 123,
+      },
+      otherField: 'kept',
+    };
+    const copy = CLAUDE_LOGIN_RULE.jailCopy(input) as Record<string, unknown>;
+    expect(copy).toEqual({
+      claudeAiOauth: { accessToken: 'planted-claude-access-0123456789', expiresAt: 123 },
+      otherField: 'kept',
+    });
+    // The input is never mutated.
+    expect(input.claudeAiOauth.refreshToken).toBe('planted-claude-refresh-0123456789');
+  });
+
+  it('jailCopy returns non-object input unchanged', () => {
+    expect(CLAUDE_LOGIN_RULE.jailCopy(null)).toBeNull();
+    expect(CLAUDE_LOGIN_RULE.jailCopy('a string')).toBe('a string');
+    expect(CLAUDE_LOGIN_RULE.jailCopy(42)).toBe(42);
+    expect(CLAUDE_LOGIN_RULE.jailCopy([1, 2])).toEqual([1, 2]);
+  });
+
+  it('jailCopy returns a copy unchanged when claudeAiOauth is not an object', () => {
+    const input = { claudeAiOauth: 'not-an-object' };
+    expect(CLAUDE_LOGIN_RULE.jailCopy(input)).toEqual(input);
+  });
+
+  it('endMs reads claudeAiOauth.expiresAt when it is a finite number and a valid date', () => {
+    expect(CLAUDE_LOGIN_RULE.endMs({ claudeAiOauth: { expiresAt: 1_800_000_000_000 } })).toBe(1_800_000_000_000);
+  });
+
+  it('endMs is null and never throws for a missing or invalid expiresAt', () => {
+    expect(CLAUDE_LOGIN_RULE.endMs({})).toBeNull();
+    expect(CLAUDE_LOGIN_RULE.endMs({ claudeAiOauth: {} })).toBeNull();
+    expect(CLAUDE_LOGIN_RULE.endMs({ claudeAiOauth: { expiresAt: 'not-a-number' } })).toBeNull();
+    expect(CLAUDE_LOGIN_RULE.endMs({ claudeAiOauth: { expiresAt: -1e20 } })).toBeNull();
+    expect(CLAUDE_LOGIN_RULE.endMs(null)).toBeNull();
+    expect(CLAUDE_LOGIN_RULE.endMs('not an object')).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// adapters/codex.ts — CODEX_LOGIN_RULE (WK-9336 fixture: jailCopy/endMs facts)
+// ---------------------------------------------------------------------------
+
+describe('adapters/codex.ts — CODEX_LOGIN_RULE', () => {
+  function b64url(value: string): string {
+    return Buffer.from(value, 'utf8').toString('base64url');
+  }
+
+  function tokenWithExp(exp: unknown): string {
+    return `${b64url(JSON.stringify({ alg: 'none' }))}.${b64url(JSON.stringify({ exp }))}.sig`;
+  }
+
+  it('jailCopy replaces only tokens.refresh_token with the placeholder, keeping every other field', () => {
+    const input = {
+      tokens: {
+        access_token: 'planted-codex-access-0123456789',
+        refresh_token: 'planted-codex-refresh-0123456789',
+      },
+      otherField: 'kept',
+    };
+    const copy = CODEX_LOGIN_RULE.jailCopy(input) as Record<string, unknown>;
+    expect(copy).toEqual({
+      tokens: { access_token: 'planted-codex-access-0123456789', refresh_token: CODEX_JAIL_REFRESH_PLACEHOLDER },
+      otherField: 'kept',
+    });
+    // The input is never mutated.
+    expect(input.tokens.refresh_token).toBe('planted-codex-refresh-0123456789');
+  });
+
+  it('jailCopy adds the placeholder refresh_token when tokens carries none', () => {
+    const input = { tokens: { access_token: 'planted-codex-access-0123456789' } };
+    const copy = CODEX_LOGIN_RULE.jailCopy(input) as Record<string, unknown>;
+    expect(copy).toEqual({
+      tokens: { access_token: 'planted-codex-access-0123456789', refresh_token: CODEX_JAIL_REFRESH_PLACEHOLDER },
+    });
+  });
+
+  it('jailCopy returns non-object input unchanged', () => {
+    expect(CODEX_LOGIN_RULE.jailCopy(null)).toBeNull();
+    expect(CODEX_LOGIN_RULE.jailCopy('a string')).toBe('a string');
+    expect(CODEX_LOGIN_RULE.jailCopy(42)).toBe(42);
+    expect(CODEX_LOGIN_RULE.jailCopy([1, 2])).toEqual([1, 2]);
+  });
+
+  it('jailCopy returns a copy unchanged when tokens is not an object', () => {
+    const input = { tokens: 'not-an-object' };
+    expect(CODEX_LOGIN_RULE.jailCopy(input)).toEqual(input);
+  });
+
+  it('endMs reads exp from the access token JWT payload', () => {
+    const exp = 1_800_000_000;
+    expect(CODEX_LOGIN_RULE.endMs({ tokens: { access_token: tokenWithExp(exp) } })).toBe(exp * 1000);
+  });
+
+  it('endMs is null and never throws for every malformed shape', () => {
+    expect(CODEX_LOGIN_RULE.endMs({})).toBeNull();
+    expect(CODEX_LOGIN_RULE.endMs({ tokens: {} })).toBeNull();
+    expect(CODEX_LOGIN_RULE.endMs({ tokens: { access_token: 'no-dots-here' } })).toBeNull();
+    expect(CODEX_LOGIN_RULE.endMs({ tokens: { access_token: 'a.!!!not-base64url!!!.sig' } })).toBeNull();
+    expect(CODEX_LOGIN_RULE.endMs({ tokens: { access_token: tokenWithExp('not-a-number') } })).toBeNull();
+    expect(CODEX_LOGIN_RULE.endMs({ tokens: { access_token: tokenWithExp(-1e20) } })).toBeNull();
+    expect(CODEX_LOGIN_RULE.endMs(null)).toBeNull();
+    expect(CODEX_LOGIN_RULE.endMs('not an object')).toBeNull();
   });
 });

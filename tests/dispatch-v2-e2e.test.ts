@@ -54,6 +54,7 @@ import {
   type DeliveryOutcome,
 } from '../packages/dispatch-core/src/delivery.js';
 import { buildSecretValueList, readCredentialLine } from '../packages/dispatch-core/src/secret-scrub.js';
+import { CODEX_JAIL_REFRESH_PLACEHOLDER } from '../packages/dispatch-core/src/adapters/codex.js';
 import { writeResponseDoc } from '../packages/dispatch-core/src/capture.js';
 import { parsePreflightOutput, gateGitVersion } from '../packages/dispatch-core/src/preflight.js';
 import * as preflightModule from '../packages/dispatch-core/src/preflight.js';
@@ -84,13 +85,27 @@ function readFixtureFile(name: string): string {
 // ---------------------------------------------------------------------------
 const PLANTED_CLAUDE_CREDENTIAL_VALUE = 'planted-claude-access-0123456789';
 const PLANTED_CODEX_CREDENTIAL_VALUE = 'planted-codex-access-0123456789';
+// Each family's login also carries its renewal credential on the host --
+// the jail must never get it (see the jail-copy assertions below).
+const PLANTED_CLAUDE_REFRESH_TOKEN_VALUE = 'planted-claude-refresh-0123456789';
+const PLANTED_CODEX_REFRESH_TOKEN_VALUE = 'planted-codex-refresh-0123456789';
 const PLANTED_CLAUDE_CREDENTIAL_PATH = '.claude/.credentials.json';
 const PLANTED_CODEX_CREDENTIAL_PATH = '.codex/auth.json';
+// The exact bytes written to the host file.
 const PLANTED_CLAUDE_CREDENTIAL_JSON = JSON.stringify({
-  claudeAiOauth: { accessToken: PLANTED_CLAUDE_CREDENTIAL_VALUE },
+  claudeAiOauth: { accessToken: PLANTED_CLAUDE_CREDENTIAL_VALUE, refreshToken: PLANTED_CLAUDE_REFRESH_TOKEN_VALUE },
 });
 const PLANTED_CODEX_CREDENTIAL_JSON = JSON.stringify({
-  tokens: { access_token: PLANTED_CODEX_CREDENTIAL_VALUE },
+  tokens: { access_token: PLANTED_CODEX_CREDENTIAL_VALUE, refresh_token: PLANTED_CODEX_REFRESH_TOKEN_VALUE },
+});
+// The jail's copy of each: the renewal credential removed (claude) or
+// replaced by the placeholder (codex) -- what pipeline.ts actually injects,
+// distinct by design from the host bytes above.
+const PLANTED_CLAUDE_CREDENTIAL_JAIL_COPY_JSON = JSON.stringify({
+  claudeAiOauth: { accessToken: PLANTED_CLAUDE_CREDENTIAL_VALUE },
+});
+const PLANTED_CODEX_CREDENTIAL_JAIL_COPY_JSON = JSON.stringify({
+  tokens: { access_token: PLANTED_CODEX_CREDENTIAL_VALUE, refresh_token: CODEX_JAIL_REFRESH_PLACEHOLDER },
 });
 
 let savedHome: string | undefined;
@@ -2384,18 +2399,29 @@ describe('dispatch v2 e2e (fake-tier) — value-list secret scrubber wiring (moc
       if (!result.ok) return;
 
       const credPath = join(home, PLANTED_CLAUDE_CREDENTIAL_PATH);
-      // The file's leaf is in the scrubber list under `<label>:<path>`.
+      // The file's leaf is in the scrubber list under `<label>:<path>` --
+      // the value list still covers the real refresh token too, even though
+      // the jail never gets it.
       expect(getSecretValues() ?? []).toContainEqual({
         name: '.claude/.credentials.json:claudeAiOauth.accessToken',
         value: PLANTED_CLAUDE_CREDENTIAL_VALUE,
       });
-      // The exact bytes are materialized read-only via --ro-bind-data.
+      expect(getSecretValues() ?? []).toContainEqual({
+        name: '.claude/.credentials.json:claudeAiOauth.refreshToken',
+        value: PLANTED_CLAUDE_REFRESH_TOKEN_VALUE,
+      });
+      // The jail gets the COPY (refreshToken stripped), never the host bytes
+      // (a diagnosed staleness: the copy differs by design -- see the "bite"
+      // note in the handoff report). Materialized read-only via --ro-bind-data.
       expect(getInjectedFiles() ?? []).toContainEqual(
         expect.objectContaining({
-          content: PLANTED_CLAUDE_CREDENTIAL_JSON,
+          content: PLANTED_CLAUDE_CREDENTIAL_JAIL_COPY_JSON,
           dest: credPath,
           readOnly: true,
         }),
+      );
+      expect(getInjectedFiles() ?? []).not.toContainEqual(
+        expect.objectContaining({ content: PLANTED_CLAUDE_CREDENTIAL_JSON, dest: credPath }),
       );
       const args = getBwrapArgs() ?? [];
       const roBindDataIdx = args.indexOf('--ro-bind-data');
@@ -2559,13 +2585,24 @@ describe('dispatch v2 e2e (fake-tier) — value-list secret scrubber wiring (moc
         name: '.codex/auth.json:tokens.access_token',
         value: PLANTED_CODEX_CREDENTIAL_VALUE,
       });
+      // The value list still covers the real refresh token too, even though
+      // the jail never gets it.
+      expect(getSecretValues() ?? []).toContainEqual({
+        name: '.codex/auth.json:tokens.refresh_token',
+        value: PLANTED_CODEX_REFRESH_TOKEN_VALUE,
+      });
       const injected = getInjectedFiles() ?? [];
+      // The jail gets the COPY (refresh_token replaced by the placeholder),
+      // never the host bytes.
       expect(injected).toContainEqual(
         expect.objectContaining({
-          content: PLANTED_CODEX_CREDENTIAL_JSON,
+          content: PLANTED_CODEX_CREDENTIAL_JAIL_COPY_JSON,
           dest: authPath,
           readOnly: true,
         }),
+      );
+      expect(injected).not.toContainEqual(
+        expect.objectContaining({ content: PLANTED_CODEX_CREDENTIAL_JSON, dest: authPath }),
       );
       // No codex plan references the host config.toml at all.
       expect(injected.some((f) => f.dest.endsWith('config.toml'))).toBe(false);

@@ -17,6 +17,8 @@ import {
   checkLoginLifetime,
   LOGIN_END_MARGIN_SECS,
 } from '../packages/dispatch-core/src/credentials.js';
+import { CLAUDE_LOGIN_RULE } from '../packages/dispatch-core/src/adapters/claude.js';
+import { CODEX_LOGIN_RULE } from '../packages/dispatch-core/src/adapters/codex.js';
 import type { CredentialResolution } from '../packages/dispatch-core/src/credentials.js';
 import type { Handoff } from '../packages/dispatch-core/src/ho.js';
 import type { ProfilesConfig, ProfileEntry } from '../packages/dispatch-core/src/repo-config.js';
@@ -399,6 +401,7 @@ describe('credentials.ts — checkLoginLifetime', () => {
       nowMs: NOW_MS,
       workerLimitSecs: WORKER_LIMIT_SECS,
       limitSource: LIMIT_SOURCE,
+      rule: CLAUDE_LOGIN_RULE,
     });
     expect(result.ok).toBe(true);
   });
@@ -409,6 +412,7 @@ describe('credentials.ts — checkLoginLifetime', () => {
       nowMs: NOW_MS,
       workerLimitSecs: WORKER_LIMIT_SECS,
       limitSource: LIMIT_SOURCE,
+      rule: CLAUDE_LOGIN_RULE,
     });
     expect(result.ok).toBe(true);
   });
@@ -420,6 +424,7 @@ describe('credentials.ts — checkLoginLifetime', () => {
       nowMs: NOW_MS,
       workerLimitSecs: WORKER_LIMIT_SECS,
       limitSource: LIMIT_SOURCE,
+      rule: CLAUDE_LOGIN_RULE,
     });
     expect(result.ok).toBe(false);
     if (result.ok) return;
@@ -441,6 +446,7 @@ describe('credentials.ts — checkLoginLifetime', () => {
       nowMs: NOW_MS,
       workerLimitSecs: shortWorkerLimitSecs,
       limitSource: LIMIT_SOURCE,
+      rule: CLAUDE_LOGIN_RULE,
     });
     expect(result.ok).toBe(false);
     if (result.ok) return;
@@ -456,6 +462,7 @@ describe('credentials.ts — checkLoginLifetime', () => {
       nowMs: NOW_MS,
       workerLimitSecs: WORKER_LIMIT_SECS,
       limitSource: LIMIT_SOURCE,
+      rule: CLAUDE_LOGIN_RULE,
     });
     expect(result.ok).toBe(true);
   });
@@ -466,6 +473,7 @@ describe('credentials.ts — checkLoginLifetime', () => {
       nowMs: NOW_MS,
       workerLimitSecs: WORKER_LIMIT_SECS,
       limitSource: LIMIT_SOURCE,
+      rule: CLAUDE_LOGIN_RULE,
     });
     expect(result.ok).toBe(true);
   });
@@ -476,6 +484,7 @@ describe('credentials.ts — checkLoginLifetime', () => {
       nowMs: NOW_MS,
       workerLimitSecs: WORKER_LIMIT_SECS,
       limitSource: LIMIT_SOURCE,
+      rule: CLAUDE_LOGIN_RULE,
     });
     expect(result.ok).toBe(true);
   });
@@ -486,6 +495,7 @@ describe('credentials.ts — checkLoginLifetime', () => {
       nowMs: NOW_MS,
       workerLimitSecs: WORKER_LIMIT_SECS,
       limitSource: LIMIT_SOURCE,
+      rule: CLAUDE_LOGIN_RULE,
     });
     expect(result.ok).toBe(true);
   });
@@ -496,6 +506,7 @@ describe('credentials.ts — checkLoginLifetime', () => {
       nowMs: NOW_MS,
       workerLimitSecs: WORKER_LIMIT_SECS,
       limitSource: LIMIT_SOURCE,
+      rule: CLAUDE_LOGIN_RULE,
     });
     expect(result.ok).toBe(true);
   });
@@ -506,6 +517,7 @@ describe('credentials.ts — checkLoginLifetime', () => {
       nowMs: NOW_MS,
       workerLimitSecs: WORKER_LIMIT_SECS,
       limitSource: LIMIT_SOURCE,
+      rule: CLAUDE_LOGIN_RULE,
     });
     expect(result.ok).toBe(false);
     if (result.ok) return;
@@ -527,6 +539,7 @@ describe('credentials.ts — checkLoginLifetime', () => {
       nowMs: NOW_MS,
       workerLimitSecs: WORKER_LIMIT_SECS,
       limitSource: LIMIT_SOURCE,
+      rule: CLAUDE_LOGIN_RULE,
     });
     expect(result.ok).toBe(false);
     if (result.ok) return;
@@ -534,5 +547,125 @@ describe('credentials.ts — checkLoginLifetime', () => {
     expect(result.message).not.toContain(refreshTokenValue);
     expect(JSON.stringify(result.detail)).not.toContain(accessTokenValue);
     expect(JSON.stringify(result.detail)).not.toContain(refreshTokenValue);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// checkLoginLifetime — codex rule (CODEX_LOGIN_RULE)
+// ---------------------------------------------------------------------------
+
+describe('credentials.ts — checkLoginLifetime with CODEX_LOGIN_RULE', () => {
+  const NOW_MS = 1_800_000_000_000;
+  const WORKER_LIMIT_SECS = 3600;
+  const LIMIT_SOURCE = 'handoff timeout_secs';
+  const NEEDED_UNTIL_MS = NOW_MS + (WORKER_LIMIT_SECS + LOGIN_END_MARGIN_SECS) * 1000;
+
+  function b64url(value: string): string {
+    return Buffer.from(value, 'utf8').toString('base64url');
+  }
+
+  /** A minimal fixture access token: a real three-part JWT shape, payload holds only `exp`. */
+  function tokenWithExp(exp: unknown): string {
+    const header = b64url(JSON.stringify({ alg: 'none' }));
+    const payload = b64url(JSON.stringify({ exp }));
+    return `${header}.${payload}.sig`;
+  }
+
+  function bytesWithAccessToken(accessToken: unknown, extra: Record<string, unknown> = {}): string {
+    return JSON.stringify({ tokens: { access_token: accessToken, ...extra } });
+  }
+
+  it('is ok when the login ends after the needed time', () => {
+    const result = checkLoginLifetime({
+      bytes: bytesWithAccessToken(tokenWithExp((NEEDED_UNTIL_MS + 1000) / 1000)),
+      nowMs: NOW_MS,
+      workerLimitSecs: WORKER_LIMIT_SECS,
+      limitSource: LIMIT_SOURCE,
+      rule: CODEX_LOGIN_RULE,
+    });
+    expect(result.ok).toBe(true);
+  });
+
+  it('refuses CREDENTIAL_EXPIRES_DURING_RUN naming the codex login and its file when the login ends before the needed time', () => {
+    const exp = (NEEDED_UNTIL_MS - 1000) / 1000;
+    const result = checkLoginLifetime({
+      bytes: bytesWithAccessToken(tokenWithExp(exp)),
+      nowMs: NOW_MS,
+      workerLimitSecs: WORKER_LIMIT_SECS,
+      limitSource: LIMIT_SOURCE,
+      rule: CODEX_LOGIN_RULE,
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('CREDENTIAL_EXPIRES_DURING_RUN');
+    expect(result.message.startsWith('The codex login in ~/.codex/auth.json ends at')).toBe(true);
+    expect(result.message).toContain('codex login');
+  });
+
+  it('is ok and never throws when the access token has no dots', () => {
+    const result = checkLoginLifetime({
+      bytes: bytesWithAccessToken('not-a-jwt-at-all'),
+      nowMs: NOW_MS,
+      workerLimitSecs: WORKER_LIMIT_SECS,
+      limitSource: LIMIT_SOURCE,
+      rule: CODEX_LOGIN_RULE,
+    });
+    expect(result.ok).toBe(true);
+  });
+
+  it('is ok and never throws when the access token payload is not base64url JSON', () => {
+    const result = checkLoginLifetime({
+      bytes: bytesWithAccessToken('aaa.!!!not-valid-base64url!!!.sig'),
+      nowMs: NOW_MS,
+      workerLimitSecs: WORKER_LIMIT_SECS,
+      limitSource: LIMIT_SOURCE,
+      rule: CODEX_LOGIN_RULE,
+    });
+    expect(result.ok).toBe(true);
+  });
+
+  it('is ok and never throws when exp is a string', () => {
+    const result = checkLoginLifetime({
+      bytes: bytesWithAccessToken(tokenWithExp('not-a-number')),
+      nowMs: NOW_MS,
+      workerLimitSecs: WORKER_LIMIT_SECS,
+      limitSource: LIMIT_SOURCE,
+      rule: CODEX_LOGIN_RULE,
+    });
+    expect(result.ok).toBe(true);
+  });
+
+  it('is ok and never throws when exp is not a valid date (-1e20)', () => {
+    const result = checkLoginLifetime({
+      bytes: bytesWithAccessToken(tokenWithExp(-1e20)),
+      nowMs: NOW_MS,
+      workerLimitSecs: WORKER_LIMIT_SECS,
+      limitSource: LIMIT_SOURCE,
+      rule: CODEX_LOGIN_RULE,
+    });
+    expect(result.ok).toBe(true);
+  });
+
+  it('never puts the access, refresh or id token values into the message or the detail', () => {
+    const accessToken = tokenWithExp((NEEDED_UNTIL_MS - 1000) / 1000);
+    const refreshTokenValue = 'planted-refresh-token-0123456789-fixture';
+    const idTokenValue = 'planted-id-token-0123456789-fixture';
+    const result = checkLoginLifetime({
+      bytes: JSON.stringify({
+        tokens: { access_token: accessToken, refresh_token: refreshTokenValue, id_token: idTokenValue },
+      }),
+      nowMs: NOW_MS,
+      workerLimitSecs: WORKER_LIMIT_SECS,
+      limitSource: LIMIT_SOURCE,
+      rule: CODEX_LOGIN_RULE,
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.message).not.toContain(accessToken);
+    expect(result.message).not.toContain(refreshTokenValue);
+    expect(result.message).not.toContain(idTokenValue);
+    expect(JSON.stringify(result.detail)).not.toContain(accessToken);
+    expect(JSON.stringify(result.detail)).not.toContain(refreshTokenValue);
+    expect(JSON.stringify(result.detail)).not.toContain(idTokenValue);
   });
 });

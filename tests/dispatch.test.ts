@@ -794,9 +794,11 @@ interface TimeoutRepoOpts {
   extraFiles?: Record<string, string>;
   /** Overrides the HO's write_scope (default `["src/"]`). */
   writeScope?: string[];
+  /** Which family's login-only backend to register (default `claude`). */
+  family?: 'claude' | 'codex';
 }
 
-/** A clean, committed temp repo with an implement-mode HO fixture + wiki/.dispatch/ tables (claude-saas backend — no credential profile needed). */
+/** A clean, committed temp repo with an implement-mode HO fixture + wiki/.dispatch/ tables (claude-saas or codex-saas backend — no credential profile needed). */
 async function setupTimeoutRepo(opts: TimeoutRepoOpts = {}): Promise<string> {
   const repoRoot = await makeTempDir('kb-dispatch-timeout-');
   execFileSync('git', ['init'], { cwd: repoRoot });
@@ -851,18 +853,21 @@ Placeholder fixture for the WK-0244 watchdog test; spawnIsolated is mocked so th
   );
 
   await mkdir(join(repoRoot, 'wiki', '.dispatch'), { recursive: true });
+  const family = opts.family ?? 'claude';
+  const backendName = family === 'codex' ? 'codex-saas' : 'claude-saas';
+  const modelName = family === 'codex' ? 'gpt-5.5' : 'claude-sonnet-5';
   await writeFile(
     join(repoRoot, 'wiki', '.dispatch', 'backends.json'),
-    JSON.stringify({ 'claude-saas': { family: 'claude', base_url: null, api_key_env: null } }, null, 2),
+    JSON.stringify({ [backendName]: { family, base_url: null, api_key_env: null } }, null, 2),
     'utf8',
   );
   await writeFile(
     join(repoRoot, 'wiki', '.dispatch', 'models.json'),
-    JSON.stringify({ 'claude-sonnet-5': { available_on: ['claude-saas'], model_id: 'claude-sonnet-5' } }, null, 2),
+    JSON.stringify({ [modelName]: { available_on: [backendName], model_id: modelName } }, null, 2),
     'utf8',
   );
   await writeFile(join(repoRoot, 'wiki', '.dispatch', 'profiles.json'), JSON.stringify({ schema_version: 1 }), 'utf8');
-  await writeHostConfig({ backends: { 'claude-saas': null } });
+  await writeHostConfig({ backends: { [backendName]: null } });
   if (opts.limitsJson) {
     await writeFile(join(repoRoot, 'wiki', '.dispatch', 'limits.json'), JSON.stringify(opts.limitsJson), 'utf8');
   }
@@ -1286,6 +1291,101 @@ describe('pipeline.ts — claude login lifetime refusal (stubbed-clock seam: moc
         preflight: false,
       });
       expect(getTimeoutMs()).toBe(60 * 1000);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// pipeline.ts — codex login lifetime refusal: same launch-end gate as the
+// claude describe above, over a codex-saas backend (family: codex,
+// api_key_env: null) with a planted three-part access-token JWT whose
+// payload holds exp.
+// ---------------------------------------------------------------------------
+
+describe('pipeline.ts — codex login lifetime refusal (stubbed-clock seam: mocked spawnIsolated, no real wait)', () => {
+  let savedHome: string | undefined;
+  let testHome: string | undefined;
+
+  beforeEach(async () => {
+    savedHome = process.env.HOME;
+    testHome = await makeTempDir('kb-dispatch-home-');
+    await mkdir(join(testHome, '.codex'), { recursive: true });
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    if (savedHome === undefined) delete process.env.HOME;
+    else process.env.HOME = savedHome;
+    if (testHome) await rm(testHome, { recursive: true, force: true });
+    testHome = undefined;
+  });
+
+  function b64url(value: string): string {
+    return Buffer.from(value, 'utf8').toString('base64url');
+  }
+
+  /** Build a fixture access token: a real three-part JWT shape, payload holds only `exp` (seconds since epoch). */
+  function fixtureAccessToken(expSecs: number): string {
+    const header = b64url(JSON.stringify({ alg: 'none' }));
+    const payload = b64url(JSON.stringify({ exp: expSecs }));
+    return `${header}.${payload}.sig`;
+  }
+
+  async function plantLogin(expiresAtMs: number): Promise<void> {
+    if (!testHome) throw new Error('testHome not set');
+    await writeFile(
+      join(testHome, '.codex', 'auth.json'),
+      JSON.stringify({
+        tokens: {
+          access_token: fixtureAccessToken(Math.floor(expiresAtMs / 1000)),
+          refresh_token: 'planted-codex-refresh-0123456789',
+        },
+      }),
+      'utf8',
+    );
+    process.env.HOME = testHome;
+  }
+
+  it('refuses CREDENTIAL_EXPIRES_DURING_RUN before createClone or spawnIsolated when the login ends in 30 minutes under the built-in 3600s timeout', async () => {
+    await plantLogin(Date.now() + 30 * 60 * 1000);
+    const repoRoot = await setupTimeoutRepo({ family: 'codex' });
+    stubToolchainProbes({ name: 'codex', path: '/usr/bin/codex' });
+    const createCloneSpy = vi.spyOn(cloneModule, 'createClone');
+    const spawnSpy = vi.spyOn(spawnIsolatedModule, 'spawnIsolated');
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'gpt-5.5',
+        backend: 'codex-saas',
+        preflight: false,
+      });
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('CREDENTIAL_EXPIRES_DURING_RUN');
+      expect(createCloneSpy).not.toHaveBeenCalled();
+      expect(spawnSpy).not.toHaveBeenCalled();
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('reaches the mocked worker when the same login ends in 2 days', async () => {
+    await plantLogin(Date.now() + 2 * 24 * 60 * 60 * 1000);
+    const repoRoot = await setupTimeoutRepo({ family: 'codex' });
+    stubToolchainProbes({ name: 'codex', path: '/usr/bin/codex' });
+    const { getTimeoutMs } = mockSpawnIsolatedForTimeout('completes');
+    try {
+      await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'gpt-5.5',
+        backend: 'codex-saas',
+        preflight: false,
+      });
+      expect(getTimeoutMs()).toBeDefined();
     } finally {
       await rm(repoRoot, { recursive: true, force: true });
     }
