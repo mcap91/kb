@@ -25,7 +25,12 @@ import { ok as dispatchOk } from '../../packages/dispatch-core/src/errors.js';
 const pathStubs = new Map<string, string>();
 let installedSpy: unknown;
 
-export function stubToolchainProbes(cli: { name: string; path: string }): void {
+export function stubToolchainProbes(cli: {
+  name: string;
+  path: string;
+  nodePath?: string;
+  npmPrefix?: string;
+}): void {
   if (installedSpy !== execDirectModule.execBash) {
     pathStubs.clear();
     const real = execDirectModule.execBash;
@@ -37,11 +42,14 @@ export function stubToolchainProbes(cli: { name: string; path: string }): void {
       return real(opts);
     });
   }
-  // Every path returned here is under a SYSTEM_ROOTS entry, so the resolved
-  // result is independent of the host and of `$HOME`.
+  // Every default path returned here is under a SYSTEM_ROOTS entry, so the
+  // resolved result is independent of the host and of `$HOME`. A caller that
+  // passes `nodePath`/`npmPrefix` (e.g. an fnm-shaped layout under `$HOME`)
+  // gets those exact values echoed back instead.
   pathStubs.set(`command -v ${cli.name} 2>/dev/null`, cli.path);
   pathStubs.set(`readlink -f ${cli.path} 2>/dev/null`, cli.path);
-  pathStubs.set('command -v node 2>/dev/null', '/usr/bin/node');
-  pathStubs.set('readlink -f /usr/bin/node 2>/dev/null', '/usr/bin/node');
-  pathStubs.set('npm prefix -g 2>/dev/null', '/usr');
+  const nodePath = cli.nodePath ?? '/usr/bin/node';
+  pathStubs.set('command -v node 2>/dev/null', nodePath);
+  pathStubs.set(`readlink -f ${nodePath} 2>/dev/null`, nodePath);
+  pathStubs.set('npm prefix -g 2>/dev/null', cli.npmPrefix ?? '/usr');
 }

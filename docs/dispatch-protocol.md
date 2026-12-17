@@ -494,6 +494,12 @@ pins path attributes to the trusted base tree with `--attr-source`, an option gi
 preflight skipped (`preflight: false`), the delivery's first stage command exits non-zero on an older
 git and the run fails closed.
 
+Every family's worker — Pi, Codex, Claude — is started by its resolved real path (`command -v` then
+`readlink -f`), never a bare command name, and runs under an explicit `PATH` kb sets inside the jail:
+the resolved Node directory, the npm global prefix's `bin`, then the system directories. The host's own
+`PATH` never decides whether a worker starts. A CLI, Node, or npm prefix whose resolved real path lands
+outside `$HOME` and the curated system roots refuses `CLI_PATH_NOT_MOUNTABLE`.
+
 ## Model and Backend Configuration
 
 Repo-local, under `wiki/.dispatch/` (scaffolded by `init-dispatch`; every file, including its README,

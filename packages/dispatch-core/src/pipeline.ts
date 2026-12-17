@@ -2579,7 +2579,18 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       };
       const invocation = buildInvocation(promptPath, piModelEntry, clonePath, workerDir);
-      execLines = [`exec ${[invocation.cmd, ...invocation.args].map(shQuote).join(' ')}`];
+      // Parity with the codex/claude branches below: exec by the
+      // resolve-first absolute path, never bare `pi` — a bare-name exec
+      // relies on the jail's inherited PATH, which points at symlink-farm
+      // dirs (e.g. fnm multishell's /run/user/.../bin) that are never
+      // mounted into the curated jail.
+      if (toolchainResult.cliRealPath === null) {
+        return fail('CLI_PATH_NOT_MOUNTABLE', 'Resolved pi CLI path is null; cannot exec by absolute path.');
+      }
+      execLines = [
+        buildJailPathExport(toolchainResult, admission.data.runtimeEnvPaths),
+        `exec ${[toolchainResult.cliRealPath, ...invocation.args].map(shQuote).join(' ')}`,
+      ];
       const modelsJsonContent = model.requestParams
         ? JSON.stringify(buildModelsJson(piModelEntry, model.requestParams))
         : invocation.modelsJsonContent;

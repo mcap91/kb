@@ -1834,9 +1834,10 @@ describe('dispatch v2 e2e (fake-tier) — WK-0156 relay cleanup (mocked spawnIso
 
   it('pi family (single-line execLines — no PROMPT=$(cat...) prefix line): worker line is backgrounded + trap-cleaned, not exec\'d', async () => {
     // setupS3Repo()'s own default backend/model (deepseek/openrouter) already
-    // resolves to family "pi" — this is the ONE-ELEMENT execLines shape
-    // (pipeline.ts step 10's pi branch), covering the `execLines.slice(0,-1)`
-    // edge case (an empty array, not just "drop the last of several").
+    // resolves to family "pi" — this covers a family whose execLines carry
+    // no `PROMPT=$(cat ...)` line at all, so the backgrounded worker
+    // invocation must land directly after the fixed preamble with nothing
+    // stray in between.
     const repoRoot = await setupS3Repo();
     const { getInnerScript } = mockSpawnIsolated(readFixtureFile('pi-output-vllm-qwen25.jsonl'));
     try {
@@ -1863,6 +1864,93 @@ describe('dispatch v2 e2e (fake-tier) — WK-0156 relay cleanup (mocked spawnIso
       const workerPidIdx = script.indexOf('WORKER_PID=$!');
       expect(sleepIdx).toBeGreaterThan(-1);
       expect(workerPidIdx).toBeGreaterThan(sleepIdx);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('dispatch v2 e2e (fake-tier) — pi launch uses the resolved path and the explicit jail PATH', () => {
+  it('default stub: worker is exec\'d by the resolved absolute CLI path under the explicit jail PATH, never bare `pi`', async () => {
+    const repoRoot = await setupS3Repo();
+    const { getInnerScript } = mockSpawnIsolated(readFixtureFile('pi-output-vllm-qwen25.jsonl'));
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-S3TEST.md',
+        model: 'deepseek',
+        backend: 'openrouter',
+        preflight: false,
+      });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+
+      const innerScript = getInnerScript();
+      expect(innerScript).toBeDefined();
+      const script = innerScript!;
+      expect(script).toContain("export PATH='/usr/bin:/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin'");
+      const workerLine = script.split('\n').find((line) => line.startsWith("'/usr/bin/pi' '-p' '--mode' 'json'"));
+      expect(workerLine).toBeDefined();
+      expect(script.split('\n').some((line) => line.startsWith("'pi' '-p'"))).toBe(false);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('fnm-shaped stub: worker is exec\'d by the resolved cli.js path under a jail PATH built from the resolved node/npm dirs', async () => {
+    const home = process.env.HOME as string;
+    const installDir = join(home, '.local', 'share', 'fnm', 'node-versions', 'v22.23.2', 'installation');
+    // The plan build below resolves `nodePath`'s containing dir and reads
+    // `npmPrefix` as given, with no existence check — these folders need not
+    // exist on disk for this test, so none are created here.
+    const cliPath = join(installDir, 'lib', 'node_modules', '@earendil-works', 'pi-coding-agent', 'dist', 'bundle', 'cli.js');
+    const nodePath = join(installDir, 'bin', 'node');
+    stubToolchainProbes({ name: 'pi', path: cliPath, nodePath, npmPrefix: installDir });
+
+    const repoRoot = await setupS3Repo();
+    const { getInnerScript } = mockSpawnIsolated(readFixtureFile('pi-output-vllm-qwen25.jsonl'));
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-S3TEST.md',
+        model: 'deepseek',
+        backend: 'openrouter',
+        preflight: false,
+      });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+
+      const innerScript = getInnerScript();
+      expect(innerScript).toBeDefined();
+      const script = innerScript!;
+      const pathLine = script.split('\n').find((line) => line.startsWith('export PATH='));
+      expect(pathLine).toBeDefined();
+      expect(pathLine!).toContain(`export PATH='${join(installDir, 'bin')}:`);
+      const workerLine = script.split('\n').find((line) => line.startsWith(`'${cliPath}'`));
+      expect(workerLine).toBeDefined();
+      expect(script.split('\n').some((line) => line.startsWith("'pi' '-p'"))).toBe(false);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('a missing pi CLI fails CLI_PATH_NOT_MOUNTABLE and never calls spawnIsolated', async () => {
+    stubToolchainProbes({ name: 'pi', path: '' });
+    const repoRoot = await setupS3Repo();
+    const spawnSpy = vi.spyOn(spawnIsolatedModule, 'spawnIsolated');
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-S3TEST.md',
+        model: 'deepseek',
+        backend: 'openrouter',
+        preflight: false,
+      });
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('CLI_PATH_NOT_MOUNTABLE');
+      expect(result.message).toBe('Resolved pi CLI path is null; cannot exec by absolute path.');
+      expect(spawnSpy).not.toHaveBeenCalled();
     } finally {
       await rm(repoRoot, { recursive: true, force: true });
     }
