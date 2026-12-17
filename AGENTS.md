@@ -314,8 +314,8 @@ four, in the session that judges its hand-back: a run row and a session row in t
 seat tokens, worker tokens and cost, fix-ups, operator messages, outcome); one row per handoff in the
 dispatch record; a yield row per review, redteam or spec-check in the yield record, tagging where each defect
 came from (spec, code, or the seat itself); any new failure class to the failure record's intake. Which
-numbers a row carries, and where each comes from, is defined in `docs/run-metrics.md` — read it before the
-close-out, and put a new metric there, never in the row.
+numbers a row carries, and where each comes from, is defined in kb-eval's `docs/run_metrics.md`, outside its
+kb-managed block — read it before the close-out, and put a new kb-specific metric there, never in the row.
 
 An interactive seat session (overseer, planner or orchestrator run with the operator in session, including
 a fresh session launched with a pasted scope prompt) closes out the same way when its chain ends, with the
@@ -330,9 +330,10 @@ is a run that never happened, and a row that no record links to is one a future 
 
 ### Run metrics
 
-Every run that calls a model or an agent, and every pipeline run, records what `docs/run-metrics.md`
+Every run that calls a model or an agent, and every pipeline run, records what `docs/run_metrics.md`
 lists: metrics, logs, transcripts and traces. This covers dispatch runs, eval runs and the seat chain.
-Read it before you spec, build or run one. A new metric goes into that page, not into a WK or a prompt.
+Read it before you spec, build or run one. A generic metric goes into `contract/run_metrics.md`, the source
+kb ships; a kb-specific one goes into kb-eval's copy, outside the block. Never into a WK or a prompt.
 
 ### TypeScript Patterns
 

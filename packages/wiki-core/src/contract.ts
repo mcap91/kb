@@ -272,6 +272,9 @@ export function managedCopyLayer(manifest: WikiManifest, copy: ManagedCopy): Con
  * writes each `contract/<name>.md` named in manifest `docLayers` into
  * `docs/<name>.md`.
  */
+/** Shipped docs where kb owns only the marked block and the repo owns the rest of the file. */
+const MANAGED_BLOCK_DOCS: ReadonlySet<string> = new Set(['engineering_guidelines', 'run_metrics']);
+
 export function getManagedCopies(): Result<ManagedCopy[]> {
   const skillsResult = getSkillSources();
   if (!skillsResult.ok) return skillsResult;
@@ -320,7 +323,7 @@ export function getManagedCopies(): Result<ManagedCopy[]> {
       srcPath: contractPath(`${name}.md`),
       dest: `docs/${name}.md`,
       // No folder: docs/ belongs to the repo, so the delete pass removes only this file.
-      ...(name === 'engineering_guidelines' ? { managedBlock: true as const } : {}),
+      ...(MANAGED_BLOCK_DOCS.has(name) ? { managedBlock: true as const } : {}),
     });
   }
 

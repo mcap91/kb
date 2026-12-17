@@ -476,3 +476,56 @@ describe('docs/parallel_tests.md sync', () => {
     ).toBe(true);
   });
 });
+
+describe('docs/run_metrics.md sync', () => {
+  const METRICS_SRC = path.join(KB_ROOT, 'contract/run_metrics.md');
+  const METRICS_DEST_REL = 'docs/run_metrics.md';
+  let tmp: TmpRepo;
+
+  afterEach(() => {
+    tmp?.cleanup();
+  });
+
+  it('a planning-layer sync writes the doc in the marked shape, holding the source text', async () => {
+    tmp = await planningRepo('test/metrics-a');
+
+    const result = await sync({ dir: tmp.dir });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    const content = fs.readFileSync(path.join(tmp.dir, METRICS_DEST_REL), 'utf-8');
+    const srcText = fs.readFileSync(METRICS_SRC, 'utf-8').replace(/\n$/, '');
+
+    expect(content.startsWith(BEGIN_MARKER)).toBe(true);
+    expect(content.endsWith(END_MARKER + '\n')).toBe(true);
+    const located = locateManagedBlock(content);
+    expect(typeof located).toBe('object');
+    if (typeof located !== 'object') return;
+    expect(content.slice(located.start, located.end)).toContain(srcText);
+    expect(result.data.synced).toContain(METRICS_DEST_REL);
+  });
+
+  it('sync replaces only the block and keeps the repo text after it', async () => {
+    tmp = await planningRepo('test/metrics-b');
+    expect((await sync({ dir: tmp.dir })).ok).toBe(true);
+
+    const destPath = path.join(tmp.dir, METRICS_DEST_REL);
+    const original = fs.readFileSync(destPath, 'utf-8');
+    const located = locateManagedBlock(original);
+    expect(typeof located).toBe('object');
+    if (typeof located !== 'object') return;
+
+    const repoText = '\n## What this repo also records\n\n- A measure only this repo keeps.\n';
+    const drifted = original.slice(0, located.end).replace('Managed by kb', 'MODIFIED by kb') + repoText;
+    fs.writeFileSync(destPath, drifted, 'utf-8');
+
+    expect((await sync({ dir: tmp.dir })).ok).toBe(true);
+
+    const updated = fs.readFileSync(destPath, 'utf-8');
+    const after = locateManagedBlock(updated);
+    expect(typeof after).toBe('object');
+    if (typeof after !== 'object') return;
+    expect(updated.slice(after.end)).toBe(repoText);
+    expect(updated).not.toContain('MODIFIED by kb');
+  });
+});

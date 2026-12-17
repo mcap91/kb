@@ -40,7 +40,8 @@
   },
   "docLayers": {
     "engineering_guidelines": "planning",
-    "parallel_tests": "dispatch"
+    "parallel_tests": "dispatch",
+    "run_metrics": "planning"
   },
   "types": {
     "issue": {

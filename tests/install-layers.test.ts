@@ -55,6 +55,7 @@ const PLANNING_FILES = [
   '.claude/commands/planner.md',
   '.claude/skills/resolve/SKILL.md',
   'docs/engineering_guidelines.md',
+  'docs/run_metrics.md',
   'wiki/templates/chain-doc.md',
   'wiki/templates/escalation.md',
 ];

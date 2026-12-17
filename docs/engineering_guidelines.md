@@ -63,7 +63,7 @@ The question behind all of it: how can I improve this so that a future agent doe
 41. **Long-running work logs live.** Append, flush, timestamp; `tail -f` must show progress — an empty log during a run is a bug. A run that outlives the session is detached and reattachable; stop or hand off every background process before reporting done.
 42. **Clean up what you open.** Close every handle, socket, and connection; bound and track concurrency; verify teardown before yielding.
 43. **Write state atomically.** A state or checkpoint file writes to a temp path and renames into place; concurrent writers take a lock. A half-written state file is corruption, not progress.
-44. **Record metrics per run for non-deterministic work** — wall time, tokens, tool calls, turns, cost, outcome — from logs, never self-reported. Code that calls LLMs uses OpenTelemetry GenAI conventions.
+44. **Record metrics for every run that calls a model,** measured from logs, never self-reported. What to record and why: `docs/run_metrics.md`.
 45. **Generated surfaces are never truth.** When a view disagrees with canon, canon wins and the view regenerates. Reports lead with the result, render deterministically from a structured spec, and stay rebuildable outputs.
 46. **Keep model and provider behind one router interface, as config.** The test is the swap: change the model and everything else still works.
 47. **Design the system around the agent.** Bounded tools, contracts at ambiguous decisions, validators at transitions, protected raw data, human approval at consequential boundaries — never agents sprinkled over scripts.
