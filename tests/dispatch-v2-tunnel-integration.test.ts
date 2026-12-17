@@ -1967,6 +1967,71 @@ describe('WK-0160 D8: env wiring -- runDispatch() real workerEnv carries NO_PROX
 // downstream (the jailed worker) is faked.
 // ---------------------------------------------------------------------------
 
+/**
+ * Sends one absolute-URI proxy-style request directly over a unix socket
+ * (never a TCP relay), the exact request shape a proxy-aware client sends
+ * for a destination it names itself -- `http.request`'s `path` option is
+ * written onto the request line verbatim, so an absolute `http://...` value
+ * there reproduces that shape without going through curl or the in-jail
+ * relay. Resolves with the response status code; never follows a redirect,
+ * never reads the body.
+ */
+function requestOverUnixSocket(socketPath: string, absoluteUri: string): Promise<number> {
+  return new Promise((resolvePromise, reject) => {
+    const req = httpRequest({ socketPath, path: absoluteUri, method: 'GET' }, (res) => {
+      res.resume();
+      res.on('end', () => resolvePromise(res.statusCode ?? 0));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+describe('runDispatch() denies a destination over the real forwarder socket and the response doc lists it', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('a denied absolute-URI request sent straight over the forwarder socket (from plan.mounts) gets 403, and the run\'s response doc lists it under ## Denied Destinations', async () => {
+    const repoRoot = await setupEnvWiringRepo();
+    stubPiCliOnPath();
+    let deniedStatus: number | undefined;
+    vi.spyOn(spawnIsolatedModule, 'spawnIsolated').mockImplementation(async (plan, opts) => {
+      const socketMount = plan.mounts.find((m) => m.dst.endsWith(`/${TUNNEL_SOCKET_NAME}`));
+      if (socketMount) {
+        deniedStatus = await requestOverUnixSocket(socketMount.dst, 'http://127.0.0.1:9/denied-probe');
+      }
+      if (opts?.stdoutLogPath) {
+        await writeFile(opts.stdoutLogPath, readFixtureFile('pi-output-vllm-qwen25.jsonl'), 'utf8');
+      }
+      return {
+        ok: true,
+        data: { stdout: '', stderr: '', exitCode: 0, signal: null, truncated: false, timedOut: false, streamDrainTimedOut: false },
+      };
+    });
+
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-WK0160-ENV.md',
+        model: 'deepseek',
+        backend: 'openrouter',
+        preflight: false,
+      });
+      expect(deniedStatus).toBe(403);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+
+      const responseContent = await readFile(result.data.responsePath, 'utf8');
+      expect(responseContent).toContain('## Denied Destinations');
+      expect(responseContent).toContain('- 127.0.0.1:9 (1 request)');
+      expect(responseContent).not.toContain('denied-probe');
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  }, 10_000);
+});
+
 describe('runDispatch() real forwarder survives a "type": "module" target repo', () => {
   afterEach(() => {
     vi.restoreAllMocks();

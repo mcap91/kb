@@ -27,6 +27,7 @@ import type { PiCompaction } from './adapters/pi.js';
 import type { BackendFamily } from './repo-config.js';
 import type { HostValidationBaselineSummary, HostValidationSummary } from './host-validation.js';
 import { scrubText, type SecretValue } from './secret-scrub.js';
+import type { ParsedDeniedDestinations } from './tunnel.js';
 
 /**
  * kb-owned location of the vendored LiteLLM rate snapshot (WK-0123) — mirrors
@@ -755,6 +756,14 @@ export interface CaptureOpts {
    */
   mountWrites?: Array<{ mountPath: string; files: string[] }>;
   /**
+   * The run's parsed `tunnel-destinations.log` (tunnel.ts's
+   * `parseDeniedDestinations`) — host-side, deterministic, never a worker
+   * self-report. Renders as a `## Denied Destinations` section, host and
+   * port only (never a path, query or header), when the destination list or
+   * the unreadable-line count is non-zero; omitted entirely otherwise.
+   */
+  deniedDestinations?: ParsedDeniedDestinations;
+  /**
    * The run's launch value list (secret-scrub.ts). When set, the rendered
    * response doc — frontmatter, worker report and every other section — is
    * scrubbed before it is written, and the scrubbed text is returned so the
@@ -1167,6 +1176,39 @@ function formatMountWritesSection(mountWrites: CaptureOpts['mountWrites']): stri
   return lines;
 }
 
+/** Lines rendered before a "and N more destinations" summary line takes over. */
+const MAX_RENDERED_DENIED_DESTINATIONS = 20;
+
+/**
+ * Render the `## Denied Destinations` section from the run's parsed
+ * `tunnel-destinations.log` (tunnel.ts's `parseDeniedDestinations`) — host
+ * and port only, never a path, query or header. Caps the rendered list at
+ * `MAX_RENDERED_DENIED_DESTINATIONS` (the parser itself returns every
+ * distinct destination; the cap lives here), collapsing the rest into one
+ * "and N more destinations" line. Returns an empty array when there is
+ * nothing to show: no destinations and no unreadable line.
+ */
+function formatDeniedDestinationsSection(deniedDestinations: CaptureOpts['deniedDestinations']): string[] {
+  if (!deniedDestinations) return [];
+  const { destinations, unreadable } = deniedDestinations;
+  if (destinations.length === 0 && unreadable === 0) return [];
+
+  const lines: string[] = ['## Denied Destinations', ''];
+  const shown = destinations.slice(0, MAX_RENDERED_DENIED_DESTINATIONS);
+  for (const entry of shown) {
+    lines.push(`- ${entry.destination} (${entry.count} ${entry.count === 1 ? 'request' : 'requests'})`);
+  }
+  const remaining = destinations.length - shown.length;
+  if (remaining > 0) {
+    lines.push(`- and ${remaining} more destinations`);
+  }
+  if (unreadable !== 0) {
+    lines.push(`${unreadable} destination log lines could not be read.`);
+  }
+  lines.push('');
+  return lines;
+}
+
 /**
  * Serialize a `BackendFingerprint` for the `backend_fingerprint` provenance
  * field. host/model are written even when `serverVersion` is null (no
@@ -1310,6 +1352,7 @@ export async function writeResponseDoc(opts: CaptureOpts): Promise<DispatchResul
   if (opts.mountWrites && opts.mountWrites.length > 0) {
     bodyLines.push(...formatMountWritesSection(opts.mountWrites));
   }
+  bodyLines.push(...formatDeniedDestinationsSection(opts.deniedDestinations));
   if (opts.recoveryEvidence) {
     bodyLines.push(...formatRecoveryBlockSection(opts.recoveryEvidence));
   }

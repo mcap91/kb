@@ -104,10 +104,12 @@ import {
 import {
   buildForwarderEnv,
   buildTunnelScripts,
+  parseDeniedDestinations,
   TUNNEL_RELAY_PORT,
   TUNNEL_SOCKET_NAME,
   TUNNEL_FORWARDER_SCRIPT_NAME,
   TUNNEL_RELAY_SCRIPT_NAME,
+  type ParsedDeniedDestinations,
   type TunnelConfig,
 } from './tunnel.js';
 import { probeBwrap, APPARMOR_REMEDIATION_TEXT, MISSING_BWRAP_TEXT } from './tier.js';
@@ -3129,6 +3131,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
     // assigned once right after the step that produces them, and delivery is
     // assigned in every leg of the implement/advisory branch.
     let mountWrites!: Array<{ mountPath: string; files: string[] }>;
+    let deniedDestinations: ParsedDeniedDestinations | undefined;
     let workerOutcome!: string;
     let workerUsage!: WorkerUsageDetail;
     let lastAssistantText!: string;
@@ -3184,6 +3187,20 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       mountPath: handoff.export_mounts[index] ?? entry.mountPath,
       files: entry.files,
     }));
+
+    // Denied-destination summary, read beside the export-mount scan above:
+    // the host-side destination log the forwarder wrote for the whole run.
+    // A missing log means no denied destination was ever attempted; any
+    // other read error is logged and the run goes on with no list -- this
+    // is diagnostic surfacing only and must never fail the run.
+    try {
+      const destinationsLogText = await readFile(tunnelDestinationsLogPath, 'utf8');
+      deniedDestinations = parseDeniedDestinations(destinationsLogText);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+        logVerbose(verbose, `warning: could not read tunnel-destinations.log: ${err}`);
+      }
+    }
 
     // Exit/signal interpretation (D6 ruling 7 component 8; chassis
     // deriveTerminalStatus: `code === 0 && !signal` -> succeeded — native
@@ -3662,6 +3679,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       wikiCommit,
       inferenceProvider,
       mountWrites,
+      deniedDestinations,
       hostValidation,
       ...(resumedSalvage !== null ? { resumedFrom: resumedSalvage.branch } : {}),
     });

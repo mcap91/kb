@@ -260,6 +260,98 @@ describe('capture.ts — writeResponseDoc', () => {
       expect(withEmptyArray.data.responseContent).not.toContain('## Mount Writes');
     }
   });
+
+  it('renders a ## Denied Destinations section with per-destination counts and an unreadable-line sentence', async () => {
+    runDir = await createTempDir('kb-capture-denieddest-');
+
+    const result = await writeResponseDoc({
+      runDir,
+      handoff: { id: 'HO-0014', title: 'Denied destinations test', mode: 'implement' },
+      delivery: { status: 'no_changes' },
+      deniedDestinations: {
+        destinations: [
+          { destination: '127.0.0.1:9', count: 2 },
+          { destination: '127.0.0.1:22', count: 1 },
+        ],
+        unreadable: 1,
+      },
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data.responseContent).toContain('## Denied Destinations');
+    expect(result.data.responseContent).toContain('- 127.0.0.1:9 (2 requests)');
+    expect(result.data.responseContent).toContain('- 127.0.0.1:22 (1 request)');
+    expect(result.data.responseContent).toContain('1 destination log lines could not be read.');
+  });
+
+  it('omits the ## Denied Destinations section when there are no destinations and no unreadable lines, or the field is absent', async () => {
+    runDir = await createTempDir('kb-capture-nodenieddest-');
+
+    const withoutField = await writeResponseDoc({
+      runDir,
+      handoff: { id: 'HO-0015', title: 'No denied destinations test', mode: 'implement' },
+      delivery: { status: 'no_changes' },
+    });
+    expect(withoutField.ok).toBe(true);
+    if (withoutField.ok) {
+      expect(withoutField.data.responseContent).not.toContain('## Denied Destinations');
+    }
+
+    const withEmptyResult = await writeResponseDoc({
+      runDir,
+      handoff: { id: 'HO-0016', title: 'Empty denied destinations test', mode: 'implement' },
+      delivery: { status: 'no_changes' },
+      deniedDestinations: { destinations: [], unreadable: 0 },
+    });
+    expect(withEmptyResult.ok).toBe(true);
+    if (withEmptyResult.ok) {
+      expect(withEmptyResult.data.responseContent).not.toContain('## Denied Destinations');
+    }
+  });
+
+  it('never prints a path or query from the log, even though the destination list only ever carries host:port', async () => {
+    runDir = await createTempDir('kb-capture-denieddest-nopath-');
+
+    const result = await writeResponseDoc({
+      runDir,
+      handoff: { id: 'HO-0017', title: 'Denied destinations no-path test', mode: 'implement' },
+      delivery: { status: 'no_changes' },
+      deniedDestinations: {
+        destinations: [{ destination: 'api.example.com:443', count: 1 }],
+        unreadable: 0,
+      },
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data.responseContent).toContain('- api.example.com:443 (1 request)');
+    expect(result.data.responseContent).not.toMatch(/api\.example\.com:443\/\S/);
+    expect(result.data.responseContent).not.toContain('?');
+  });
+
+  it('caps the rendered list at 20 destinations, collapsing the rest into one "and N more destinations" line', async () => {
+    runDir = await createTempDir('kb-capture-denieddest-cap-');
+
+    const destinations = Array.from({ length: 25 }, (_, i) => ({ destination: `host-${i}.example.com:443`, count: 1 }));
+    const result = await writeResponseDoc({
+      runDir,
+      handoff: { id: 'HO-0018', title: 'Denied destinations cap test', mode: 'implement' },
+      delivery: { status: 'no_changes' },
+      deniedDestinations: { destinations, unreadable: 0 },
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const { responseContent } = result.data;
+    for (let i = 0; i < 20; i += 1) {
+      expect(responseContent).toContain(`- host-${i}.example.com:443 (1 request)`);
+    }
+    for (let i = 20; i < 25; i += 1) {
+      expect(responseContent).not.toContain(`host-${i}.example.com:443`);
+    }
+    expect(responseContent).toContain('- and 5 more destinations');
+  });
 });
 
 // ---------------------------------------------------------------------------

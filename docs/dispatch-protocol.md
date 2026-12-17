@@ -345,7 +345,8 @@ A local model server on `127.0.0.1` or on a LAN host grants that one port, never
 that host. `web: true` bypasses the allowlist entirely — the flag itself is the grant, open egress to
 anywhere. `web: false` (the default) restricts the forwarder to exactly the host-and-port pairs above;
 every other destination is refused and logged to the run's destination log. A denied request gets a 403
-that names the destination and the reason. SaaS backends (Codex/Claude) work under `web: false` —
+that names the destination and the reason. The run's response doc lists every distinct denied destination
+under `## Denied Destinations`, host and port only. SaaS backends (Codex/Claude) work under `web: false` —
 their vendor sets are built in. `web: true` is never required just to make a SaaS family function.
 
 **The pi backend key and the forwarder.** For the pi family the backend key never enters the jail at all.

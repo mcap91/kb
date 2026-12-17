@@ -819,3 +819,117 @@ export function buildTunnelBashLines(config: TunnelConfig, runDirWsl: string): T
 
   return { preJailLines, inJailPrefix, inJailSuffix, postJailLines };
 }
+
+/** One distinct `<host>:<port>` denied destination, with how many denied lines named it. */
+export interface DeniedDestinationCount {
+  destination: string;
+  count: number;
+}
+
+/** Return shape of {@link parseDeniedDestinations}. */
+export interface ParsedDeniedDestinations {
+  destinations: DeniedDestinationCount[];
+  unreadable: number;
+}
+
+/** Bracketed IPv6 literal, e.g. `[::1]` or `[2001:db8::1]`. */
+const BRACKETED_V6_RE = /^\[[0-9a-fA-F:.]+\]$/;
+
+/** Dot-joined labels of `[A-Za-z0-9_-]`, no trailing dot — a plain host name or IPv4 literal. */
+const PLAIN_HOST_RE = /^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$/;
+
+/**
+ * The host form the forwarder itself ever names (mirrors the generated
+ * forwarder script's own `isValidHostForm`, case-preserving): a bracketed
+ * IPv6 literal, or a dot-joined label chain of at most 253 characters. A host
+ * outside this form is never trusted as a destination — its text is dropped,
+ * not returned.
+ */
+function isValidDestinationHost(host: string): boolean {
+  if (BRACKETED_V6_RE.test(host)) return true;
+  if (host.length === 0 || host.length > 253) return false;
+  return PLAIN_HOST_RE.test(host);
+}
+
+/**
+ * Resolves one denied log line's destination token to `{ host, port }`, or
+ * `null` when it can't be read as one. An absolute `http://`/`https://` form
+ * is resolved with `new URL` (a parse failure is unreadable); its port
+ * defaults to the scheme's own (80/443) when `URL` drops it as redundant. Any
+ * other form is read as a `CONNECT` authority, split on its last colon, with
+ * a decimal 1-65535 port required on the right.
+ */
+function parseDestinationHostPort(destination: string): { host: string; port: number } | null {
+  if (destination.startsWith('http://') || destination.startsWith('https://')) {
+    let url: URL;
+    try {
+      url = new URL(destination);
+    } catch {
+      return null;
+    }
+    const host = url.hostname;
+    const port = url.port !== '' ? Number(url.port) : url.protocol === 'https:' ? 443 : 80;
+    if (!isValidDestinationHost(host)) return null;
+    return { host, port };
+  }
+
+  const lastColon = destination.lastIndexOf(':');
+  if (lastColon === -1) return null;
+  const host = destination.slice(0, lastColon);
+  const portText = destination.slice(lastColon + 1);
+  if (!/^[0-9]{1,5}$/.test(portText)) return null;
+  const port = Number(portText);
+  if (port < 1 || port > 65535) return null;
+  if (!isValidDestinationHost(host)) return null;
+  return { host, port };
+}
+
+/**
+ * Pure parse of a run's `tunnel-destinations.log` text (the format
+ * `logDestination` in the generated forwarder writes — see the module
+ * comment above) into the distinct denied destinations it names, in
+ * first-seen order, each with how many denied lines named it, plus a count of
+ * lines this parser could not read at all. `allowed` lines are counted
+ * towards neither return value — they are simply skipped. An empty or
+ * blank line is skipped too, without adding to `unreadable`. Pure and
+ * synchronous: never touches the filesystem itself.
+ */
+export function parseDeniedDestinations(logText: string): ParsedDeniedDestinations {
+  const order: string[] = [];
+  const counts = new Map<string, number>();
+  let unreadable = 0;
+
+  for (const rawLine of logText.split('\n')) {
+    if (rawLine.trim().length === 0) continue;
+
+    const tokens = rawLine.split(' ');
+    if (tokens.length !== 4) {
+      unreadable += 1;
+      continue;
+    }
+    const [, , destination, verdict] = tokens;
+    if (verdict !== 'allowed' && verdict !== 'denied') {
+      unreadable += 1;
+      continue;
+    }
+    if (verdict === 'allowed') continue;
+
+    const hostPort = parseDestinationHostPort(destination);
+    if (hostPort === null) {
+      unreadable += 1;
+      continue;
+    }
+
+    const key = `${hostPort.host}:${hostPort.port}`;
+    if (!counts.has(key)) {
+      order.push(key);
+      counts.set(key, 0);
+    }
+    counts.set(key, counts.get(key)! + 1);
+  }
+
+  return {
+    destinations: order.map((destination) => ({ destination, count: counts.get(destination)! })),
+    unreadable,
+  };
+}

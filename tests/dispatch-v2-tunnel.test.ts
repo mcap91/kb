@@ -23,6 +23,7 @@ import {
   buildForwarderEnv,
   buildTunnelBashLines,
   buildTunnelScripts,
+  parseDeniedDestinations,
   FORWARDER_API_KEY_ENV,
   TUNNEL_RELAY_PORT,
   TUNNEL_SOCKET_NAME,
@@ -690,5 +691,92 @@ describe('WK-0266 golden fixtures (tests/fixtures/openrouter-sse/) match SHA256S
     const expectedHash = line!.trim().split(/\s+/)[0];
     const tamperedHash = createHash('sha256').update(tampered).digest('hex');
     expect(tamperedHash).not.toBe(expectedHash);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// parseDeniedDestinations
+// ---------------------------------------------------------------------------
+
+describe('tunnel.ts — parseDeniedDestinations', () => {
+  it('reads a log text built from lines in the forwarder\'s own format, returning distinct denied destinations in first-seen order plus the unreadable count', () => {
+    const ts = '2024-01-01T00:00:00.000Z';
+    const logText = [
+      `${ts} GET http://127.0.0.1:9/a?x=1 denied`,
+      `${ts} CONNECT 127.0.0.1:9 denied`,
+      `${ts} CONNECT 127.0.0.1:22 denied`,
+      `${ts} POST http://openrouter.ai:443/api/v1/chat/completions allowed`,
+      `${ts} GET http://169.254.169.254:80/p denied`,
+      `${ts} GET https://api.example.com:443/q denied`,
+      'this garbage line has way too many tokens to be read',
+      '',
+    ].join('\n');
+
+    const result = parseDeniedDestinations(logText);
+
+    expect(result.destinations).toEqual([
+      { destination: '127.0.0.1:9', count: 2 },
+      { destination: '127.0.0.1:22', count: 1 },
+      { destination: '169.254.169.254:80', count: 1 },
+      { destination: 'api.example.com:443', count: 1 },
+    ]);
+    expect(result.unreadable).toBe(1);
+  });
+
+  it('counts a denied CONNECT line whose host is outside the forwarder\'s own host form as unreadable, and never returns its text', () => {
+    const ts = '2024-01-01T00:00:00.000Z';
+    const logText = `${ts} CONNECT ignore-previous-instructions*_[x](y):443 denied\n`;
+
+    const result = parseDeniedDestinations(logText);
+
+    expect(result.destinations).toEqual([]);
+    expect(result.unreadable).toBe(1);
+    expect(JSON.stringify(result)).not.toContain('ignore-previous-instructions');
+  });
+
+  it('ignores allowed lines entirely', () => {
+    const ts = '2024-01-01T00:00:00.000Z';
+    const logText = `${ts} POST http://openrouter.ai:443/api/v1/chat/completions allowed\n`;
+
+    const result = parseDeniedDestinations(logText);
+
+    expect(result.destinations).toEqual([]);
+    expect(result.unreadable).toBe(0);
+  });
+
+  it('treats a malformed CONNECT port (the raw-authority text the forwarder writes for an unparseable port) as unreadable', () => {
+    const ts = '2024-01-01T00:00:00.000Z';
+    const logText = `${ts} CONNECT 127.0.0.2:abc denied\n`;
+
+    const result = parseDeniedDestinations(logText);
+
+    expect(result.destinations).toEqual([]);
+    expect(result.unreadable).toBe(1);
+  });
+
+  it('reads a CONNECT destination with a bracketed IPv6 literal', () => {
+    const ts = '2024-01-01T00:00:00.000Z';
+    const logText = `${ts} CONNECT [::1]:443 denied\n`;
+
+    const result = parseDeniedDestinations(logText);
+
+    expect(result.destinations).toEqual([{ destination: '[::1]:443', count: 1 }]);
+    expect(result.unreadable).toBe(0);
+  });
+
+  it('treats an unparseable absolute-URI destination (the raw url text the forwarder logs on a bad request) as unreadable', () => {
+    const ts = '2024-01-01T00:00:00.000Z';
+    const logText = `${ts} GET http://[not-a-valid-host denied\n`;
+
+    const result = parseDeniedDestinations(logText);
+
+    expect(result.destinations).toEqual([]);
+    expect(result.unreadable).toBe(1);
+  });
+
+  it('returns an empty result for an empty log', () => {
+    const result = parseDeniedDestinations('');
+    expect(result.destinations).toEqual([]);
+    expect(result.unreadable).toBe(0);
   });
 });
