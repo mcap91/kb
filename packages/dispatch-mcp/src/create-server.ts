@@ -141,7 +141,7 @@ export const REFERENCE = [
   "**Session hygiene:** at session end, verify `git branch --list 'dispatch/*'` is empty, and check `git branch --list 'salvage/*'` too. Failed-run branches persist as crime scene until operator disposition; `salvage/*` branches likewise persist until the operator disposes of them — a salvage branch never merges on its own.",
   '**After a failed run, a watchdog kill or stop-run:** raise `timeout_secs` first if the kill was from the watchdog, then re-dispatch the same handoff — it resumes from the newest salvage branch on the same base, restored into the clone before the worker starts. A run\'s `state.json` names its salvage branch (`salvage_status: saved`, `salvage_branch`), or the clone it kept when the salvage failed (`kept_clone`). Delete the branch first (`git branch -D salvage/<handoff id>/<run id>`) to start fresh instead. A salvage whose changes no longer fit the handoff\'s current write_scope refuses the run before cloning; widen the scope or delete the branch.',
   '',
-  '**SaaS backends (codex/claude):** these function under `web:false` — each has a built-in vendor domain allowlist. Never set `web: true` just to make a SaaS family work.',
+  '**SaaS backends (codex/claude):** these function under `web:false` — each has a built-in vendor domain allowlist. Never set `web: true` just to make a SaaS family work. `web: true` reaches the public internet plus the granted endpoints of the run, never a loopback, private, link-local (cloud metadata), shared, unspecified or multicast address.',
 ].join('\n');
 
 /** Name the failing path and the read error for a `SERVER_STALE` refusal. */

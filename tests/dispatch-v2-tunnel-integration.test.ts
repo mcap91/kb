@@ -1646,6 +1646,148 @@ describe.skipIf(process.platform === 'win32')('WK-0160: real forwarder+relay+stu
       10_000,
     );
   });
+
+  // -------------------------------------------------------------------
+  // web:true reaches the public internet plus the run's granted set. A
+  // destination in the granted set is allowed by host and port, no address
+  // check (same as web:false); every other destination is resolved once and
+  // refused when an address it resolves to is a special-purpose address --
+  // the forwarder then connects only to the address it checked.
+  // -------------------------------------------------------------------
+  describe('web:true resolves every other destination and refuses a special-purpose address', () => {
+    let harness: TunnelHarness | undefined;
+    let canaryB: Canary | undefined;
+    let canaryC: Canary | undefined;
+    let received: ReceivedRequest[] = [];
+
+    afterEach(async () => {
+      if (harness) await stopTunnelHarness(harness);
+      if (canaryB) await canaryB.stop();
+      if (canaryC) await canaryC.stop();
+      harness = undefined;
+      canaryB = undefined;
+      canaryC = undefined;
+    });
+
+    it(
+      'allows the granted set by host/port with no address check; refuses every other destination that resolves to a special-purpose address; connects only to what it checked',
+      async () => {
+        received = [];
+        canaryB = await startCanary('127.0.0.2');
+        canaryC = await startCanary('127.0.0.1');
+        const cB = canaryB;
+        const cC = canaryC;
+
+        harness = await startTunnelHarness({
+          webEnabled: true,
+          requestHandler: (req, res) => {
+            received.push({ url: req.url, method: req.method, headers: req.headers });
+            res.writeHead(200, { 'content-type': 'text/plain' });
+            res.end('STUB_OK');
+          },
+          allowedHostsFor: (stubPort) =>
+            buildAllowedHosts(
+              { family: 'pi', slug: 'x', backend: 'x', modelId: 'x', baseUrl: `http://127.0.0.2:${stubPort}/v1`, apiKeyEnv: null, secretsFile: null, availableOn: [], contextWindow: 131072 } as ResolvedModel,
+              { granted: [], injections: [], backendApiKeyEnv: null, backendSecretsFile: null, credentialEndpoints: [] } as CredentialResolution,
+            ),
+        });
+        const h = harness;
+
+        // (a) absolute-URI GET to B (canary, not granted) -> 403, body names
+        // the destination and says why, B untouched.
+        const resultB = await curlStatusAndBody(`http://${cB.host}:${cB.port}/canary`, {
+          extraArgs: ['-x', `http://127.0.0.1:${h.relayPort}`],
+        });
+        expect(resultB.status).toBe(403);
+        expect(resultB.body).toContain(`${cB.host}:${cB.port}`);
+        expect(resultB.body).toContain('special-purpose address');
+        expect(cB.connectionCount()).toBe(0);
+
+        // (b) raw CONNECT to B -> 403, B untouched.
+        const rawB = await rawConnect(h.relayPort, `${cB.host}:${cB.port}`);
+        expect(rawB.split('\r\n')[0].startsWith('HTTP/1.1 403')).toBe(true);
+        expect(cB.connectionCount()).toBe(0);
+
+        // (c) by name, resolved: localhost:<C> and the decimal form
+        // getaddrinfo reads as 127.0.0.1 both resolve to C's own loopback
+        // address -- refused, C untouched.
+        const resultC = await curlStatusAndBody(`http://localhost:${cC.port}/`, {
+          extraArgs: ['-x', `http://127.0.0.1:${h.relayPort}`],
+        });
+        expect(resultC.status).toBe(403);
+        const rawCLocalhost = await rawConnect(h.relayPort, `localhost:${cC.port}`);
+        expect(rawCLocalhost.split('\r\n')[0].startsWith('HTTP/1.1 403')).toBe(true);
+        const rawCDecimal = await rawConnect(h.relayPort, `2130706433:${cC.port}`);
+        expect(rawCDecimal.split('\r\n')[0].startsWith('HTTP/1.1 403')).toBe(true);
+        expect(cC.connectionCount()).toBe(0);
+
+        // (d) control: the granted endpoint (A, the harness's own stub)
+        // stays allowed under web:true, both as an absolute-URI/CONNECT
+        // destination and as an origin-form request through the relay.
+        const statusA = await curlStatus(`http://${h.stubHost}:${h.stubPort}/v1/granted`, {
+          extraArgs: ['-x', `http://127.0.0.1:${h.relayPort}`],
+        });
+        expect(statusA).toBe(200);
+        expect(received).toHaveLength(1);
+        const rawA = await rawConnect(h.relayPort, `${h.stubHost}:${h.stubPort}`);
+        expect(rawA.split('\r\n')[0].startsWith('HTTP/1.1 200')).toBe(true);
+        const statusOrigin = await curlStatus(`http://127.0.0.1:${h.relayPort}/v1/models`);
+        expect(statusOrigin).toBe(200);
+        expect(received).toHaveLength(2);
+
+        // (e) every special-purpose-range sample is refused, regardless of
+        // port -- the status line is the check here; B listens on
+        // 127.0.0.2 only, so its port number is reused purely for a
+        // convenient, collision-free literal, never implying a connection
+        // to B.
+        const specialPurposeAuthorities = [
+          `0.0.0.0:${cB.port}`,
+          '10.0.0.1:80',
+          '172.16.0.1:80',
+          '192.168.0.1:80',
+          '100.64.0.1:80',
+          '169.254.169.254:80',
+          '224.0.0.1:80',
+          '[::]:80',
+          `[::1]:${cB.port}`,
+          `[::ffff:127.0.0.2]:${cB.port}`,
+          `[::ffff:7f00:2]:${cB.port}`,
+          '[fe80::1]:80',
+          '[fc00::1]:80',
+          '[fd00:ec2::254]:80',
+          '[ff02::1]:80',
+          '[64:ff9b::a00:1]:80',
+          '[2002:a00:1::1]:80',
+          '[2001::1]:80',
+        ];
+        for (const authority of specialPurposeAuthorities) {
+          const raw = await rawConnect(h.relayPort, authority);
+          expect(raw.split('\r\n')[0].startsWith('HTTP/1.1 403'), `expected 403 for ${authority}, got: ${JSON.stringify(raw)}`).toBe(true);
+        }
+
+        const rawAbcPort = await rawConnect(h.relayPort, `${cB.host}:abc`);
+        const parsedAbcPort = parseHttpResponseText(rawAbcPort);
+        expect(parsedAbcPort.statusLine.startsWith('HTTP/1.1 403')).toBe(true);
+        expect(parsedAbcPort.body).toBe(`tunnel: destination ${cB.host}:abc denied: not a valid port (web: true)`);
+
+        const rawMetadata = await rawConnect(h.relayPort, '169.254.169.254:80');
+        const parsedMetadata = parseHttpResponseText(rawMetadata);
+        expect(parsedMetadata.body).toBe('tunnel: destination 169.254.169.254:80 denied: resolves to a special-purpose address (web: true)');
+
+        // (f) the destination log: denied lines for B (both (a) and (b)),
+        // denied lines for localhost:<C> (both localhost requests of (c)),
+        // allowed lines for A (both (d) requests).
+        const log = await readFile(h.logPath, 'utf8');
+        const deniedB = log.split('\n').filter((l) => l.includes('denied') && l.includes(`${cB.host}:${cB.port}`));
+        expect(deniedB.length).toBeGreaterThanOrEqual(2);
+        const deniedLocalhost = log.split('\n').filter((l) => l.includes('denied') && l.includes(`localhost:${cC.port}`));
+        expect(deniedLocalhost.length).toBeGreaterThanOrEqual(2);
+        const allowedA = log.split('\n').filter((l) => l.includes('allowed') && l.includes(`${h.stubHost}:${h.stubPort}`));
+        expect(allowedA.length).toBeGreaterThanOrEqual(2);
+      },
+      20_000,
+    );
+  });
 });
 
 // ---------------------------------------------------------------------------

@@ -12,17 +12,25 @@
  *     `web:false` ONLY to the run's granted endpoint SET (DEC-0011/WK-0104:
  *     Pi = its one model endpoint; codex/claude = their vendor domain set;
  *     plus any granted credential profile's endpoint set — every other
- *     destination is refused and logged); on `web:true` to anywhere
- *     (ruling 4 — the flag itself is the grant). TLS to an `https://` target
- *     originates AT the forwarder; the hop across the socket is always plain
- *     HTTP — kernel-local memory, never a wire.
+ *     destination is refused and logged); on `web:true`, that same granted
+ *     set PLUS the public internet — every other destination is resolved
+ *     once (`dns.lookup`) and refused when an address it resolves to is a
+ *     special-purpose address (loopback, private, link-local, shared,
+ *     unspecified or multicast, or an IPv6 form of one — see
+ *     `SPECIAL_PURPOSE_RANGES`), which keeps the dispatch host's own
+ *     loopback services, its local network, and on a cloud host the
+ *     instance metadata address out of reach; the forwarder then connects
+ *     only to the addresses it checked. TLS to an `https://` target
+ *     originates AT the forwarder; the hop across the socket is always
+ *     plain HTTP — kernel-local memory, never a wire.
  *   - The RELAY runs INSIDE bwrap, inside the `--unshare-net` namespace. It is
  *     a dumb TCP<->unix-socket byte shovel on a fixed loopback port (no
  *     HTTP awareness at all), so Pi's plain HTTP client has something to dial
  *     even though the jail itself cannot open a real network socket.
  *
  * Both scripts are self-contained (Node.js built-ins only — `node:http`,
- * `node:https`, `node:net`, `node:fs`, `node:url` — no npm packages) and
+ * `node:https`, `node:net`, `node:fs`, `node:url`, `node:dns` — no npm
+ * packages) and
  * argv-driven: the values baked in at generation time are the defaults only
  * (e.g. the relay's fallback port); the actual socket path / target URL /
  * web flag / log path are passed as CLI arguments by the bash lines below, so
@@ -52,9 +60,16 @@ export interface TunnelConfig {
    *  `*.suffix:<port>`). Pi = [the host and port of targetUrl]. Codex/Claude = the
    *  vendor domain set, each on port 443. Credential profile endpoints are appended
    *  by the pipeline, with `:443` added to an entry that names no port of its own.
-   *  web:true short-circuits past this list. */
+   *  Allowed by host and port, with no address check, under BOTH web:false and
+   *  web:true; web:true additionally allows every other destination that
+   *  resolves clear of `SPECIAL_PURPOSE_RANGES`. */
   allowedHosts: string[];
-  /** web:true = open egress; web:false = allowlist-restricted (DEC-0011/WK-0104) */
+  /** web:false = allowed by host and port only (the granted set below), with no
+   *  address resolution. web:true = that same granted set PLUS the public
+   *  internet: every other destination is resolved once and refused when an
+   *  address it resolves to is a special-purpose address (loopback, private,
+   *  link-local, shared, unspecified or multicast, or an IPv6 form of one --
+   *  see `SPECIAL_PURPOSE_RANGES`). */
   webEnabled: boolean;
   /** In-jail relay port (default 18787) */
   relayPort?: number;
@@ -85,6 +100,50 @@ export const TUNNEL_RELAY_PORT = 18787;
 
 /** Socket filename convention, staged under the run dir on ext4. */
 export const TUNNEL_SOCKET_NAME = 'tunnel.sock';
+
+/** One refused special-purpose subnet -- the shape `net.BlockList.addSubnet` takes (address, prefix length, family). */
+export interface SpecialPurposeRange {
+  address: string;
+  prefix: number;
+  family: 'ipv4' | 'ipv6';
+}
+
+/**
+ * Special-purpose destinations the forwarder refuses on `web:true`, once a
+ * destination outside the granted set is resolved (`web:false` never
+ * reaches this -- every other destination is denied there with no address
+ * check). Embedded into the generated forwarder script as a JSON literal
+ * (never an argv value) and built into one `net.BlockList` at start.
+ *
+ * IPv4: unspecified, private (RFC 1918), shared/CGNAT (RFC 6598), loopback,
+ * link-local (which holds the cloud instance metadata address
+ * `169.254.169.254`), and multicast. IPv6: unspecified, loopback, unique
+ * local (the IPv6 private range, which holds the EC2 IPv6 metadata address
+ * `fd00:ec2::254`), the retired site-local range, link-local, multicast, and
+ * the four prefixes that carry an IPv4 address inside an IPv6 one (NAT64,
+ * 6to4, Teredo) -- `net.BlockList` resolves an IPv4-mapped IPv6 address
+ * (`::ffff:127.0.0.2`) as the IPv4 address it carries on its own.
+ */
+export const SPECIAL_PURPOSE_RANGES: readonly SpecialPurposeRange[] = [
+  { address: '0.0.0.0', prefix: 8, family: 'ipv4' },
+  { address: '10.0.0.0', prefix: 8, family: 'ipv4' },
+  { address: '172.16.0.0', prefix: 12, family: 'ipv4' },
+  { address: '192.168.0.0', prefix: 16, family: 'ipv4' },
+  { address: '100.64.0.0', prefix: 10, family: 'ipv4' },
+  { address: '127.0.0.0', prefix: 8, family: 'ipv4' },
+  { address: '169.254.0.0', prefix: 16, family: 'ipv4' },
+  { address: '224.0.0.0', prefix: 4, family: 'ipv4' },
+  { address: '::', prefix: 128, family: 'ipv6' },
+  { address: '::1', prefix: 128, family: 'ipv6' },
+  { address: 'fc00::', prefix: 7, family: 'ipv6' },
+  { address: 'fec0::', prefix: 10, family: 'ipv6' },
+  { address: 'fe80::', prefix: 10, family: 'ipv6' },
+  { address: 'ff00::', prefix: 8, family: 'ipv6' },
+  { address: '64:ff9b::', prefix: 96, family: 'ipv6' },
+  { address: '64:ff9b:1::', prefix: 48, family: 'ipv6' },
+  { address: '2002::', prefix: 16, family: 'ipv6' },
+  { address: '2001::', prefix: 32, family: 'ipv6' },
+];
 
 /**
  * Env var the host-side forwarder reads its forced pi backend key from. Set
@@ -161,8 +220,10 @@ export function buildTunnelScripts(config: TunnelConfig): TunnelScripts {
 // Dispatch network-egress tunnel — HOST-SIDE FORWARDER. Runs OUTSIDE bwrap,
 // in WSL2 (PLN-0004 S5 T26; spec S11 D21; execution/s5-rulings.md ruling 1).
 //
-// Bridges a unix domain socket to the run's granted inference endpoint (or,
-// on web:true, to any destination). The in-jail relay bridges
+// Bridges a unix domain socket to the run's granted inference endpoint
+// (web:false), or that same granted set plus the public internet
+// (web:true -- every other destination is resolved once and refused when
+// it resolves to a special-purpose address). The in-jail relay bridges
 // 127.0.0.1:<port> inside its own network namespace to this same socket via
 // a bind mount, so this forwarder is the only process in the whole run that
 // ever touches a real network interface for egress.
@@ -175,6 +236,7 @@ const https = require('node:https');
 const net = require('node:net');
 const fs = require('node:fs');
 const { URL } = require('node:url');
+const dns = require('node:dns');
 
 const SOCKET_PATH = process.argv[2];
 const TARGET_URL = process.argv[3];
@@ -336,6 +398,80 @@ const ALLOWED_HOSTS = (() => {
   return parsed.filter((entry) => typeof entry === 'string');
 })();
 
+// SPECIAL_PURPOSE_RANGES (tunnel.ts's own export, embedded here as a JSON
+// literal -- never an argv value) built into one net.BlockList at start.
+// web:false never reaches this; web:true uses it only for a destination
+// outside ALLOWED_HOSTS (checkSpecialPurpose below).
+const SPECIAL_PURPOSE_RANGES = ${JSON.stringify(SPECIAL_PURPOSE_RANGES)};
+const BLOCK_LIST = new net.BlockList();
+for (const range of SPECIAL_PURPOSE_RANGES) {
+  BLOCK_LIST.addSubnet(range.address, range.prefix, range.family);
+}
+
+// Resolves 'host' once (dns.lookup, { all: true }) and decides whether a
+// destination outside ALLOWED_HOSTS may be reached on web:true: refused
+// when any resolved address is in BLOCK_LIST, or cannot be checked at all
+// (an empty result, or an address net.isIP rejects). Calls back with the
+// SAME resolved addresses on success, so the caller connects only to the
+// addresses this function already checked -- never resolving a second time.
+function checkSpecialPurpose(host, callback) {
+  dns.lookup(host, { all: true }, (err, addresses) => {
+    if (err) {
+      callback(err);
+      return;
+    }
+    if (!addresses || addresses.length === 0) {
+      callback(null, false, []);
+      return;
+    }
+    for (const entry of addresses) {
+      const ipFamily = net.isIP(entry.address);
+      if (ipFamily === 0) {
+        callback(null, false, addresses);
+        return;
+      }
+      if (BLOCK_LIST.check(entry.address, ipFamily === 4 ? 'ipv4' : 'ipv6')) {
+        callback(null, false, addresses);
+        return;
+      }
+    }
+    callback(null, true, addresses);
+  });
+}
+
+// A custom 'lookup' option for http(s).request()/net.connect() that hands
+// back a dns.lookup() result ALREADY resolved and checked by
+// checkSpecialPurpose above, so the forwarder never resolves (and so never
+// connects to) a different address than the one it checked. Honors both
+// lookup-option shapes Node itself may pass (the plain-callback form and
+// the options-object form), and the 'all'/'family' options either form may
+// carry (Node 22 calls a lookup with all:true when
+// net.getDefaultAutoSelectFamily() races address families).
+function fixedLookup(addresses) {
+  return function lookup(hostname, options, callback) {
+    let opts = options;
+    let cb = callback;
+    if (typeof opts === 'function') {
+      cb = opts;
+      opts = {};
+    }
+    let candidates = addresses;
+    if (opts && opts.family === 4) candidates = candidates.filter((a) => a.family === 4);
+    else if (opts && opts.family === 6) candidates = candidates.filter((a) => a.family === 6);
+    if (opts && opts.all) {
+      cb(null, candidates.map((a) => ({ address: a.address, family: a.family })));
+      return;
+    }
+    if (candidates.length === 0) {
+      const notFoundErr = new Error('getaddrinfo ENOTFOUND ' + hostname);
+      notFoundErr.code = 'ENOTFOUND';
+      cb(notFoundErr);
+      return;
+    }
+    cb(null, candidates[0].address, candidates[0].family);
+  };
+}
+
 // Host-part forms: a plain host name/IPv4 literal (dot-joined
 // labels of [A-Za-z0-9_-], no trailing dot, at most 253 chars) or a
 // bracketed IPv6 literal ('[' + [0-9a-f:.] + ']'). A request host outside
@@ -407,17 +543,20 @@ function dialHost(host) {
   return host;
 }
 
-// web:false — the granted endpoint set only: Pi's one model endpoint, or
-// the SaaS family's vendor domain set, plus any granted credential profile's
+// Layer (a) of the destination check (both web:false and web:true): allowed
+// by the run's granted endpoint set only -- Pi's one model endpoint, or the
+// SaaS family's vendor domain set, plus any granted credential profile's
 // endpoint set — all folded into ALLOWED_HOSTS by pipeline.ts before spawn,
-// every entry a host-and-port pair. Origin-form requests (no destination
-// named at all — Pi's baseUrl points straight at this forwarder) still
-// resolve to TARGET below, which the pipeline always includes in
-// ALLOWED_HOSTS for the "pi" family, so this check alone is sufficient —
-// no separate TARGET special-case is needed here.
-// web:true — open egress: the flag itself is the grant.
+// every entry a host-and-port pair. No address resolution happens here at
+// all. Origin-form requests (no destination named at all — Pi's baseUrl
+// points straight at this forwarder) still resolve to TARGET below, which
+// the pipeline always includes in ALLOWED_HOSTS for the "pi" family, so
+// this check alone is sufficient — no separate TARGET special-case is
+// needed here. web:false stops here: every other destination is denied,
+// with no address check. web:true widens further: every OTHER destination
+// is resolved once and refused only when an address it resolves to is a
+// special-purpose address (checkSpecialPurpose below).
 function destinationAllowed(hostname, port) {
-  if (WEB_ENABLED) return true;
   return matchesAllowlist(hostname, port);
 }
 
@@ -426,6 +565,21 @@ function destinationAllowed(hostname, port) {
 // which substitutes the raw authority text in place of '<host>:<port>'.
 function deniedBody(destination) {
   return 'tunnel: destination ' + destination + " denied: not in this run's granted endpoints (web: false)";
+}
+
+// Builds the denial body for a destination outside ALLOWED_HOSTS that
+// resolves to a special-purpose address (web:true's resolve-and-check step,
+// checkSpecialPurpose above) -- never prints the resolved address, only the
+// destination as the client named it.
+function specialPurposeDeniedBody(destination) {
+  return 'tunnel: destination ' + destination + ' denied: resolves to a special-purpose address (web: true)';
+}
+
+// Builds the denial body for a CONNECT authority whose port part is present
+// but not a valid 1-65535 integer, reached on web:true (web:false uses
+// deniedBody for the same malformed-authority case).
+function invalidPortDeniedBody(destination) {
+  return 'tunnel: destination ' + destination + ' denied: not a valid port (web: true)';
 }
 
 // Parses a CONNECT authority (web:false path) by the entry-form rule:
@@ -502,151 +656,201 @@ const server = http.createServer((req, res) => {
     destPath = url || '/';
   }
 
-  const allowed = destinationAllowed(destHostname, destPort);
   const destDisplay = destHostname + ':' + destPort;
-  logDestination(req.method || 'GET', destDisplay, allowed);
 
-  if (!allowed) {
+  // Layer (a): the granted set, by host and port, no address check -- true
+  // under both web:false and web:true.
+  if (destinationAllowed(destHostname, destPort)) {
+    logDestination(req.method || 'GET', destDisplay, true);
+    relayToUpstream(null);
+    return;
+  }
+
+  if (!WEB_ENABLED) {
+    logDestination(req.method || 'GET', destDisplay, false);
     res.writeHead(403, { 'content-type': 'text/plain' });
     res.end(deniedBody(destDisplay));
     return;
   }
 
-  // TLS originates HERE when the real endpoint is HTTPS — the in-jail hop is
-  // always plain HTTP over the unix socket, never a wire.
-  const transport = destIsTls ? https : http;
-  const outHeaders = Object.assign({}, req.headers);
-  delete outHeaders['proxy-connection'];
-  outHeaders.host = destPort === (destIsTls ? 443 : 80) ? destHostname : destHostname + ':' + destPort;
-
-  // Pi's backend key: pi's own models.json holds the literal
-  // placeholder, so THIS process substitutes the real key -- but only for the
-  // one request shape pi sends to its configured chat route. An absolute-URI
-  // request names its own destination (a proxy client), a GET is a different
-  // call, and any other path is not the completion route, so all of those
-  // keep the client's headers unchanged. Header keys are lowercase in Node's
-  // req.headers, so assigning authorization replaces any incoming value.
-  if (FORWARDER_API_KEY && !isAbsolute && req.method === 'POST') {
-    const requestPath = url.split('?')[0];
-    const targetBasePath = TARGET.pathname.replace(/\\/$/, '');
-    if (requestPath === targetBasePath + '/chat/completions') {
-      outHeaders.authorization = 'Bearer ' + FORWARDER_API_KEY;
+  // web:true, outside the granted set: resolve once and refuse a
+  // special-purpose address; connect only to what was just checked.
+  checkSpecialPurpose(dialHost(destHostname), (err, allowed, addresses) => {
+    if (err) {
+      // An unresolvable name fails exactly like today's upstream failure --
+      // the destination log still says "allowed" (this check passed; only
+      // the later connection attempt's own lookup failed).
+      logDestination(req.method || 'GET', destDisplay, true);
+      res.writeHead(502, { 'content-type': 'text/plain' });
+      res.end('tunnel: upstream request failed: ' + err.message);
+      return;
     }
-  }
+    if (!allowed) {
+      logDestination(req.method || 'GET', destDisplay, false);
+      res.writeHead(403, { 'content-type': 'text/plain' });
+      res.end(specialPurposeDeniedBody(destDisplay));
+      return;
+    }
+    logDestination(req.method || 'GET', destDisplay, true);
+    relayToUpstream(addresses);
+  });
+  return;
 
-  const upstreamReq = transport.request(
-    {
+  // Relays the already-checked request upstream. 'addresses', when given, is
+  // the exact resolved address set checkSpecialPurpose above already
+  // checked -- passed to 'transport.request' as a 'lookup' option (item
+  // 2(c)) so the forwarder connects only to the address it checked, never
+  // resolving the host name a second time (which stays the request's host,
+  // so the Host header, TLS SNI and the certificate check still use the
+  // name, not the address).
+  function relayToUpstream(addresses) {
+    // TLS originates HERE when the real endpoint is HTTPS — the in-jail hop is
+    // always plain HTTP over the unix socket, never a wire.
+    const transport = destIsTls ? https : http;
+    const outHeaders = Object.assign({}, req.headers);
+    delete outHeaders['proxy-connection'];
+    outHeaders.host = destPort === (destIsTls ? 443 : 80) ? destHostname : destHostname + ':' + destPort;
+
+    // Pi's backend key: pi's own models.json holds the literal
+    // placeholder, so THIS process substitutes the real key -- but only for the
+    // one request shape pi sends to its configured chat route. An absolute-URI
+    // request names its own destination (a proxy client), a GET is a different
+    // call, and any other path is not the completion route, so all of those
+    // keep the client's headers unchanged. Header keys are lowercase in Node's
+    // req.headers, so assigning authorization replaces any incoming value.
+    if (FORWARDER_API_KEY && !isAbsolute && req.method === 'POST') {
+      const requestPath = url.split('?')[0];
+      const targetBasePath = TARGET.pathname.replace(/\\/$/, '');
+      if (requestPath === targetBasePath + '/chat/completions') {
+        outHeaders.authorization = 'Bearer ' + FORWARDER_API_KEY;
+      }
+    }
+
+    const requestOptions = {
       hostname: dialHost(destHostname),
       port: destPort,
       method: req.method,
       path: destPath,
       headers: outHeaders,
-    },
-    (upstreamRes) => {
-      if (PROVIDER_USAGE_PATH) {
-        const headerProviderRaw = upstreamRes.headers['x-inference-provider'];
-        const headerProvider = typeof headerProviderRaw === 'string'
-          ? headerProviderRaw
-          : (Array.isArray(headerProviderRaw) ? headerProviderRaw[0] : undefined);
-        const contentTypeRaw = upstreamRes.headers['content-type'];
-        const contentType = typeof contentTypeRaw === 'string'
-          ? contentTypeRaw
-          : (Array.isArray(contentTypeRaw) ? contentTypeRaw[0] : '');
-        const usageRecord = newUsageRecord(upstreamRes.statusCode || 0, contentType, headerProvider);
-        openUsageRecords.add(usageRecord);
-        // The tap's OWN listener, added NEXT TO the relay pipe below (ruling
-        // 2) -- never setEncoding() on upstreamRes itself, which would change
-        // what EVERY listener (including the relay pipe) receives. The tap
-        // keeps its own TextDecoder instead, fed the identical raw chunks.
-        upstreamRes.on('data', (chunk) => feedUsageTap(usageRecord, chunk));
-        upstreamRes.on('end', () => writeUsageRecord(usageRecord, true));
-        upstreamRes.on('aborted', () => writeUsageRecord(usageRecord, false));
-        upstreamRes.on('error', () => writeUsageRecord(usageRecord, false));
-        // Client (worker) disconnect: 'close' on the CLIENT-facing response
-        // fires before upstream's own 'end' in that case, so this path wins
-        // the race and records ended:false (ruling 3). A normal completion
-        // already recorded ended:true via 'end' above by the time 'close'
-        // eventually fires here too -- writeUsageRecord's one-shot guard
-        // makes that second call a no-op.
-        res.on('close', () => writeUsageRecord(usageRecord, false));
+    };
+    if (addresses) requestOptions.lookup = fixedLookup(addresses);
+
+    const upstreamReq = transport.request(
+      requestOptions,
+      (upstreamRes) => {
+        if (PROVIDER_USAGE_PATH) {
+          const headerProviderRaw = upstreamRes.headers['x-inference-provider'];
+          const headerProvider = typeof headerProviderRaw === 'string'
+            ? headerProviderRaw
+            : (Array.isArray(headerProviderRaw) ? headerProviderRaw[0] : undefined);
+          const contentTypeRaw = upstreamRes.headers['content-type'];
+          const contentType = typeof contentTypeRaw === 'string'
+            ? contentTypeRaw
+            : (Array.isArray(contentTypeRaw) ? contentTypeRaw[0] : '');
+          const usageRecord = newUsageRecord(upstreamRes.statusCode || 0, contentType, headerProvider);
+          openUsageRecords.add(usageRecord);
+          // The tap's OWN listener, added NEXT TO the relay pipe below (ruling
+          // 2) -- never setEncoding() on upstreamRes itself, which would change
+          // what EVERY listener (including the relay pipe) receives. The tap
+          // keeps its own TextDecoder instead, fed the identical raw chunks.
+          upstreamRes.on('data', (chunk) => feedUsageTap(usageRecord, chunk));
+          upstreamRes.on('end', () => writeUsageRecord(usageRecord, true));
+          upstreamRes.on('aborted', () => writeUsageRecord(usageRecord, false));
+          upstreamRes.on('error', () => writeUsageRecord(usageRecord, false));
+          // Client (worker) disconnect: 'close' on the CLIENT-facing response
+          // fires before upstream's own 'end' in that case, so this path wins
+          // the race and records ended:false (ruling 3). A normal completion
+          // already recorded ended:true via 'end' above by the time 'close'
+          // eventually fires here too -- writeUsageRecord's one-shot guard
+          // makes that second call a no-op.
+          res.on('close', () => writeUsageRecord(usageRecord, false));
+        }
+        res.writeHead(upstreamRes.statusCode || 502, upstreamRes.headers);
+        upstreamRes.pipe(res);
+      },
+    );
+
+    upstreamReq.on('error', (err) => {
+      if (!res.headersSent) {
+        res.writeHead(502, { 'content-type': 'text/plain' });
       }
-      res.writeHead(upstreamRes.statusCode || 502, upstreamRes.headers);
-      upstreamRes.pipe(res);
-    },
-  );
+      res.end('tunnel: upstream request failed: ' + err.message);
+    });
 
-  upstreamReq.on('error', (err) => {
-    if (!res.headersSent) {
-      res.writeHead(502, { 'content-type': 'text/plain' });
-    }
-    res.end('tunnel: upstream request failed: ' + err.message);
-  });
-
-  // Pipe the request body upstream too — never buffer it either.
-  req.pipe(upstreamReq);
+    // Pipe the request body upstream too — never buffer it either.
+    req.pipe(upstreamReq);
+  }
 });
 
-// CONNECT tunneling — bash tools under HTTPS_PROXY (web:true) or an HTTPS
-// call straight at the granted endpoint's own host:port.
+// CONNECT tunneling — bash tools under HTTPS_PROXY, or an HTTPS call
+// straight at a destination's own host:port. The granted set is checked
+// first, by host and port, with no address check, under both web:false and
+// web:true; every other destination is denied outright on web:false, or
+// (web:true) resolved once and refused when an address it resolves to is a
+// special-purpose address — the forwarder then connects only to the
+// address it checked.
 server.on('connect', (req, clientSocket, head) => {
   const target = req.url || '';
 
-  if (WEB_ENABLED) {
-    // web:true — the flag itself is the grant; unchanged parsing of
-    // the authority (a later change widens this further).
-    const sepIndex = target.lastIndexOf(':');
-    const hostname = sepIndex === -1 ? target : target.slice(0, sepIndex);
-    const port = Number(sepIndex === -1 ? '443' : target.slice(sepIndex + 1)) || 443;
-    logDestination('CONNECT', hostname + ':' + port, true);
-    const upstreamSocket = net.connect(port, hostname, () => {
+  // The authority is parsed strictly — a malformed port part denies before
+  // ever dialing out, printing the authority exactly as received in place
+  // of '<host>:<port>' — under both web:false and web:true (never read as
+  // 443).
+  const parsedAuthority = parseAuthority(target);
+  if (parsedAuthority === null) {
+    logDestination('CONNECT', target, false);
+    clientSocket.end(buildConnectDenial(WEB_ENABLED ? invalidPortDeniedBody(target) : deniedBody(target)));
+    return;
+  }
+
+  const destDisplay = parsedAuthority.host + ':' + parsedAuthority.port;
+
+  function connectUpstream(addresses) {
+    const connectOptions = { port: parsedAuthority.port, host: dialHost(parsedAuthority.host) };
+    if (addresses) connectOptions.lookup = fixedLookup(addresses);
+    const upstreamSocket = net.connect(connectOptions, () => {
       clientSocket.write('HTTP/1.1 200 Connection Established\\r\\n\\r\\n');
       if (head && head.length) upstreamSocket.write(head);
+      // Bidirectional pipe — no buffering, so the TLS handshake and everything
+      // after it passes through untouched, end to end between the client and
+      // the real destination.
       upstreamSocket.pipe(clientSocket);
       clientSocket.pipe(upstreamSocket);
     });
+
     upstreamSocket.on('error', () => {
       clientSocket.destroy();
     });
     clientSocket.on('error', () => {
       upstreamSocket.destroy();
     });
+  }
+
+  if (matchesAllowlist(parsedAuthority.host, parsedAuthority.port)) {
+    logDestination('CONNECT', destDisplay, true);
+    connectUpstream(null);
     return;
   }
 
-  // web:false: the authority is parsed strictly — a malformed port part
-  // denies before ever dialing out, printing the authority exactly as
-  // received in place of '<host>:<port>'.
-  const parsedAuthority = parseAuthority(target);
-  if (parsedAuthority === null) {
-    logDestination('CONNECT', target, false);
-    clientSocket.end(buildConnectDenial(deniedBody(target)));
-    return;
-  }
-
-  const destDisplay = parsedAuthority.host + ':' + parsedAuthority.port;
-  const allowed = matchesAllowlist(parsedAuthority.host, parsedAuthority.port);
-  logDestination('CONNECT', destDisplay, allowed);
-
-  if (!allowed) {
+  if (!WEB_ENABLED) {
+    logDestination('CONNECT', destDisplay, false);
     clientSocket.end(buildConnectDenial(deniedBody(destDisplay)));
     return;
   }
 
-  const upstreamSocket = net.connect(parsedAuthority.port, dialHost(parsedAuthority.host), () => {
-    clientSocket.write('HTTP/1.1 200 Connection Established\\r\\n\\r\\n');
-    if (head && head.length) upstreamSocket.write(head);
-    // Bidirectional pipe — no buffering, so the TLS handshake and everything
-    // after it passes through untouched, end to end between the client and
-    // the real destination.
-    upstreamSocket.pipe(clientSocket);
-    clientSocket.pipe(upstreamSocket);
-  });
-
-  upstreamSocket.on('error', () => {
-    clientSocket.destroy();
-  });
-  clientSocket.on('error', () => {
-    upstreamSocket.destroy();
+  checkSpecialPurpose(dialHost(parsedAuthority.host), (err, allowed, addresses) => {
+    if (err) {
+      logDestination('CONNECT', destDisplay, true);
+      clientSocket.destroy();
+      return;
+    }
+    if (!allowed) {
+      logDestination('CONNECT', destDisplay, false);
+      clientSocket.end(buildConnectDenial(specialPurposeDeniedBody(destDisplay)));
+      return;
+    }
+    logDestination('CONNECT', destDisplay, true);
+    connectUpstream(addresses);
   });
 });
 

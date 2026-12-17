@@ -342,8 +342,18 @@ Because the jail has no network stack, two small Node.js processes bridge a sing
 - Plus every **granted** credential profile's own `endpoints` array (see "Credentials" below).
 
 A local model server on `127.0.0.1` or on a LAN host grants that one port, never the other services of
-that host. `web: true` bypasses the allowlist entirely — the flag itself is the grant, open egress to
-anywhere. `web: false` (the default) restricts the forwarder to exactly the host-and-port pairs above;
+that host. `web: true` reaches the public internet plus the run's granted set. For every destination
+outside the granted set, the forwarder resolves it once and refuses it when an address it resolves
+to is a special-purpose address: loopback, private, link-local, shared (CGNAT), unspecified or
+multicast, or an IPv6 form of one. This keeps the dispatch host's own loopback services, its local
+network, and on a cloud host the instance metadata address out of reach; the forwarder connects
+only to the address it checked. A granted destination (Pi's `base_url`) stays allowed by host and
+port, so a local model also works under `web: true`. A host that reaches IPv4 sites only through
+NAT64 cannot reach them under `web: true`, because the NAT64 prefixes are refused. The refused set
+is these classes only, so other reserved ranges (for example `240.0.0.0/4`, `198.18.0.0/15`) and a
+cloud service that sits on a public address (for example Azure's `168.63.129.16`) are not refused.
+
+`web: false` (the default) restricts the forwarder to exactly the host-and-port pairs above;
 every other destination is refused and logged to the run's destination log. A denied request gets a 403
 that names the destination and the reason. The run's response doc lists every distinct denied destination
 under `## Denied Destinations`, host and port only. SaaS backends (Codex/Claude) work under `web: false` —

@@ -254,7 +254,7 @@ SaaS backends work under \`web:false\` — each family has a built-in vendor dom
 allowlist: every vendor host is a host-and-port entry too, granted port 443 when none is named, exactly like a profile endpoint.
 Setting \`web: true\` on a handoff is NOT needed to make codex or claude function; use
 it only when the worker itself needs to fetch external resources (research mode,
-dataset downloads, etc.).
+dataset downloads, etc.). \`web: true\` reaches the public internet plus the granted endpoints of the run, never a loopback, private, link-local (cloud metadata), shared, unspecified or multicast address.
 `;
 
 export async function initDispatch(opts: InitDispatchOpts): Promise<DispatchResult<InitDispatchResult>> {

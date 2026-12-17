@@ -9,7 +9,8 @@
  * networking here (that is T17/T29's job at the live-test tier). The
  * generated scripts were additionally smoke-tested by hand against real WSL2
  * unix sockets (origin-form + absolute-URI + CONNECT routing, web:false
- * destination refusal, web:true open egress, unbuffered SSE-style streaming,
+ * destination refusal, web:true's public-internet-plus-granted-set refusal of
+ * special-purpose addresses, unbuffered SSE-style streaming,
  * and the full TCP-relay -> socket -> forwarder -> target chain) before this
  * suite was written; that exercise is not itself part of the committed
  * suite, per the task's no-live-networking instruction.
@@ -25,9 +26,11 @@ import {
   buildTunnelScripts,
   parseDeniedDestinations,
   FORWARDER_API_KEY_ENV,
+  SPECIAL_PURPOSE_RANGES,
   TUNNEL_RELAY_PORT,
   TUNNEL_SOCKET_NAME,
 } from '../packages/dispatch-core/src/tunnel.js';
+import { BlockList } from 'node:net';
 import type { TunnelConfig } from '../packages/dispatch-core/src/tunnel.js';
 import { buildAllowedHosts } from '../packages/dispatch-core/src/pipeline.js';
 import type { ResolvedModel } from '../packages/dispatch-core/src/model-registry.js';
@@ -53,6 +56,45 @@ describe('tunnel constants', () => {
 
   it('TUNNEL_SOCKET_NAME is "tunnel.sock"', () => {
     expect(TUNNEL_SOCKET_NAME).toBe('tunnel.sock');
+  });
+});
+
+describe('SPECIAL_PURPOSE_RANGES', () => {
+  it('has exactly the 18 ranges of item 1 (8 IPv4, 10 IPv6)', () => {
+    expect(SPECIAL_PURPOSE_RANGES).toHaveLength(18);
+    expect(SPECIAL_PURPOSE_RANGES.filter((r) => r.family === 'ipv4')).toHaveLength(8);
+    expect(SPECIAL_PURPOSE_RANGES.filter((r) => r.family === 'ipv6')).toHaveLength(10);
+  });
+
+  it('a net.BlockList built from it blocks the first address of every range, the cloud metadata addresses, and an IPv4-mapped IPv6 form', () => {
+    const blockList = new BlockList();
+    for (const range of SPECIAL_PURPOSE_RANGES) {
+      blockList.addSubnet(range.address, range.prefix, range.family);
+    }
+    for (const range of SPECIAL_PURPOSE_RANGES) {
+      expect(blockList.check(range.address, range.family), `${range.address}/${range.prefix} (${range.family})`).toBe(true);
+    }
+    expect(blockList.check('169.254.169.254', 'ipv4')).toBe(true);
+    expect(blockList.check('fd00:ec2::254', 'ipv6')).toBe(true);
+    expect(blockList.check('::ffff:10.1.2.3', 'ipv6')).toBe(true);
+  });
+
+  it('does not block ordinary public addresses', () => {
+    const blockList = new BlockList();
+    for (const range of SPECIAL_PURPOSE_RANGES) {
+      blockList.addSubnet(range.address, range.prefix, range.family);
+    }
+    expect(blockList.check('8.8.8.8', 'ipv4')).toBe(false);
+    expect(blockList.check('1.1.1.1', 'ipv4')).toBe(false);
+    expect(blockList.check('172.32.0.1', 'ipv4')).toBe(false);
+    expect(blockList.check('100.128.0.1', 'ipv4')).toBe(false);
+    expect(blockList.check('11.0.0.1', 'ipv4')).toBe(false);
+    expect(blockList.check('2606:4700:4700::1111', 'ipv6')).toBe(false);
+  });
+
+  it('the generated forwarder script embeds the constant as a JSON literal (not an argv value)', () => {
+    const { forwarderScript } = buildTunnelScripts(baseConfig);
+    expect(forwarderScript).toContain(JSON.stringify(SPECIAL_PURPOSE_RANGES));
   });
 });
 
@@ -98,6 +140,7 @@ describe('buildTunnelScripts', () => {
       expect(forwarderScript).toContain("require('node:net')");
       expect(forwarderScript).toContain("require('node:fs')");
       expect(forwarderScript).toContain("require('node:url')");
+      expect(forwarderScript).toContain("require('node:dns')");
       expect(forwarderScript).not.toMatch(/require\(['"](?!node:)/);
     });
 

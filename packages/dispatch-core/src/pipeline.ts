@@ -2765,8 +2765,10 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
     // 11. Tunnel config (T26/D21) — the socket/relay/log all live under the
     // clone / run dir (never inside stage/land's view: they are
     // dispatch infrastructure, not worker output). web:true widens the
-    // forwarder's own destination policy (s5-rulings.md ruling 4) — the flag
-    // itself is the grant. Socket lives under the clone path (same
+    // forwarder's own destination policy to the public internet plus the
+    // run's granted set -- every other destination is resolved once and
+    // refused when it resolves to a special-purpose address (tunnel.ts's
+    // SPECIAL_PURPOSE_RANGES). Socket lives under the clone path (same
     // filesystem as everything else dispatch stages there).
     const tunnelSocketPath = join(clonePath, TUNNEL_SOCKET_NAME);
     const relayScriptPath = join(runDir, TUNNEL_RELAY_SCRIPT_NAME);
