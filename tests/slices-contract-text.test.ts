@@ -17,6 +17,31 @@ const PLANNER_SLICE_SIZE_SENTENCE =
   'Keep each work item small enough that one code review covers all its slices thoroughly; split a work item that is not into several work items.';
 const ORCHESTRATOR_SLICE_SIZE_SENTENCE =
   'A work item is small enough for one code review to cover all its slices thoroughly; a work item that is not goes back to planning, it is not split by you.';
+const WORK_ITEM_STANDARD = [
+  'A work item is one atomic unit of build work, not an initiative or a plan, and it leaves planning only when it meets this standard. Its acceptance criteria are focused, and each one names its check: a command, a test or a live proof, and the result it expects. It has at most four slices; work that needs more becomes several work items. A `## Success, failure, stop` section, directly after `## Objective`, states before anything runs what success, failure and stop mean for this work item, and the record\'s `type` field picks the definitions:',
+  '',
+  '- Build (`bug`, `feature`, `task`, `chore`, `docs`, `infra`, `migration`). Success: every acceptance criterion passes, each shown by the check it names; it does not restate the objective. Failure: evidence, named before the build, that shows the approach does not work, such as a live proof that still shows the bug after the merge. Stop: a fix-up limit, a budget or a time limit is reached, a change is needed outside the write scope, or a design decision is open. A work item whose acceptance criteria fix its result before it runs is a build, even when it carries a live proof.',
+  '- Investigation (`investigation`: work whose result is unknown until it runs, such as exploratory, undefined, live-capture or optimization work). Success: the question is answered with evidence, whichever way the answer goes. Failure: the method cannot answer the question. Stop: a budget written up front in numbers, such as runs, slices, hours or dollars. An investigation closes with an `## Outcome` section that says what it found and what follows; at its budget the agent writes that section and halts.',
+  '',
+  'A Stop is a pause, never a verdict. A red test, a review finding, a fix-up, a refused run or a reached limit is never a Failure: the work item halts, and the operator rules one of three things: continue, re-plan, or record a failure. An agent never turns a Stop into a Failure. When the Failure condition holds, shown by the evidence it names, the work item ends there: what follows is a new work item, or a change of direction that the operator rules, never more slices or more fix-ups on the failed work item.',
+].join('\n');
+const TEMPLATE_GUIDE_LINE =
+  '  Success, failure, stop — written before anything runs; the type field picks the definitions. Build (every type but investigation; work whose acceptance criteria fix its result before it runs stays a build, even with a live proof): Success, every acceptance criterion passes, each shown by the check it names; Failure, evidence named before the build that shows the approach does not work; Stop, a fix-up limit, budget or time limit is reached, a change is needed outside the write scope, or a design decision is open. Investigation (a result unknown until it runs): Success, the question is answered with evidence; Failure, the method cannot answer it; Stop, a budget written up front in numbers (runs, slices, hours or dollars), at which the agent writes what it found in an "## Outcome" section and halts. A Stop is a pause for the operator\'s ruling (continue, re-plan or record a failure), never a Failure. A failed work item ends in a new work item or a change of direction, never in more slices or fix-ups.';
+const TEMPLATE_SLICE_LIMIT_SENTENCE =
+  'A work item has at most four slices; work that needs more is several work items.';
+const TEMPLATE_ACCEPTANCE_LINE =
+  '  Acceptance  — testable criteria that define "done"; each names its check (a command, a test or a live proof) and the result it expects.';
+const TEMPLATE_SECTION = [
+  '## Objective',
+  '',
+  '## Success, failure, stop',
+  '',
+  '- Success: _build: every acceptance criterion passes, each shown by its check; investigation: the question is answered with evidence_',
+  '- Failure: _the evidence, named before the work runs, that shows the approach does not work; a reached limit is a Stop, never a Failure_',
+  '- Stop: _where work halts for the operator\'s ruling; an investigation names its budget up front, in numbers_',
+  '',
+  '## Scope',
+].join('\n') + '\n';
 
 function countOccurrences(haystack: string, needle: string): number {
   return haystack.split(needle).length - 1;
@@ -54,5 +79,26 @@ describe('slices contract text', () => {
   // Why: the slices are one build chain with one review, so the template must not call a slice a merge unit.
   it('no longer calls a slice a merge unit', () => {
     expect(templateText).not.toContain('merge units');
+  });
+
+  // Why: the planner must state the work-item standard once, after the slice-size sentence, directly before "## Each decision".
+  it('carries the work-item standard once, after the slice-size sentence, directly before "## Each decision"', () => {
+    expect(countOccurrences(plannerText, WORK_ITEM_STANDARD)).toBe(1);
+    expect(plannerText.indexOf(WORK_ITEM_STANDARD)).toBeGreaterThan(plannerText.indexOf(PLANNER_SLICE_SIZE_SENTENCE));
+    expect(countOccurrences(plannerText, WORK_ITEM_STANDARD + '\n\n## Each decision')).toBe(1);
+  });
+
+  // Why: the template body must carry the Success, failure, stop section exactly once, between Objective and Scope.
+  it('carries the Success, failure, stop section exactly once', () => {
+    expect(countOccurrences(templateText, TEMPLATE_SECTION)).toBe(1);
+  });
+
+  // Why: the authoring guide must describe the new section and the slice/acceptance changes so an author reads them before filling in the template.
+  it('describes the Success, failure, stop section and the slice/acceptance changes in the authoring guide', () => {
+    expect(templateText).toContain(
+      '  Objective   — 1-2 sentences: what this work accomplishes and why.\n' + TEMPLATE_GUIDE_LINE + '\n',
+    );
+    expect(countOccurrences(templateText, TEMPLATE_SLICE_LIMIT_SENTENCE + ' See the commented example below Notes.')).toBe(1);
+    expect(countOccurrences(templateText, TEMPLATE_ACCEPTANCE_LINE + '\n')).toBe(1);
   });
 });

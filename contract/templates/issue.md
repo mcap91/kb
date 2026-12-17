@@ -45,11 +45,12 @@ Optional frontmatter (add as needed):
 
 Body sections:
   Objective   — 1-2 sentences: what this work accomplishes and why.
+  Success, failure, stop — written before anything runs; the type field picks the definitions. Build (every type but investigation; work whose acceptance criteria fix its result before it runs stays a build, even with a live proof): Success, every acceptance criterion passes, each shown by the check it names; Failure, evidence named before the build that shows the approach does not work; Stop, a fix-up limit, budget or time limit is reached, a change is needed outside the write scope, or a design decision is open. Investigation (a result unknown until it runs): Success, the question is answered with evidence; Failure, the method cannot answer it; Stop, a budget written up front in numbers (runs, slices, hours or dollars), at which the agent writes what it found in an "## Outcome" section and halts. A Stop is a pause for the operator's ruling (continue, re-plan or record a failure), never a Failure. A failed work item ends in a new work item or a change of direction, never in more slices or fix-ups.
   Scope       — boundaries, approach, what's explicitly out of scope.
   Checklist   — add items as work progresses; not required at creation.
-  Acceptance  — testable criteria that define "done."
+  Acceptance  — testable criteria that define "done"; each names its check (a command, a test or a live proof) and the result it expects.
   Notes       — context, links, discussion. Optional.
-  Slices      — body table listing the work item's build units, one handoff per row; the slices are built as one chain, reviewed once and merged together; in a repo where dispatch is set up, every work item that will be built declares it, one row included; in a wiki-only repo it is optional. See the commented example below Notes.
+  Slices      — body table listing the work item's build units, one handoff per row; the slices are built as one chain, reviewed once and merged together; in a repo where dispatch is set up, every work item that will be built declares it, one row included; in a wiki-only repo it is optional. A work item has at most four slices; work that needs more is several work items. See the commented example below Notes.
   Resolutions — optional append-only body table of in-run decisions; see the commented
                 example below Notes. Rows are added as the work proceeds, never edited
                 or deleted.
@@ -61,6 +62,12 @@ Do NOT read other WK files for examples. This template is self-contained.
 -->
 
 ## Objective
+
+## Success, failure, stop
+
+- Success: _build: every acceptance criterion passes, each shown by its check; investigation: the question is answered with evidence_
+- Failure: _the evidence, named before the work runs, that shows the approach does not work; a reached limit is a Stop, never a Failure_
+- Stop: _where work halts for the operator's ruling; an investigation names its budget up front, in numbers_
 
 ## Scope
 

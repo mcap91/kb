@@ -26,6 +26,13 @@ In a repo where dispatch is set up, every work item that will be built declares 
 
 Keep each work item small enough that one code review covers all its slices thoroughly; split a work item that is not into several work items. A slice is one coherent unit that one worker builds, with its own acceptance and validation command; the slices of a work item are built as one chain and reviewed once.
 
+A work item is one atomic unit of build work, not an initiative or a plan, and it leaves planning only when it meets this standard. Its acceptance criteria are focused, and each one names its check: a command, a test or a live proof, and the result it expects. It has at most four slices; work that needs more becomes several work items. A `## Success, failure, stop` section, directly after `## Objective`, states before anything runs what success, failure and stop mean for this work item, and the record's `type` field picks the definitions:
+
+- Build (`bug`, `feature`, `task`, `chore`, `docs`, `infra`, `migration`). Success: every acceptance criterion passes, each shown by the check it names; it does not restate the objective. Failure: evidence, named before the build, that shows the approach does not work, such as a live proof that still shows the bug after the merge. Stop: a fix-up limit, a budget or a time limit is reached, a change is needed outside the write scope, or a design decision is open. A work item whose acceptance criteria fix its result before it runs is a build, even when it carries a live proof.
+- Investigation (`investigation`: work whose result is unknown until it runs, such as exploratory, undefined, live-capture or optimization work). Success: the question is answered with evidence, whichever way the answer goes. Failure: the method cannot answer the question. Stop: a budget written up front in numbers, such as runs, slices, hours or dollars. An investigation closes with an `## Outcome` section that says what it found and what follows; at its budget the agent writes that section and halts.
+
+A Stop is a pause, never a verdict. A red test, a review finding, a fix-up, a refused run or a reached limit is never a Failure: the work item halts, and the operator rules one of three things: continue, re-plan, or record a failure. An agent never turns a Stop into a Failure. When the Failure condition holds, shown by the evidence it names, the work item ends there: what follows is a new work item, or a change of direction that the operator rules, never more slices or more fix-ups on the failed work item.
+
 ## Each decision
 
 For a design choice, check one comparable system and cite it (file and function), or say plainly that none was found. Read a cited source's full text, never a summary of it.
