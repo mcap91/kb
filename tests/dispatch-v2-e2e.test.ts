@@ -1832,12 +1832,10 @@ describe('dispatch v2 e2e (fake-tier) — WK-0156 relay cleanup (mocked spawnIso
     }
   });
 
-  it('pi family (single-line execLines — no PROMPT=$(cat...) prefix line): worker line is backgrounded + trap-cleaned, not exec\'d', async () => {
+  it('pi family (no PROMPT=$(cat...) prefix line): worker line is backgrounded + trap-cleaned, not exec\'d', async () => {
     // setupS3Repo()'s own default backend/model (deepseek/openrouter) already
     // resolves to family "pi" — this covers a family whose execLines carry
-    // no `PROMPT=$(cat ...)` line at all, so the backgrounded worker
-    // invocation must land directly after the fixed preamble with nothing
-    // stray in between.
+    // no `PROMPT=$(cat ...)` line at all.
     const repoRoot = await setupS3Repo();
     const { getInnerScript } = mockSpawnIsolated(readFixtureFile('pi-output-vllm-qwen25.jsonl'));
     try {
@@ -1856,9 +1854,10 @@ describe('dispatch v2 e2e (fake-tier) — WK-0156 relay cleanup (mocked spawnIso
       const script = innerScript!;
       expectRelayCleanupWiring(script);
 
-      // No PROMPT=$(cat ...) prefix line for Pi — the worker invocation is
-      // the only execLines entry, so it must land directly after the fixed
-      // preamble (trap/sleep/[npm rebuild]) with nothing stray in between.
+      // No PROMPT=$(cat ...) prefix line for Pi — its execLines are the jail
+      // `export PATH=` line, then the worker line. This checks that the
+      // backgrounded worker line comes after the fixed preamble
+      // (trap/sleep/[npm rebuild]).
       expect(script).not.toContain('PROMPT=$(cat');
       const sleepIdx = script.indexOf('\nsleep 0.2\n');
       const workerPidIdx = script.indexOf('WORKER_PID=$!');
