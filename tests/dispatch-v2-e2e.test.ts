@@ -42,7 +42,7 @@ import { checkAdmission } from '../packages/dispatch-core/src/admission.js';
 import { getDefaultRegistry, resolveModel } from '../packages/dispatch-core/src/model-registry.js';
 import { assemblePrompt } from '../packages/dispatch-core/src/assemble.js';
 import { buildInvocation } from '../packages/dispatch-core/src/adapters/pi.js';
-import { buildJailArgs } from '../packages/dispatch-core/src/jail.js';
+import { buildJailArgs, type BwrapPlan } from '../packages/dispatch-core/src/jail.js';
 import {
   checkWriteScope,
   runStageScript,
@@ -1169,23 +1169,26 @@ function mockSpawnIsolated(fixtureContent: string): { getInnerScript: () => stri
  */
 function mockSpawnIsolatedCaptureSecrets(
   fixtureContent: string,
-  onMock?: () => void | Promise<void>,
+  onMock?: (plan: BwrapPlan) => void | Promise<void>,
 ): {
   getSecretValues: () => ReadonlyArray<{ name: string; value: string }> | undefined;
   getBwrapArgs: () => readonly string[] | undefined;
   getInjectedFiles: () => ReadonlyArray<{ content: string; dest: string; readOnly: boolean }> | undefined;
+  getSymlinks: () => ReadonlyArray<{ target: string; dest: string }> | undefined;
 } {
   let captured: ReadonlyArray<{ name: string; value: string }> | undefined;
   let capturedBwrapArgs: readonly string[] | undefined;
   let capturedInjectedFiles: ReadonlyArray<{ content: string; dest: string; readOnly: boolean }> | undefined;
+  let capturedSymlinks: ReadonlyArray<{ target: string; dest: string }> | undefined;
   vi.spyOn(spawnIsolatedModule, 'spawnIsolated').mockImplementation(async (plan, opts) => {
     captured = opts?.secretValues;
     capturedBwrapArgs = plan.bwrapArgs;
     capturedInjectedFiles = plan.injectedFiles;
+    capturedSymlinks = plan.symlinks;
     if (opts?.stdoutLogPath) {
       await writeFile(opts.stdoutLogPath, fixtureContent, 'utf8');
     }
-    if (onMock !== undefined) await onMock();
+    if (onMock !== undefined) await onMock(plan);
     return {
       ok: true,
       data: {
@@ -1203,6 +1206,7 @@ function mockSpawnIsolatedCaptureSecrets(
     getSecretValues: () => captured,
     getBwrapArgs: () => capturedBwrapArgs,
     getInjectedFiles: () => capturedInjectedFiles,
+    getSymlinks: () => capturedSymlinks,
   };
 }
 
@@ -2373,7 +2377,7 @@ describe('dispatch v2 e2e (fake-tier) — value-list secret scrubber wiring (moc
     }
   });
 
-  it('claude: reads ~/.claude/.credentials.json once, scrubs its leaves, and injects it read-only (no $HOME bind)', async () => {
+  it('claude: reads ~/.claude/.credentials.json once, scrubs its leaves, and symlinks a run-dir copy (no $HOME bind, no --ro-bind-data)', async () => {
     const home = process.env.HOME as string;
     const repoRoot = await setupS3Repo({
       backends: {
@@ -2383,8 +2387,14 @@ describe('dispatch v2 e2e (fake-tier) — value-list secret scrubber wiring (moc
         'claude-sonnet-5': { available_on: ['claude-saas'], model_id: 'claude-sonnet-5' },
       },
     });
-    const { getSecretValues, getBwrapArgs, getInjectedFiles } = mockSpawnIsolatedCaptureSecrets(
+    const credPath = join(home, PLANTED_CLAUDE_CREDENTIAL_PATH);
+    let copyContentAtSpawn: string | undefined;
+    const { getSecretValues, getBwrapArgs, getInjectedFiles, getSymlinks } = mockSpawnIsolatedCaptureSecrets(
       readFixtureFile('claude-p-output.txt'),
+      async (plan) => {
+        const symlink = plan.symlinks.find((s) => s.dest === credPath);
+        if (symlink) copyContentAtSpawn = await readFile(symlink.target, 'utf8');
+      },
     );
     stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
     try {
@@ -2398,7 +2408,6 @@ describe('dispatch v2 e2e (fake-tier) — value-list secret scrubber wiring (moc
       expect(result.ok).toBe(true);
       if (!result.ok) return;
 
-      const credPath = join(home, PLANTED_CLAUDE_CREDENTIAL_PATH);
       // The file's leaf is in the scrubber list under `<label>:<path>` --
       // the value list still covers the real refresh token too, even though
       // the jail never gets it.
@@ -2410,29 +2419,79 @@ describe('dispatch v2 e2e (fake-tier) — value-list secret scrubber wiring (moc
         name: '.claude/.credentials.json:claudeAiOauth.refreshToken',
         value: PLANTED_CLAUDE_REFRESH_TOKEN_VALUE,
       });
-      // The jail gets the COPY (refreshToken stripped), never the host bytes
-      // (a diagnosed staleness: the copy differs by design -- see the "bite"
-      // note in the handoff report). Materialized read-only via --ro-bind-data.
-      expect(getInjectedFiles() ?? []).toContainEqual(
-        expect.objectContaining({
-          content: PLANTED_CLAUDE_CREDENTIAL_JAIL_COPY_JSON,
-          dest: credPath,
-          readOnly: true,
-        }),
-      );
+      // No injected file carries the credential any more: the
+      // jail reaches it through a `--symlink` into the run's own login/
+      // folder instead.
       expect(getInjectedFiles() ?? []).not.toContainEqual(
-        expect.objectContaining({ content: PLANTED_CLAUDE_CREDENTIAL_JSON, dest: credPath }),
+        expect.objectContaining({ dest: credPath }),
       );
       const args = getBwrapArgs() ?? [];
-      const roBindDataIdx = args.indexOf('--ro-bind-data');
-      expect(roBindDataIdx).toBeGreaterThan(0);
-      expect(args[roBindDataIdx + 2]).toBe(credPath);
+      // No --ro-bind-data carries the credential (or anything else, in this run).
+      expect(args).not.toContain('--ro-bind-data');
+      // The bwrap args hold --symlink <runDir>/login/<basename> <credPath>.
+      const expectedCopyPath = join(result.data.runDir, 'login', '.credentials.json');
+      const symlinkIdx = args.indexOf('--symlink');
+      expect(symlinkIdx).toBeGreaterThan(-1);
+      expect(args[symlinkIdx + 1]).toBe(expectedCopyPath);
+      expect(args[symlinkIdx + 2]).toBe(credPath);
+      expect(getSymlinks() ?? []).toContainEqual({ target: expectedCopyPath, dest: credPath });
+      // At spawn time the copy held the COPY shape (refreshToken stripped),
+      // never the host bytes (a diagnosed staleness: the copy differs by
+      // design -- see the "bite" note in the handoff report).
+      expect(copyContentAtSpawn).toBe(PLANTED_CLAUDE_CREDENTIAL_JAIL_COPY_JSON);
       // Never a bind of the host credential path.
       for (let i = 0; i + 2 < args.length; i += 1) {
         if (args[i] === '--bind' || args[i] === '--ro-bind' || args[i] === '--ro-bind-try') {
           expect([args[i + 1], args[i + 2]]).not.toEqual([credPath, credPath]);
         }
       }
+      // After the run, the login folder is gone.
+      await expect(readFile(expectedCopyPath, 'utf8')).rejects.toThrow();
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('a worker that exits 1 still removes the login/ folder', async () => {
+    const repoRoot = await setupS3Repo({
+      backends: {
+        'claude-saas': { family: 'claude', base_url: null, api_key_env: null },
+      },
+      models: {
+        'claude-sonnet-5': { available_on: ['claude-saas'], model_id: 'claude-sonnet-5' },
+      },
+    });
+    vi.spyOn(spawnIsolatedModule, 'spawnIsolated').mockImplementation(async (_plan, opts) => {
+      if (opts?.stdoutLogPath) {
+        await writeFile(opts.stdoutLogPath, readFixtureFile('claude-p-output.txt'), 'utf8');
+      }
+      return {
+        ok: true,
+        data: {
+          stdout: '',
+          stderr: 'boom',
+          exitCode: 1,
+          signal: null,
+          truncated: false,
+          timedOut: false,
+          streamDrainTimedOut: false,
+        },
+      };
+    });
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-S3TEST.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+      });
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+
+      const runDir = await findRunDir(repoRoot);
+      await expect(readFile(join(runDir, 'login', '.credentials.json'), 'utf8')).rejects.toThrow();
     } finally {
       await rm(repoRoot, { recursive: true, force: true });
     }
@@ -2555,7 +2614,7 @@ describe('dispatch v2 e2e (fake-tier) — value-list secret scrubber wiring (moc
     }
   });
 
-  it('codex: injects ~/.codex/auth.json read-only and never mounts the host config.toml', async () => {
+  it('codex: symlinks ~/.codex/auth.json to a run-dir copy and never mounts the host config.toml', async () => {
     const home = process.env.HOME as string;
     const repoRoot = await setupS3Repo({
       backends: {
@@ -2565,8 +2624,14 @@ describe('dispatch v2 e2e (fake-tier) — value-list secret scrubber wiring (moc
         'gpt-5.5': { available_on: ['codex-saas'], model_id: 'gpt-5.5' },
       },
     });
-    const { getSecretValues, getInjectedFiles, getBwrapArgs } = mockSpawnIsolatedCaptureSecrets(
+    const authPath = join(home, PLANTED_CODEX_CREDENTIAL_PATH);
+    let copyContentAtSpawn: string | undefined;
+    const { getSecretValues, getInjectedFiles, getBwrapArgs, getSymlinks } = mockSpawnIsolatedCaptureSecrets(
       readFixtureFile('codex-exec-output-stream-json.jsonl'),
+      async (plan) => {
+        const symlink = plan.symlinks.find((s) => s.dest === authPath);
+        if (symlink) copyContentAtSpawn = await readFile(symlink.target, 'utf8');
+      },
     );
     stubToolchainProbes({ name: 'codex', path: '/usr/bin/codex' });
     try {
@@ -2580,7 +2645,6 @@ describe('dispatch v2 e2e (fake-tier) — value-list secret scrubber wiring (moc
       expect(result.ok).toBe(true);
       if (!result.ok) return;
 
-      const authPath = join(home, PLANTED_CODEX_CREDENTIAL_PATH);
       expect(getSecretValues() ?? []).toContainEqual({
         name: '.codex/auth.json:tokens.access_token',
         value: PLANTED_CODEX_CREDENTIAL_VALUE,
@@ -2592,23 +2656,28 @@ describe('dispatch v2 e2e (fake-tier) — value-list secret scrubber wiring (moc
         value: PLANTED_CODEX_REFRESH_TOKEN_VALUE,
       });
       const injected = getInjectedFiles() ?? [];
-      // The jail gets the COPY (refresh_token replaced by the placeholder),
-      // never the host bytes.
-      expect(injected).toContainEqual(
-        expect.objectContaining({
-          content: PLANTED_CODEX_CREDENTIAL_JAIL_COPY_JSON,
-          dest: authPath,
-          readOnly: true,
-        }),
-      );
-      expect(injected).not.toContainEqual(
-        expect.objectContaining({ content: PLANTED_CODEX_CREDENTIAL_JSON, dest: authPath }),
-      );
+      // No injected file carries the credential any more: the
+      // jail reaches it through a `--symlink` into the run's own login/
+      // folder instead.
+      expect(injected).not.toContainEqual(expect.objectContaining({ dest: authPath }));
+      const args = getBwrapArgs() ?? [];
+      // No --ro-bind-data carries the credential (or anything else, in this run).
+      expect(args).not.toContain('--ro-bind-data');
+      const expectedCopyPath = join(result.data.runDir, 'login', 'auth.json');
+      const symlinkIdx = args.indexOf('--symlink');
+      expect(symlinkIdx).toBeGreaterThan(-1);
+      expect(args[symlinkIdx + 1]).toBe(expectedCopyPath);
+      expect(args[symlinkIdx + 2]).toBe(authPath);
+      expect(getSymlinks() ?? []).toContainEqual({ target: expectedCopyPath, dest: authPath });
+      // At spawn time the copy held the COPY shape (refresh_token replaced
+      // by the placeholder), never the host bytes.
+      expect(copyContentAtSpawn).toBe(PLANTED_CODEX_CREDENTIAL_JAIL_COPY_JSON);
       // No codex plan references the host config.toml at all.
       expect(injected.some((f) => f.dest.endsWith('config.toml'))).toBe(false);
-      const args = getBwrapArgs() ?? [];
       expect(args.join('\n')).not.toContain('config.toml');
       expect(args).not.toContain(`${home}/.codex/config.toml`);
+      // After the run, the login folder is gone.
+      await expect(readFile(expectedCopyPath, 'utf8')).rejects.toThrow();
     } finally {
       await rm(repoRoot, { recursive: true, force: true });
     }

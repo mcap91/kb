@@ -25,10 +25,10 @@
  * (ELv2: design mirrored only, no chassis code copied).
  */
 import { spawn, type ChildProcess } from 'node:child_process';
-import { closeSync, constants as fsConstants, createReadStream, existsSync, openSync } from 'node:fs';
+import { closeSync, constants as fsConstants, createReadStream, existsSync, openSync, rmSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, readdir, readFile, readlink, realpath, writeFile } from 'node:fs/promises';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { chmod, lstat, mkdir, readdir, readFile, readlink, realpath, stat, writeFile } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import type { DispatchResult } from './errors.js';
@@ -115,6 +115,7 @@ import {
 } from './tunnel.js';
 import { probeBwrap, APPARMOR_REMEDIATION_TEXT, MISSING_BWRAP_TEXT } from './tier.js';
 import { extractRecoveryBlock, type RecoveryBlockEvidence } from './recovery-block.js';
+import { startLoginKeeper, writeLoginCopyAtomic, type LoginFileStat, type LoginKeeperFile } from './login-keeper.js';
 
 /** Re-exported for existing external imports (mountability.ts owns the definition, WK-0201 fix-up F2). */
 export { isMountableRoot };
@@ -1648,10 +1649,14 @@ export function buildJailPathExport(toolchain: ToolchainResolution, runtimeEnvPa
 
 /**
  * The `$HOME`-relative paths a family's CLI needs to reach its login. The
- * launch reads each once on the host and materializes the same bytes in the
- * jail read-only (`--ro-bind-data`) in every mode — `implement` included, so a
- * worker can never rewrite or refresh its own credential file. The host path
- * itself is never bind-mounted, so nothing else under `$HOME` is exposed.
+ * launch reads each once on the host, then writes a copy with
+ * its renewal credential stripped or replaced into the run's own
+ * `<runDir>/login/` folder and symlinks the file's jail path to that copy —
+ * never `--ro-bind-data`, and the host path itself is never bind-mounted, so
+ * nothing else under `$HOME` is exposed. A worker can read the copy but
+ * never write or replace it (the run dir is bound read-only); a login-keeper
+ * timer (login-keeper.ts) rewrites the copy within a second of each host
+ * renewal, for as long as the run is live.
  *
  * The family's fixed needs (the visibility wall):
  * - Claude: `~/.claude/.credentials.json` only.
@@ -2115,10 +2120,26 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
   // preflight, the clone or the worker). A missing or unreadable file fails
   // closed, naming the file, before any spawn; malformed JSON is caught by
   // buildSecretValueList below. Pi has no files, so this loop is empty for
-  // it. The bytes are stored here; step 12b-ii pushes them into
-  // `bwrapInjectedFiles` once that array exists, with no second read.
+  // it. The bytes are stored here; step 12b-ii writes the jail's login copy
+  // from them, with no second read.
+  //
+  // Each file's `stat` (inode, size, mtime in ms) is recorded right before
+  // this same read, next to the snapshot -- the login keeper's (step 13/14,
+  // login-keeper.ts) `baseline`, so a host change between this stat and this
+  // read costs that keeper one extra copy on its first tick, never a missed
+  // one.
   const credentialSnapshots: CredentialFileSnapshot[] = [];
+  const credentialBaselines: LoginFileStat[] = [];
   for (const file of credentialFiles) {
+    let statBeforeRead;
+    try {
+      statBeforeRead = await stat(file.path);
+    } catch {
+      return fail(
+        'CREDENTIAL_NOT_CONFIGURED',
+        `Credential file "${file.path}" is not readable; cannot configure the run.`,
+      );
+    }
     let bytes: string;
     try {
       bytes = await readFile(file.path, 'utf8');
@@ -2129,6 +2150,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       );
     }
     credentialSnapshots.push({ label: file.label, bytes });
+    credentialBaselines.push({ ino: statBeforeRead.ino, size: statBeforeRead.size, mtimeMs: statBeforeRead.mtimeMs });
 
     // A claude or codex run authenticating with the host login file (no
     // api_key_env) is refused here when that login's end time falls before
@@ -2161,6 +2183,34 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
   } catch (err) {
     return fail('PIPELINE_FAILED', `Failed to create run dir: ${runDir}`, err);
   }
+
+  // The run's login copy folder (step 12b-ii below materializes
+  // it; the keeper, step 13/14, keeps it current). `loginKeeper` is declared
+  // here, before the big `try` below whose `finally` is this function's
+  // OUTER `finally`, so that `finally` can reach it; `removeLoginDir` is a
+  // standalone closure (needs only `loginDir`, already in scope) called from
+  // three places -- the `finally` that stops the forwarder, `runCancelCleanup`
+  // below, and the outer `finally` -- each a no-op once an earlier one has
+  // already run.
+  const loginDir = join(runDir, 'login');
+  let loginKeeper: { stop(): Promise<void> } | undefined;
+  // Synchronous (unlike every other cleanup in this function): called from
+  // the hot finally around `spawnIsolated` (below), where a real async fs
+  // call would yield to the event loop and let a `latch()` racing in from a
+  // SIGTERM land between `cancelPhase`'s assignment and the `cancelStarted`
+  // check right after it (`cancelPhase = spawnData.timedOut ? 'salvaging' :
+  // 'done'`, a few lines below, which already guards against losing a
+  // salvage to a late cancel). `rmSync` on a small, at most
+  // few-file directory costs microseconds; never worth that race.
+  const removeLoginDir = (): void => {
+    try {
+      rmSync(loginDir, { recursive: true, force: true });
+    } catch (err) {
+      process.stderr.write(
+        `[login-keeper] warning: could not remove ${loginDir}: ${err instanceof Error ? err.message : String(err)}\n`,
+      );
+    }
+  };
 
   // 4. Run preflight (if enabled) — gate BEFORE any clone/jail work is done.
   // This is the T27 diagnostic leg (host-setup remediation text + the Pi
@@ -2359,6 +2409,13 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
   const runCancelCleanup = (): Promise<void> => {
     if (cancelCleanupPromise === null) {
       cancelCleanupPromise = (async (): Promise<void> => {
+        // Stop the login keeper (so it cannot rewrite the copy
+        // mid-teardown) and remove its folder before the forwarder stop/scrub
+        // below -- belt + suspenders with the spawn `finally` and the outer
+        // `finally`, each a no-op once an earlier one already ran.
+        await loginKeeper?.stop();
+        loginKeeper = undefined;
+        removeLoginDir();
         const forwarder = forwarderChild;
         if (forwarder !== null && forwarder.pid !== undefined && forwarder.exitCode === null && forwarder.signalCode === null) {
           try {
@@ -2862,18 +2919,42 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
     // preflight, the clone or the worker). The jail never gets those exact
     // bytes: each family's `LoginFileRule.jailCopy` (credentials.ts,
     // adapters/claude.ts, adapters/codex.ts) strips or replaces the login's
-    // renewal credential first, so the file materialized in the jail
-    // (`--ro-bind-data`, via the injected file's readOnly flag, never
-    // bind-mounted from `$HOME`) carries nothing a worker could renew with.
-    // The value list just built above still comes from the real host bytes,
-    // so the real renewal credential is still scrubbed from worker output.
+    // renewal credential first, so the copy written into `<runDir>/login/`
+    // (reached by a `--symlink` from the login file's jail path,
+    // never `--ro-bind-data`, and never bind-mounted from `$HOME`; the run
+    // dir is already bound read-only into the jail at step 13a) carries
+    // nothing a worker could renew with. The value list just built above
+    // still comes from the real host bytes, so the real renewal credential
+    // is still scrubbed from worker output. The keeper started below (step
+    // 13/14, login-keeper.ts) rewrites this copy within a second of each
+    // host renewal, for as long as the run is live.
+    const symlinks: Array<{ target: string; dest: string }> = [];
+    const loginKeeperFiles: LoginKeeperFile[] = [];
+    if (credentialFiles.length > 0) {
+      try {
+        await mkdir(loginDir, { recursive: true, mode: 0o700 });
+        await chmod(loginDir, 0o700);
+      } catch (err) {
+        return fail('PIPELINE_FAILED', `Failed to create login dir: ${loginDir}`, err);
+      }
+    }
     for (let i = 0; i < credentialFiles.length; i += 1) {
-      const file = credentialFiles[i];
-      const snapshot = credentialSnapshots[i];
+      const file = credentialFiles[i]!;
+      const snapshot = credentialSnapshots[i]!;
+      const baseline = credentialBaselines[i]!;
       const bytesText = typeof snapshot.bytes === 'string' ? snapshot.bytes : snapshot.bytes.toString('utf8');
       const loginRule = LOGIN_RULE_BY_FAMILY[model.family];
       const content = loginRule ? JSON.stringify(loginRule.jailCopy(JSON.parse(bytesText))) : bytesText;
-      bwrapInjectedFiles.push({ content, dest: file.path, readOnly: true });
+      const copyPath = join(loginDir, basename(file.path));
+      try {
+        await writeLoginCopyAtomic(copyPath, content);
+      } catch (err) {
+        return fail('PIPELINE_FAILED', `Failed to write login copy: ${copyPath}`, err);
+      }
+      symlinks.push({ target: copyPath, dest: file.path });
+      if (loginRule) {
+        loginKeeperFiles.push({ hostPath: file.path, copyPath, label: file.label, rule: loginRule, baseline });
+      }
     }
     const proxyUrl = `http://127.0.0.1:${TUNNEL_RELAY_PORT}`;
     const baseWorkerEnv: Record<string, string> = {
@@ -2956,6 +3037,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       command: ['bash', '-c', innerScript],
       env: workerEnv,
       injectedFiles: bwrapInjectedFiles,
+      symlinks,
     });
 
     // 12e. Pre-jail: lockfile-gated `npm ci --ignore-scripts` (s5-rulings.md
@@ -3092,6 +3174,17 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
     cancelPhase = 'running';
     let spawnData: SpawnResult;
     try {
+      // Start the login keeper so the jail's login copy is
+      // already current when the worker starts; it keeps rewriting it on a
+      // timer (within a second of a host renewal) until the `finally` below
+      // stops it.
+      if (loginKeeperFiles.length > 0) {
+        loginKeeper = await startLoginKeeper({
+          files: loginKeeperFiles,
+          secretValues: ctx.secretValues,
+          logPath: join(runDir, 'login-keeper.log'),
+        });
+      }
       logVerbose(verbose, `invoking ${canonicalModel} via bwrap+pi`);
       const spawnResult = await spawnIsolated(plan, {
         timeoutMs: effectiveTimeoutMs,
@@ -3107,17 +3200,29 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       }
       spawnData = spawnResult.data;
       lastSpawnResult = spawnData;
+      // The spawn call has returned: `done` unless the watchdog fired, in
+      // which case `salvaging` (so a stop in the window before the kill
+      // helper below actually runs — the forwarder wait, the export-mount
+      // scan, the worker-output.log read — cannot latch `done` and lose the
+      // salvage). Set HERE, inside the try, still in the same synchronous
+      // stretch as `spawnIsolated`'s own resolution — a `setImmediate`-level
+      // stop landing right after that resolution must see this already
+      // flipped; the `finally` below now does real async work (the login
+      // keeper) that a later assignment would have to wait behind.
+      cancelPhase = spawnData.timedOut ? 'salvaging' : 'done';
+      resolveWorkerSettled();
     } finally {
-      // Post-jail: stop the host-side forwarder — nothing else reaps it,
-      // since it runs outside bwrap and --die-with-parent doesn't reach it.
+      // Post-jail: stop the login keeper (it must not rewrite the copy once
+      // the worker that reads it is gone) and remove its run-dir folder --
+      // belt + suspenders with `runCancelCleanup` and the outer `finally`
+      // below, each a no-op once an earlier one already ran -- then stop the
+      // host-side forwarder: nothing else reaps it, since it runs outside
+      // bwrap and --die-with-parent doesn't reach it.
+      await loginKeeper?.stop();
+      loginKeeper = undefined;
+      removeLoginDir();
       forwarder.kill();
     }
-    // The spawn call has returned: `done` unless the watchdog fired, in which
-    // case `salvaging` (so a stop in the window before the kill helper below
-    // actually runs — the forwarder wait, the export-mount scan, the
-    // worker-output.log read — cannot latch `done` and lose the salvage).
-    cancelPhase = spawnData.timedOut ? 'salvaging' : 'done';
-    resolveWorkerSettled();
 
     // A cancel landed before or while the worker was running (`cancelStarted`
     // set by the handle's `latch()`), or the spawn result itself reports
@@ -3805,6 +3910,13 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       process.stderr.write(`[secret-scrub] warning: cancel cleanup failed: ${err instanceof Error ? err.message : String(err)}\n`);
       return undefined;
     });
+    // Belt + suspenders with the spawn `finally` and
+    // `runCancelCleanup` (already reached via `cancelHandle.cleanup()` just
+    // above on every path this run could have taken) — a no-op once the
+    // keeper has already stopped and the login folder is already gone.
+    await loginKeeper?.stop();
+    loginKeeper = undefined;
+    removeLoginDir();
     // 21. Remove clone — best-effort; clone.ts's 24h orphan sweep is the
     // safety net if this itself fails to run (never rejects, but belt+suspenders).
     // Skipped when `keepClone` is set (a `teardownExhausted`

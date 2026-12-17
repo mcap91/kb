@@ -260,6 +260,45 @@ describe('createSecretScrubber / scrubText', () => {
       'a 15-char value is short',
     );
   });
+
+  // The login keeper appends to the run's live secretValues array
+  // after a scrubber over it already exists (spawn-isolated.ts creates its
+  // scrubbers once, at launch) -- these prove createSecretScrubber keeps
+  // matching a list that grows in place after creation, including when it
+  // started empty.
+  it('redacts a value added to the list after the scrubber was created, including when the list started empty', () => {
+    const value = 'grown-after-creation-value-0123456789';
+    const list: SecretValue[] = [];
+    const scrubber = createSecretScrubber(list);
+    // Before the value exists in the list, its bytes pass through unchanged.
+    expect(scrubber.push(Buffer.from(`before ${value} `, 'utf8')).toString('utf8')).toBe(`before ${value} `);
+    expect(scrubber.flush().length).toBe(0);
+
+    list.push({ name: 'GROWN', value });
+    const out = Buffer.concat([
+      scrubber.push(Buffer.from(`after ${value} tail`, 'utf8')),
+      scrubber.flush(),
+    ]).toString('utf8');
+    expect(out).toBe(`after [REDACTED:GROWN] tail`);
+  });
+
+  it('redacts a value split across two pushes made after the list grew', () => {
+    const value = 'grown-split-boundary-value-0123456789';
+    const list: SecretValue[] = [];
+    const scrubber = createSecretScrubber(list);
+    scrubber.push(Buffer.from('priming push, no match yet', 'utf8'));
+    list.push({ name: 'SPLIT', value });
+
+    const bytes = Buffer.from(value, 'utf8');
+    const mid = Math.floor(bytes.length / 2);
+    const out = Buffer.concat([
+      scrubber.push(bytes.subarray(0, mid)),
+      scrubber.push(bytes.subarray(mid)),
+      scrubber.flush(),
+    ]).toString('utf8');
+    expect(out).toContain('[REDACTED:SPLIT]');
+    expect(out).not.toContain(value);
+  });
 });
 
 // ---------------------------------------------------------------------------

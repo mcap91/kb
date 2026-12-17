@@ -84,6 +84,11 @@
  *   15. --chdir <cwd>
  *   16. --                            terminates bwrap's own argv; the
  *                                      caller appends the worker invocation
+ *
+ * `buildBwrapPlan` additionally renders, between step 14 and step 15: the
+ * injected-file args (`--file`/`--ro-bind-data` per `BwrapInjectedFile`), then
+ * `opts.symlinks` as `--symlink <target> <dest>` -- the jail path of a login
+ * file pointing at its run-dir copy, among other uses.
  */
 import { existsSync, lstatSync, realpathSync, statSync } from 'node:fs';
 
@@ -407,8 +412,9 @@ function buildJailPlanSteps(opts: JailOpts): JailPlanSteps {
   // on). This is the only protection a host-validation jail has (no
   // write_scope, whole clone rw per step 7-8 above) and the backstop for
   // every worker jail regardless of its write_scope shape. Only the injected-
-  // file args (`--file` jail-`/tmp` destinations and `--ro-bind-data`
-  // credential snapshots) and `--chdir` follow it -- a tracked
+  // file args (`--file`/`--ro-bind-data` jail-`/tmp` destinations), any
+  // `--symlink` args (e.g. a login file's jail path pointing at its run-dir
+  // copy), and `--chdir` follow it -- a tracked
   // symlink such as `.claude -> .git` cannot overlay this bind because the
   // mask above already landed first and this is unconditional and last.
   bind('ro-bind', `${opts.clonePath}/.git`, `${opts.clonePath}/.git`);
@@ -479,9 +485,11 @@ export interface BwrapMount {
  *
  * `--ro-bind-data FD DEST` is the read-only twin (captured against bubblewrap
  * 0.9.0 on this host, 2026-11-18): it materializes the same bytes and a write
- * to DEST fails "Read-only file system". Credential snapshots use it so the
- * worker's CLI can read its login while every mode — `implement` included —
- * leaves the file unwritable.
+ * to DEST fails "Read-only file system". No credential uses it -- a login
+ * file reaches the jail via a `--symlink` into the
+ * run dir's read-only `login/` folder instead, so its copy can be rewritten
+ * on the host without re-materializing anything in the jail) -- this stays
+ * available for any other injected file that must be unwritable in the jail.
  */
 export interface BwrapInjectedFile {
   /** fd bwrap reads from — 3, 4, 5, ... in declaration order (0-2 are reserved for the child's own stdio). Assigned by `buildBwrapPlan`; `spawnIsolated` wires a pipe at this same stdio index. */
@@ -490,7 +498,7 @@ export interface BwrapInjectedFile {
   dest: string;
   /** File content to materialize at dest. */
   content: string;
-  /** When true, bwrap materializes the file read-only (`--ro-bind-data`) instead of writable (`--file`). Set for credential snapshots; every other injected file stays writable so the worker can rewrite it. */
+  /** When true, bwrap materializes the file read-only (`--ro-bind-data`) instead of writable (`--file`). No injected file sets this (a login file reaches the jail via a `--symlink` into the run dir instead, not an injected file); the option stays for any future caller that needs an unwritable injected file. */
   readOnly: boolean;
 }
 
@@ -516,6 +524,8 @@ export interface BwrapPlan {
   mounts: readonly BwrapMount[];
   /** Files bwrap materializes inside the jail via `--file` (already reflected in `bwrapArgs`); `spawnIsolated` reads this to wire the matching pipes. */
   injectedFiles: readonly BwrapInjectedFile[];
+  /** Symlinks bwrap creates inside the jail via `--symlink` (already reflected in `bwrapArgs`); `opts.symlinks` verbatim, for diagnostics/provenance. */
+  symlinks: ReadonlyArray<{ target: string; dest: string }>;
   /** Environment for the spawned bwrap process itself (`child_process.spawn`'s `env`) — NOT in-jail `--setenv`; bwrap's default env passthrough hands it to the sandboxed child, which is why `spawnIsolated` composes it from env-policy's allowlist-minted, deny-filtered base (D6 component 9; WK-0297/WK-0298) before layering this plan's `env` on top. */
   env: Record<string, string>;
   /** Working directory inside the jail (mirrors the `--chdir` argument already baked into `bwrapArgs`). */
@@ -529,8 +539,14 @@ export interface BuildBwrapPlanOpts extends JailOpts {
   command: string[];
   /** Environment for the spawned bwrap process (`child_process.spawn`'s `env`). Defaults to `{}`. */
   env?: Record<string, string>;
-  /** Files to materialize inside the jail via bwrap `--file` (e.g. models.json under the worker's tmpfs config dir), or `--ro-bind-data` when `readOnly` is true (credential snapshots). fd numbers are assigned here, in array order, starting at 3. */
+  /** Files to materialize inside the jail via bwrap `--file` (e.g. models.json under the worker's tmpfs config dir), or `--ro-bind-data` when `readOnly` is true. fd numbers are assigned here, in array order, starting at 3. */
   injectedFiles?: ReadonlyArray<{ content: string; dest: string; readOnly?: boolean }>;
+  /** Symlinks to create inside the jail, rendered as `--symlink <target> <dest>`
+   *  right after the injected-file args and before `--chdir`: a
+   *  login file's jail path (`dest`) pointing at its read-only run-dir copy
+   *  (`target`), so a host renewal of the login reaches the jail without
+   *  re-materializing anything bwrap-side. */
+  symlinks?: ReadonlyArray<{ target: string; dest: string }>;
 }
 
 /**
@@ -548,15 +564,19 @@ export function buildBwrapPlan(opts: BuildBwrapPlanOpts): BwrapPlan {
     content: f.content,
     readOnly: f.readOnly === true,
   }));
-  // --file/--ro-bind-data are bwrap OPTIONS (parsed like --bind etc.), so
-  // they must land before the `--` terminator — after it, tokens belong to
-  // the worker's own argv instead of bwrap.
+  // --file/--ro-bind-data/--symlink are bwrap OPTIONS (parsed like --bind
+  // etc.), so they must land before the `--` terminator — after it, tokens
+  // belong to the worker's own argv instead of bwrap.
   const fileArgv = injectedFiles.flatMap((f) => [f.readOnly ? '--ro-bind-data' : '--file', String(f.fd), f.dest]);
+  const symlinkArgv = (opts.symlinks ?? []).flatMap((s) => ['--symlink', s.target, s.dest]);
+
+  const symlinks = (opts.symlinks ?? []).map((s) => ({ target: s.target, dest: s.dest }));
 
   return {
-    bwrapArgs: [...mountArgv, ...fileArgv, '--chdir', cwd, '--', ...opts.command],
+    bwrapArgs: [...mountArgv, ...fileArgv, ...symlinkArgv, '--chdir', cwd, '--', ...opts.command],
     mounts,
     injectedFiles,
+    symlinks,
     env: { ...(opts.env ?? {}) },
     cwd,
     command: [...opts.command],
