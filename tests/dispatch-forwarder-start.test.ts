@@ -12,6 +12,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync, type ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -51,6 +52,7 @@ vi.mock('node:child_process', async (importOriginal) => {
 });
 
 import { runDispatch } from '../packages/dispatch-core/src/pipeline.js';
+import { getRunDir } from '../packages/dispatch-core/src/paths.js';
 import * as spawnIsolatedModule from '../packages/dispatch-core/src/spawn-isolated.js';
 import * as deliveryModule from '../packages/dispatch-core/src/delivery.js';
 import { slicesSection } from './helpers/slice-fixture.js';
@@ -188,5 +190,134 @@ describe('forwarder start failure stops the run before the worker spawns', () =>
     expect(result.message).toContain('exit code 1');
     expect(spawnIsolatedSpy).not.toHaveBeenCalled();
     expect(runStageScriptSpy).not.toHaveBeenCalled();
+  }, 20_000);
+});
+
+// ---------------------------------------------------------------------------
+// A forwarder that fails to start must still remove the run's
+// `login/` folder — the folder is written (step 12b-ii) BEFORE the forwarder
+// is ever spawned (step 12f), so a claude/codex run that never reaches the
+// worker still has one to clean up.
+// ---------------------------------------------------------------------------
+
+async function setupClaudeRepo(home: string): Promise<string> {
+  const repoRoot = await mkdtemp(join(tmpdir(), 'kb-fwdstart-claude-'));
+  execFileSync('git', ['init'], { cwd: repoRoot });
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoRoot });
+  execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: repoRoot });
+
+  const hoContent = `---
+id: HO-FWDSTARTCLAUDE
+title: Forwarder start-failure fixture (claude, login dir removal)
+mode: implement
+write_scope: ["src/"]
+base_ref: null
+web: false
+credentials: []
+data_mounts: []
+read_first: []
+vars: []
+work_item: WK-9162
+slice: s1
+acceptance:
+  - "AC-1: placeholder -- the worker is never reached"
+validation: ["true"]
+status: draft
+---
+
+## Task
+Placeholder fixture. The forwarder fail-closed branch returns before any
+worker invocation, so this body is never read by a real worker.
+`;
+  await mkdir(join(repoRoot, 'wiki', 'handoffs'), { recursive: true });
+  await writeFile(join(repoRoot, 'wiki', 'handoffs', 'HO-FWDSTARTCLAUDE.md'), hoContent, 'utf8');
+  await writeFile(join(repoRoot, 'README.md'), 'kb-fwdstart-claude-fixture\n', 'utf8');
+
+  await mkdir(join(repoRoot, 'wiki', 'issues'), { recursive: true });
+  await writeFile(
+    join(repoRoot, 'wiki', 'issues', 'WK-9162.md'),
+    `---\nid: "WK-9162"\ntitle: "Fixture WK"\nstatus: todo\ninitiative: IN-9162\n---\n\n# WK-9162: Fixture\n\n${slicesSection()}`,
+    'utf8',
+  );
+  await mkdir(join(repoRoot, 'wiki', 'initiatives'), { recursive: true });
+  await writeFile(
+    join(repoRoot, 'wiki', 'initiatives', 'IN-9162.md'),
+    '---\nid: "IN-9162"\ntitle: "Fixture initiative"\nstatus: todo\n---\n\n# IN-9162: Fixture\n',
+    'utf8',
+  );
+
+  await mkdir(join(repoRoot, 'wiki', '.dispatch'), { recursive: true });
+  const models = { 'claude-sonnet-5': { available_on: ['claude-saas'], model_id: 'claude-sonnet-5' } };
+  const backends = { 'claude-saas': { family: 'claude', base_url: null, api_key_env: null } };
+  const profiles = { schema_version: 1 };
+  await writeFile(join(repoRoot, 'wiki', '.dispatch', 'models.json'), JSON.stringify(models, null, 2), 'utf8');
+  await writeFile(join(repoRoot, 'wiki', '.dispatch', 'backends.json'), JSON.stringify(backends, null, 2), 'utf8');
+  await writeFile(join(repoRoot, 'wiki', '.dispatch', 'profiles.json'), JSON.stringify(profiles, null, 2), 'utf8');
+  await writeHostConfig({ backends: { 'claude-saas': null } });
+
+  await mkdir(join(home, '.claude'), { recursive: true });
+  await writeFile(
+    join(home, '.claude', '.credentials.json'),
+    JSON.stringify({ claudeAiOauth: { accessToken: 'planted-fwdstart-access-0123456789', refreshToken: 'planted-fwdstart-refresh-0123456789' } }),
+    'utf8',
+  );
+
+  execFileSync('git', ['add', '-A'], { cwd: repoRoot });
+  execFileSync('git', ['commit', '-m', 'initial commit'], { cwd: repoRoot });
+
+  const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot }).toString().trim();
+  const hoPath = join(repoRoot, 'wiki', 'handoffs', 'HO-FWDSTARTCLAUDE.md');
+  const stamped = (await readFile(hoPath, 'utf8')).replace('base_ref: null\n', `base_ref: null\nbase_sha: "${head}"\n`);
+  await writeFile(hoPath, stamped, 'utf8');
+  execFileSync('git', ['add', '-A'], { cwd: repoRoot });
+  execFileSync('git', ['commit', '-m', 'stamp'], { cwd: repoRoot });
+
+  return repoRoot;
+}
+
+describe('forwarder start failure removes the login/ folder', () => {
+  let repoRoot: string | undefined;
+  let savedHome: string | undefined;
+  let home: string | undefined;
+
+  beforeEach(async () => {
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    savedHome = process.env.HOME;
+    home = await mkdtemp(join(tmpdir(), 'kb-fwdstart-claude-home-'));
+    process.env.HOME = home;
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    if (repoRoot) await rm(repoRoot, { recursive: true, force: true });
+    repoRoot = undefined;
+    process.env.HOME = savedHome;
+    if (home) await rm(home, { recursive: true, force: true });
+    home = undefined;
+  });
+
+  it('a forwarder that fails to start still removes the login/ folder the pipeline already wrote', async () => {
+    childControl.behavior = 'error';
+    repoRoot = await setupClaudeRepo(home!);
+    vi.spyOn(spawnIsolatedModule, 'spawnIsolated').mockImplementation(async () => ({
+      ok: true,
+      data: { stdout: '', stderr: '', exitCode: 0, signal: null, truncated: false, timedOut: false, streamDrainTimedOut: false },
+    }));
+    const runId = `RUN-${randomUUID()}`;
+    const result = await runDispatch({
+      dir: repoRoot,
+      handoff: 'wiki/handoffs/HO-FWDSTARTCLAUDE.md',
+      model: 'claude-sonnet-5',
+      backend: 'claude-saas',
+      preflight: false,
+      runId,
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('PIPELINE_FAILED');
+    expect(result.message).toContain('Tunnel forwarder failed to start');
+
+    const runDir = getRunDir(repoRoot, 'HO-FWDSTARTCLAUDE', runId);
+    await expect(readFile(join(runDir, 'login', '.credentials.json'), 'utf8')).rejects.toThrow();
   }, 20_000);
 });

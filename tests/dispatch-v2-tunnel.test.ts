@@ -373,14 +373,12 @@ describe('buildAllowedHosts', () => {
     ]);
   });
 
-  it('codex: every vendor host, each on port 443', () => {
+  it('codex: every vendor host, each on port 443, and no auth.openai.com (the renewal host a jailed worker must never reach)', () => {
     const model = makeAllowedHostsModel({ family: 'codex', baseUrl: null });
-    expect(buildAllowedHosts(model, makeCredentialResolution())).toEqual([
-      'api.openai.com:443',
-      'auth.openai.com:443',
-      'chatgpt.com:443',
-      'ab.chatgpt.com:443',
-    ]);
+    const hosts = buildAllowedHosts(model, makeCredentialResolution());
+    expect(hosts).toEqual(['api.openai.com:443', 'chatgpt.com:443', 'ab.chatgpt.com:443']);
+    expect(hosts).not.toContain('auth.openai.com:443');
+    expect(hosts).toContain('chatgpt.com:443');
   });
 
   it('credential entries: a portless entry gets :443 appended, a ported entry is kept as written, both after the family entries', () => {

@@ -671,6 +671,33 @@ describe('buildBwrapPlan — injectedFiles', () => {
     expect(plan.bwrapArgs).toEqual(expect.arrayContaining(['--ro-bind-data', '3', dest]));
     expect(plan.bwrapArgs).not.toContain('--file');
   });
+
+  it('the symlinks option renders --symlink <target> <dest> after the injected files', () => {
+    const dest = `${clonePath}/tmp/.claude/.credentials.json`;
+    const injectedFiles = [{ content: '{"a":1}', dest: `${clonePath}/tmp/.pi-agent/models.json` }];
+    const target = '/run/kb/login/.credentials.json';
+    const plan = buildBwrapPlan({
+      clonePath,
+      command: ['claude'],
+      injectedFiles,
+      symlinks: [{ target, dest }],
+    });
+
+    expect(plan.symlinks).toEqual([{ target, dest }]);
+    const fileIdx = plan.bwrapArgs.indexOf('--file');
+    const symlinkIdx = plan.bwrapArgs.indexOf('--symlink');
+    expect(fileIdx).toBeGreaterThan(-1);
+    expect(symlinkIdx).toBeGreaterThan(fileIdx);
+    expect(plan.bwrapArgs.slice(symlinkIdx, symlinkIdx + 3)).toEqual(['--symlink', target, dest]);
+    // Still before --chdir/--.
+    expect(plan.bwrapArgs.indexOf('--chdir')).toBeGreaterThan(symlinkIdx);
+  });
+
+  it('defaults symlinks to [] and emits no --symlink token when none are given', () => {
+    const plan = buildBwrapPlan({ clonePath, command: ['pi'] });
+    expect(plan.symlinks).toEqual([]);
+    expect(plan.bwrapArgs).not.toContain('--symlink');
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -913,10 +940,10 @@ describe('buildBwrapPlan — no trailing bare "--"', () => {
 // tests build the opts each family WOULD receive, per the evidence captured
 // for this wave: pi/codex/claude CLIs live under ~/.npm-global-wsl/ (under
 // $HOME — needs an exact toolchainPaths leaf). No family gets a $HOME
-// credential bind any more: each credential file reaches the jail as a
-// read-only injected file (pipeline.ts `buildAuthLeafBinds` + jail.ts's
-// `--ro-bind-data`), never as a mount — and these tests assert
-// buildJailArgs/buildBwrapPlan render no such bind.
+// credential bind any more: each credential file's jail path (pipeline.ts
+// `buildAuthLeafBinds`) is a `--symlink` into the run's own `<runDir>/login/`
+// folder, never a mount sourced from $HOME — and these tests
+// assert buildJailArgs/buildBwrapPlan render no such mount.
 // ---------------------------------------------------------------------------
 
 describe('DEC-0011 visibility wall assertions (WK-0103)', () => {
@@ -941,13 +968,13 @@ describe('DEC-0011 visibility wall assertions (WK-0103)', () => {
     }
   });
 
-  it('2. no family plan mounts any $HOME path: credentials arrive as read-only injected files, never binds', () => {
+  it('2. no family plan mounts any $HOME path: credentials arrive via a run-dir symlink, never a bind', () => {
     // No toolchainPaths: isolates the property under test (the toolchain
     // leaf exemption is proven separately by test 4). jail.ts has no family
     // notion, so one representative plan per family/mode group proves it:
-    // no mount is ever sourced from $HOME — the credential file is
-    // materialized by bwrap `--ro-bind-data`, an injected file, not a mount
-    // (proven directly in the buildAuthLeafBinds test below).
+    // no mount is ever sourced from $HOME — the credential file's jail path
+    // is a `--symlink` into `<runDir>/login/` instead (pipeline.ts), not a
+    // mount (proven directly in the buildAuthLeafBinds test below).
     for (const mode of ['implement', 'code_review']) {
       const { mounts } = buildBwrapPlan({ clonePath, mode, command: ['agent'] });
       const homeSrcs = mounts

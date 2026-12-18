@@ -70,6 +70,7 @@ const fakePlan: BwrapPlan = {
   bwrapArgs: ['--dummy'],
   mounts: [],
   injectedFiles: [],
+  symlinks: [],
   env: {},
   cwd: '/tmp',
   command: ['worker'],

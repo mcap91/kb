@@ -49,6 +49,90 @@ import type { DispatchResult } from '../errors.js';
 import { ok } from '../errors.js';
 import type { ResolvedModel } from '../model-registry.js';
 import { normalizeRawTokenCounts, type WorkerUsageDetail } from '../capture.js';
+import type { LoginFileRule } from '../credentials.js';
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+/** Deep-clone a JSON-shaped value; never throws, never mutates its argument. */
+function cloneJsonValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(cloneJsonValue);
+  if (isRecord(value)) {
+    const out: Record<string, unknown> = {};
+    for (const [key, child] of Object.entries(value)) out[key] = cloneJsonValue(child);
+    return out;
+  }
+  return value;
+}
+
+/**
+ * Codex's login-end time: `tokens.access_token` is a JWT whose middle
+ * (second) dot-separated part, base64url-decoded and parsed as JSON, holds
+ * a finite numeric `exp` (seconds since epoch); any other shape -- not a
+ * string, not three dot-separated parts, not base64url JSON, `exp` not a
+ * finite number, or the resulting date invalid -- gives `null`.
+ */
+function codexEndMs(parsed: unknown): number | null {
+  const tokens = isRecord(parsed) ? parsed.tokens : undefined;
+  const accessToken = isRecord(tokens) ? tokens.access_token : undefined;
+  if (typeof accessToken !== 'string') return null;
+  const parts = accessToken.split('.');
+  if (parts.length !== 3) return null;
+  let payloadJson: string;
+  try {
+    payloadJson = Buffer.from(parts[1], 'base64url').toString('utf8');
+  } catch {
+    return null;
+  }
+  let payload: unknown;
+  try {
+    payload = JSON.parse(payloadJson);
+  } catch {
+    return null;
+  }
+  const exp = isRecord(payload) ? payload.exp : undefined;
+  if (typeof exp !== 'number' || !Number.isFinite(exp)) return null;
+  const endMs = exp * 1000;
+  if (Number.isNaN(new Date(endMs).getTime())) return null;
+  return endMs;
+}
+
+/** The placeholder value the jail copy of a codex login carries in place of its real refresh token. */
+export const CODEX_JAIL_REFRESH_PLACEHOLDER = 'kb-jail-placeholder';
+
+/**
+ * The jail's copy of a codex login: `tokens.refresh_token` set to
+ * `CODEX_JAIL_REFRESH_PLACEHOLDER` when `tokens` is an object (set even
+ * when the key is absent); any other shape is returned as a copy,
+ * unchanged. Never mutates its argument.
+ */
+function codexJailCopy(parsed: unknown): unknown {
+  const cloned = cloneJsonValue(parsed);
+  if (!isRecord(cloned)) return cloned;
+  const tokens = cloned.tokens;
+  if (!isRecord(tokens)) return cloned;
+  return { ...cloned, tokens: { ...tokens, refresh_token: CODEX_JAIL_REFRESH_PLACEHOLDER } };
+}
+
+/**
+ * This family's login-file rule (credentials.ts's `LoginFileRule`) -- the
+ * one home of codex's end-time, jail-copy and renewal facts. `renew.argv`
+ * builds codex's own smallest model-less call (`exec ok`, read-only
+ * sandbox, no git-repo check) so the CLI renews its login as a side effect
+ * without doing any real work; `envDrop` removes the vars that would make
+ * it authenticate with something other than its login file, or keep that
+ * file in another folder than the one kb reads.
+ */
+export const CODEX_LOGIN_RULE: LoginFileRule = {
+  endMs: codexEndMs,
+  jailCopy: codexJailCopy,
+  renew: {
+    leadSecs: 240,
+    argv: (cli) => [cli, 'exec', '--skip-git-repo-check', '--sandbox', 'read-only', 'ok'],
+    envDrop: ['OPENAI_API_KEY', 'CODEX_API_KEY', 'CODEX_HOME'],
+  },
+};
 
 export interface CodexInvocation {
   cmd: string;
@@ -143,10 +227,6 @@ export function buildInvocation(
     cwd: clonePath,
     outputLastMessagePath: outputPath,
   };
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
 }
 
 /**

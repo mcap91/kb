@@ -200,74 +200,34 @@ export function buildInjectionScript(resolution: CredentialResolution, handoffVa
 }
 
 /**
- * Margin (seconds) added on top of the worker's own timeout when deciding
- * whether a claude login will outlast a run. Covers two things that eat
- * into the login's remaining life before the worker even gets to use it:
- * the client starts renewing the login about five minutes before it ends,
- * and a host session that renews in that window revokes the worker's
- * read-only copy; and about five minutes of clone and setup happen before
- * the worker starts.
+ * One family's login-file rule: how to read its end time out of the
+ * parsed file, how to build the jail's copy of it (with its renewal
+ * credential removed/replaced), and how the login keeper (login-keeper.ts)
+ * renews it on the host while a run that authenticates with it is live.
+ * Each family-owning adapter exports exactly one value of this type
+ * (`CLAUDE_LOGIN_RULE` in `adapters/claude.ts`, `CODEX_LOGIN_RULE` in
+ * `adapters/codex.ts`) -- this module declares the shape only and never
+ * names a family itself. No run is ever refused for a login's end (operator
+ * ruling): there is no launch-time check here, only the keeper's renewal.
  */
-export const LOGIN_END_MARGIN_SECS = 600;
-
-/**
- * Refuse a claude run whose login (`~/.claude/.credentials.json`) ends
- * before the run can finish. Pure/sync, like the rest of this module: takes
- * the file's already-read bytes, never reads the file itself. Bytes that
- * are not JSON, or that carry no usable `claudeAiOauth.expiresAt`, are
- * `ok(null)` here -- a parse failure is refused later by
- * `buildSecretValueList`, and a file with no usable end time has nothing to
- * check.
- */
-export function checkLoginLifetime(opts: {
-  bytes: string;
-  nowMs: number;
-  workerLimitSecs: number;
-  limitSource: string;
-}): DispatchResult<null> {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(opts.bytes);
-  } catch {
-    return ok(null);
-  }
-
-  const expiresAt = (parsed as { claudeAiOauth?: { expiresAt?: unknown } } | null)?.claudeAiOauth?.expiresAt;
-  if (typeof expiresAt !== 'number' || !Number.isFinite(expiresAt)) {
-    return ok(null);
-  }
-  const expiresAtDate = new Date(expiresAt);
-  if (Number.isNaN(expiresAtDate.getTime())) {
-    return ok(null);
-  }
-
-  const neededUntilMs = opts.nowMs + (opts.workerLimitSecs + LOGIN_END_MARGIN_SECS) * 1000;
-  if (expiresAt >= neededUntilMs) {
-    return ok(null);
-  }
-
-  const fitSecs = Math.floor((expiresAt - opts.nowMs) / 1000) - LOGIN_END_MARGIN_SECS;
-  const neededUntilDate = new Date(neededUntilMs);
-  const renewalStep =
-    "start or use a Claude Code session on this host so that it renews the login (a session renews it in " +
-    "the login's last minutes, and the new login lasts about 8 hours), then dispatch again.";
-  const nextStep =
-    fitSecs >= 60
-      ? `set timeout_secs on the handoff to at most ${fitSecs}, or ${renewalStep}`
-      : renewalStep;
-
-  return fail(
-    'CREDENTIAL_EXPIRES_DURING_RUN',
-    `The claude login in ~/.claude/.credentials.json ends at ${expiresAtDate.toISOString()}, before this run ` +
-      `could finish: it needs the login until ${neededUntilDate.toISOString()} (worker limit ${opts.workerLimitSecs}s ` +
-      `from ${opts.limitSource}, plus a ${LOGIN_END_MARGIN_SECS}s margin). A login that ends during a run stops ` +
-      `the worker with a 401. Next step: ${nextStep}`,
-    {
-      expires_at: expiresAtDate.toISOString(),
-      needed_until: neededUntilDate.toISOString(),
-      worker_limit_secs: opts.workerLimitSecs,
-      margin_secs: LOGIN_END_MARGIN_SECS,
-      fit_timeout_secs: fitSecs,
-    },
-  );
+export interface LoginFileRule {
+  /** The login's end time in ms since epoch, or `null` when the parsed value carries no usable end time. Pure, never throws. */
+  endMs(parsed: unknown): number | null;
+  /** A copy of the parsed value with its renewal credential removed/replaced. Pure, never throws, never mutates its argument. */
+  jailCopy(parsed: unknown): unknown;
+  /**
+   * How the login keeper starts the host's own CLI so that IT renews this
+   * family's login (kb never sends a refresh token anywhere and never
+   * writes a host login file -- only the vendor's own CLI does).
+   * `leadSecs` is the lead time, before the login's end, at which the
+   * keeper starts a renewal: each CLI renews its own login only when its
+   * access token ends within 300s, so 240 sits inside that window with a
+   * minute to spare. `argv` builds the one small, model-less call that CLI
+   * makes to trigger a renewal (the host CLI picks its own default model).
+   * `envDrop` names the env vars that would make the host CLI authenticate
+   * with something other than its login file, or keep its login in another
+   * folder than the one kb reads -- removed from the renewal's own env so
+   * the call can only touch the login file this rule reads.
+   */
+  renew: { leadSecs: number; argv(cliPath: string): string[]; envDrop: readonly string[] };
 }

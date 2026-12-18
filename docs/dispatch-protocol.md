@@ -245,15 +245,29 @@ its own ephemeral clone (checked out at the pinned `base_sha`), its family's cre
 any), and the HO's declared `data_mounts`/`export_mounts`. There is no whole-root bind and no blanket
 `$HOME` access.
 
-- **Credential snapshots, not a `$HOME` bind** — the mount list names no `$HOME` credential path. At
-  launch each family's needed files are read once on the host as UTF-8 and carried as a value-list
-  snapshot (see "Resolved-value scrubbing"): Claude's `~/.claude/.credentials.json`; Codex's
-  `~/.codex/auth.json` only (the host `~/.codex/config.toml` is no longer mounted); Pi needs none (its
-  key is env-injected, its config dir is jail tmpfs). The same bytes are materialized at the same path
-  read-only through bwrap's `--ro-bind-data`, for every mode including `implement` — there is no host
-  copy and no writable auth leaf. A missing or unreadable file stops the run before spawn with
+- **A login copy in the run's own folder, not a `$HOME` bind** — the mount list names no `$HOME`
+  credential path. At launch each family's needed files are read once on the host as UTF-8 and carried
+  as a value-list snapshot (see "Resolved-value scrubbing"): Claude's `~/.claude/.credentials.json`;
+  Codex's `~/.codex/auth.json` only (the host `~/.codex/config.toml` is no longer mounted); Pi needs
+  none (its key is env-injected, its config dir is jail tmpfs). The copy the jail can reach is never
+  those exact host bytes: each family's login rule strips or replaces the login's renewal credential
+  first — Claude's `claudeAiOauth.refreshToken` is removed, Codex's `tokens.refresh_token` is replaced
+  with a placeholder — so a worker holds nothing it could renew with, and a renewal (which would spend
+  the host's single-use refresh token) is never possible from inside the jail. The value list still
+  covers every leaf of the real host bytes, renewal credential included, so it stays scrubbed from
+  worker output. The resulting copy is written into the run's own `<runDir>/login/`
+  folder (mode 0600, in a 0700 folder), and the login file's jail path becomes a `--symlink` to that
+  copy — never `--ro-bind-data` — so the run dir's own read-only bind (step 13a) is what keeps the
+  worker from writing or replacing it, in every mode including `implement`. A keeper
+  (`login-keeper.ts`) rewrites the copy within a second of each change to the host file, so a host
+  session that renews the login mid-run reaches the worker's next read instead of leaving it a stale
+  401; `<runDir>/login-keeper.log` records each rewrite, naming no value. The folder is removed
+  (recursive, force) at the run's end. A missing or unreadable file stops the run before spawn with
   `CREDENTIAL_NOT_CONFIGURED`, naming the file only; malformed JSON fails the value-list build, naming
-  the snapshot label only, never the bytes.
+  the snapshot label only, never the bytes. Residual: a controller killed with SIGKILL runs none of
+  this cleanup and leaves the copy (mode 0600, in a 0700 folder) in the run dir; it holds an access
+  token that ends within about 8 hours (claude) or 10 days (codex). Re-open trigger: a `login/` folder
+  found in a finished run's dir.
 - **`write_scope` mounts bind exact files for every family** — Claude, Codex, and Pi (Pi binds exactly
   what was declared; Claude and Codex each get the declared file or directory, never a parent widened
   to cover it). A Claude worker edits a write_scope file in place through Bash, with its native `Edit`/
@@ -277,8 +291,9 @@ any), and the HO's declared `data_mounts`/`export_mounts`. There is no whole-roo
   `--ro-bind <clone>/.git <clone>/.git`. That order matters: bwrap resolves later binds over earlier
   ones, so no mask (nor any write_scope bind) can ever land after the `.git` bind and reopen it — this
   is the sole protection for a host-validation jail, which declares no `write_scope` and otherwise
-  binds the whole clone read-write. Only injected-file args (`--file` jail-`/tmp` destinations and the
-  `--ro-bind-data` credential snapshots) and `--chdir` follow the `.git` bind. A tracked symlink at a
+  binds the whole clone read-write. Only injected-file args (`--file`/`--ro-bind-data` jail-`/tmp`
+  destinations), any `--symlink` args (e.g. a login file's jail path pointing at its run-dir copy),
+  and `--chdir` follow the `.git` bind. A tracked symlink at a
   mask path (`.claude -> .`, `.claude -> .git`,
   `.env -> <file>`) is refused before any jail ever starts: cloning fails closed, naming the path. A `write_scope` entry at or under a masked path is refused before any clone
   (`WRITE_SCOPE_UNCAPTURABLE`, see the Admission Gate): its write would land in the mask, never in the
@@ -338,7 +353,11 @@ Because the jail has no network stack, two small Node.js processes bridge a sing
 - Pi: the host and port of its one resolved model `base_url`.
 - Codex/Claude: the family's vendor hosts (e.g. Claude: `api.anthropic.com`,
   `auth.anthropic.com`, `console.anthropic.com`, `claude.ai`; Codex covers both the API-key and
-  ChatGPT-seat backends), each on port 443.
+  ChatGPT-seat backends), each on port 443. The codex vendor set deliberately excludes
+  `auth.openai.com`, the renewal host: the jail copy of a codex login already carries no usable
+  refresh token (see "Wall 1" above), and leaving the renewal host off the allowlist is a second,
+  independent guard — a renewal attempt fails fast at the forwarder even if the first guard were ever
+  bypassed.
 - Plus every **granted** credential profile's own `endpoints` array (see "Credentials" below).
 
 A local model server on `127.0.0.1` or on a LAN host grants that one port, never the other services of
@@ -418,16 +437,32 @@ Each variable's file path lives in the host config instead (`host.json`, see "Ho
   path.
 - **`CREDENTIALS_WITH_WEB`** — `credentials:` and `web: true` are mutually exclusive in the same HO. A
   worker must never hold both a live secret and open network access in the same run.
-- **`CREDENTIAL_EXPIRES_DURING_RUN`** — a claude run that authenticates with the host login file
-  (`~/.claude/.credentials.json`) is refused before any clone or worker when that login's
-  `claudeAiOauth.expiresAt` falls before now plus the run's worker limit plus a 600s margin. The worker
-  holds only a read-only copy of the login, cannot renew it itself, and a host session that renews the
-  login in its last minutes revokes that copy — so a login that ends mid-run stops the worker with a 401
-  and the run's work is spent. Next step: set `timeout_secs` on the handoff to at most the fit the message
-  names, or start or use a Claude Code session on this host so that it renews the login, then dispatch
-  again. This check runs inside the background controller (like every v2 refusal), so `dispatch` returns a
-  run id and the refusal shows up in the run's `state.json` and in `watch`'s output rather than as a
-  synchronous error.
+- No run is refused because its login would end during it. While a run that authenticates with a login
+  file (`~/.claude/.credentials.json` or `~/.codex/auth.json`) is live, kb starts the host's own CLI when
+  that login's access token ends within four minutes, and before the worker starts when the token has
+  already ended. That is one small model call on the operator's account, under the host CLI's own
+  settings (user hooks run), from an empty temp folder, in its own process group. The CLI renews the
+  login and the run's copy (see "Wall 1" above) follows. Each run starts at most three calls for one
+  login end, a minute apart, none within 5s of a write to the host login file, and one at a time for one
+  login file across runs (a lock file under `~/.kb-dispatch/`); several runs live at one end can each
+  make their three. A run's end or a cancel never cuts a renewal short: it waits for one already running,
+  at most 55s, and no renewal starts after the worker's limit is reached or a cancel begins. At launch,
+  when the login has already ended or is in its last four minutes, the worker starts only after a
+  renewal, or after about a minute of waiting for one. A watch can then return the run still running, and
+  `stop-run` can report that cancel cleanup may still be running; neither is a failure, and the run's
+  `state.json` holds the final state. Only the renewal's own 45s timeout ends it; a CLI killed then can
+  have spent the login's refresh token without saving the new one, so the log names a timeout with the
+  step: sign in again on the host if the login no longer works. Each attempt and its result are in the
+  run's `login-keeper.log`; a failed renewal does not stop the run. kb never writes a host login file and
+  never sends a refresh token. Limits: the sign-in's own end (for claude, `claudeAiOauth.refreshTokenExpiresAt`)
+  cannot be renewed, so the worker then stops with a 401 and the operator signs in again; a host CLI that
+  is set up to authenticate with an API key in its own settings file, or that the controller's
+  environment points at another provider or endpoint (for claude, for example, `CLAUDE_CODE_USE_BEDROCK`,
+  `CLAUDE_CODE_USE_VERTEX` or `ANTHROPIC_BASE_URL`; for codex `OPENAI_BASE_URL`), may not renew the login
+  file; the lock keeps kb's own runs apart, not kb's call and a host codex session that renews at the
+  same moment: both then send the same refresh token, and whether the vendor ends the login after that is
+  not known. `login-keeper.log` is in the run folder, which the worker can read; it holds no credential
+  value, and the host CLI's error text is added to it only after the worker has ended.
 - A `vars` key that collides with an injected credential's var name (or the backend's own
   `api_key_env`) is refused — a non-secret channel must never be able to shadow or masquerade as a
   credential.
@@ -452,7 +487,14 @@ the list is the exact set of resolved pairs, never a name:
   credential-file snapshot — every string leaf of a parsed JSON file at least 16 characters long, named
   `<label>:<key.path>` with array indices as `[n]`, e.g. `x:a[0].b`. Claude's
   `~/.claude/.credentials.json` and Codex's `~/.codex/auth.json` are read once on the host at launch
-  and both scrubbed (the snapshot) and injected read-only (`--ro-bind-data`).
+  and both scrubbed (the snapshot) and reached in the jail through a `--symlink` into the run's own
+  `<runDir>/login/` copy, never `--ro-bind-data`.
+- **Login renewal values.** A value the login keeper reads out of a renewed login file
+  joins this same list in place — `opts.secretValues`/`ctx.secretValues`, never a new list — before the
+  copy holding it is written, so it is already scrubbable before the worker's next read could return it.
+  `createSecretScrubber` recomputes its matcher forms whenever the list's length has grown since it last
+  collected them (checked at the start of every `push()`/`flush()`), so the stdout and stderr scrubbers
+  pick up the addition from the next chunk on, with no new scrubber and no restart.
 - **Match forms.** Five per value, deduplicated: the raw value, its JSON-escaped form once and twice,
   its `encodeURIComponent` form, and standard base64 of its UTF-8 bytes. This catches a value logged
   verbatim, embedded in a JSON string, double-escaped in a nested JSON string, URL-encoded, or
@@ -1440,7 +1482,7 @@ is the source list; a test fails if this table and that list disagree:
 | Handoff shape | `BAD_RECORD` |
 | Admission (repo-local) | `MISSING_WRITE_SCOPE`, `ENVELOPE_EXCEEDS_MODE`, `STALE_WRITE_SCOPE`, `WRITE_SCOPE_UNCAPTURABLE`, `MISSING_READ_FIRST`, `DIRTY_REPO`, `UNCOMMITTED_READ_FIRST`, `BAD_BASE_REF`, `BAD_DATA_MOUNT`, `MOUNT_NOT_CONFIGURED`, `BAD_RUNTIME_ENV`, `RUNTIME_EXPORT_OVERLAP`, `WORKER_TIMEOUT_EXCEEDS_CAP`, `WORK_ITEM_NOT_FOUND`, `REVIEWED_SHA_MISMATCH`, `BASE_DRIFT`, `ADMISSION_FAILED` |
 | Model/backend resolution | `MODEL_NOT_FOUND`, `EFFORT_UNSUPPORTED`, `NO_MODEL_DEFAULT`, `AMBIGUOUS_MODEL_DEFAULT`, `AMBIGUOUS_BACKEND`, `HOST_CONFIG_NOT_FOUND`, `BACKEND_NOT_CONFIGURED` |
-| Credentials | `CREDENTIALS_WITH_WEB`, `UNKNOWN_PROFILE`, `CREDENTIAL_NOT_CONFIGURED`, `CREDENTIAL_EXPIRES_DURING_RUN`, `PROFILE_NOT_CONFIGURED` |
+| Credentials | `CREDENTIALS_WITH_WEB`, `UNKNOWN_PROFILE`, `CREDENTIAL_NOT_CONFIGURED`, `PROFILE_NOT_CONFIGURED` |
 | Host / prompt budget | `PREFLIGHT_FAILED`, `NO_ISOLATION_ROUTE`, `CLI_PATH_NOT_MOUNTABLE`, `CONTEXT_BUDGET_EXCEEDED` |
 | Worker-specific | `CLAUDE_PERMISSION_PROBE_FAILED` |
 | Concurrency | `ACTIVE_RUN_EXISTS` |

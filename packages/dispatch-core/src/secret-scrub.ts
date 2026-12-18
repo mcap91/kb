@@ -230,21 +230,31 @@ export interface SecretScrubber {
  * Create a scrubber over a value list. An empty list passes every byte
  * through unchanged; otherwise each `push()` holds back every byte from the
  * computed cut onward so a value split across calls is still caught.
+ *
+ * `list` may grow after creation (the login keeper appends to it in place as
+ * it reads a renewed login): the matcher forms are recomputed,
+ * at the start of each `push()`/`flush()`, whenever `list.length` differs
+ * from the length they were last collected at, so a value added after
+ * creation is still caught from the next call on. A list that starts (and
+ * stays) empty never recomputes and never holds a byte.
  */
 export function createSecretScrubber(list: ReadonlyArray<SecretValue>): SecretScrubber {
-  const forms = collectForms(list);
-  if (forms.length === 0) {
-    return {
-      push: (chunk: Buffer): Buffer => chunk,
-      flush: (): Buffer => Buffer.alloc(0),
-      heldBytes: (): number => 0,
-    };
-  }
-  const longestFormLength = forms.reduce((max, form) => Math.max(max, form.byteLength), 0);
+  let forms = collectForms(list);
+  let longestFormLength = forms.reduce((max, form) => Math.max(max, form.byteLength), 0);
+  let collectedAtLength = list.length;
   let held = Buffer.alloc(0);
+
+  const refreshForms = (): void => {
+    if (list.length === collectedAtLength) return;
+    forms = collectForms(list);
+    longestFormLength = forms.reduce((max, form) => Math.max(max, form.byteLength), 0);
+    collectedAtLength = list.length;
+  };
 
   return {
     push(chunk: Buffer): Buffer {
+      refreshForms();
+      if (forms.length === 0) return chunk;
       const buf = held.length === 0 ? chunk : Buffer.concat([held, chunk]);
       const occurrences = findOccurrences(buf, forms);
       const cut = computeCut(buf.length, occurrences, longestFormLength);
@@ -253,9 +263,10 @@ export function createSecretScrubber(list: ReadonlyArray<SecretValue>): SecretSc
       return emitted;
     },
     flush(): Buffer {
+      refreshForms();
       const rest = held;
       held = Buffer.alloc(0);
-      return scrubBufferForms(rest, list, forms);
+      return forms.length === 0 ? rest : scrubBufferForms(rest, list, forms);
     },
     heldBytes(): number {
       return held.length;

@@ -34,6 +34,67 @@
 import type { DispatchResult } from '../errors.js';
 import { ok } from '../errors.js';
 import type { ResolvedModel } from '../model-registry.js';
+import type { LoginFileRule } from '../credentials.js';
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+/** Deep-clone a JSON-shaped value; never throws, never mutates its argument. */
+function cloneJsonValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(cloneJsonValue);
+  if (isRecord(value)) {
+    const out: Record<string, unknown> = {};
+    for (const [key, child] of Object.entries(value)) out[key] = cloneJsonValue(child);
+    return out;
+  }
+  return value;
+}
+
+/**
+ * Claude's login-end time: `claudeAiOauth.expiresAt` when it is a finite
+ * number and a valid date, else `null`.
+ */
+function claudeEndMs(parsed: unknown): number | null {
+  const claudeAiOauth = isRecord(parsed) ? parsed.claudeAiOauth : undefined;
+  const expiresAt = isRecord(claudeAiOauth) ? claudeAiOauth.expiresAt : undefined;
+  if (typeof expiresAt !== 'number' || !Number.isFinite(expiresAt)) return null;
+  if (Number.isNaN(new Date(expiresAt).getTime())) return null;
+  return expiresAt;
+}
+
+/**
+ * The jail's copy of a claude login: `claudeAiOauth.refreshToken` removed
+ * when `claudeAiOauth` is an object; any other shape is returned as a copy,
+ * unchanged. Never mutates its argument.
+ */
+function claudeJailCopy(parsed: unknown): unknown {
+  const cloned = cloneJsonValue(parsed);
+  if (!isRecord(cloned)) return cloned;
+  const claudeAiOauth = cloned.claudeAiOauth;
+  if (!isRecord(claudeAiOauth)) return cloned;
+  const { refreshToken: _refreshToken, ...rest } = claudeAiOauth;
+  return { ...cloned, claudeAiOauth: rest };
+}
+
+/**
+ * This family's login-file rule (credentials.ts's `LoginFileRule`) -- the
+ * one home of claude's end-time, jail-copy and renewal facts. `renew.argv`
+ * builds claude's own smallest model-less call (`-p ok`, no tools, no MCP
+ * config, no session persistence) so the CLI renews its login as a side
+ * effect without doing any real work; `envDrop` removes the vars that would
+ * make it authenticate with something other than its login file, or keep
+ * that file in another folder than the one kb reads.
+ */
+export const CLAUDE_LOGIN_RULE: LoginFileRule = {
+  endMs: claudeEndMs,
+  jailCopy: claudeJailCopy,
+  renew: {
+    leadSecs: 240,
+    argv: (cli) => [cli, '-p', 'ok', '--tools', '', '--strict-mcp-config', '--no-session-persistence'],
+    envDrop: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CONFIG_DIR'],
+  },
+};
 
 export interface ClaudeInvocation {
   cmd: string;
@@ -152,10 +213,6 @@ export function buildInvocation(
     env,
     cwd: clonePath,
   };
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
 }
 
 /**
