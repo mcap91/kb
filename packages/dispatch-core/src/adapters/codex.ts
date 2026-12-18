@@ -345,7 +345,9 @@ export function parseCodexOutput(stdout: string): DispatchResult<CodexResult> {
  * never the sum of the disjoint categories returned here (contrast Claude).
  * `usage === null` (no `turn.completed` usage object was ever seen) maps to
  * every category `null` with `totalTokens: 0` (`unavailable (no_usage)`,
- * never `$0.0000`). Codex reports no cost figure, so `costUsd` is always 0.
+ * never `$0.0000`). The Codex stream carries no billed amount at all, so
+ * `costUsd` is always `null` — capture.ts's `resolveCostUsd` supplies the
+ * reason (`not_reported`, or `seat_billing` for a seat-billed backend).
  */
 export function mapCodexUsageToWorkerUsageDetail(usage: CodexUsage | null): WorkerUsageDetail {
   if (usage === null) {
@@ -357,7 +359,7 @@ export function mapCodexUsageToWorkerUsageDetail(usage: CodexUsage | null): Work
       cacheWrite1hTokens: null,
       reasoningTokens: null,
       totalTokens: 0,
-      costUsd: 0,
+      costUsd: null,
     };
   }
   const normalized = normalizeRawTokenCounts(
@@ -374,6 +376,6 @@ export function mapCodexUsageToWorkerUsageDetail(usage: CodexUsage | null): Work
   return {
     ...normalized,
     totalTokens: usage.inputTokens + usage.outputTokens,
-    costUsd: 0,
+    costUsd: null,
   };
 }

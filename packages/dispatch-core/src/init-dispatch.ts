@@ -220,7 +220,7 @@ The pipeline derives two response-doc facts from this file, never from Pi's own 
   first-seen order, joined with \`", "\`; \`"unknown"\` when no record carries either a body or
   header provider.
 - \`cost_usd\` (frontmatter) and the \`## Token Detail\` table's additive \`provider_cost_coverage\`
-  row (\`k/n\` 2xx responses that carried a cost; shown as \`k/n ($X billed)\` when \`k < n\`) — a run
+  row (\`k/n\` 2xx responses that carried a cost; shown as \`k/n ($X billed)\` when \`0 < k < n\`) — a run
   is billed as \`cost_usd\` only when EVERY 2xx response carried a cost; otherwise \`cost_usd\` is
   \`null\` (\`incomplete_coverage\` when some but not all of the run's 2xx responses carried a
   cost, \`not_reported\` when none did), and \`est_cost_usd\` is always the rate-table estimate

@@ -533,18 +533,22 @@ export interface ProviderCostCoverage {
 
 /**
  * Render the `provider_cost_coverage` row value (WK-0266 ruling 7): `k/n`
- * when every 2xx record carried a cost, else `k/n ($X billed)` with `X` the
- * sum of the known costs — the example in the WK is `49/50 ($1.2345
- * billed)`. Returns `undefined` (row omitted) when the caller has no
- * coverage data at all (non-pi families, whose traffic is CONNECT-tunnelled
- * and never reaches the forwarder's tap — WK-0266 Scope "Out").
+ * when every 2xx record carried a cost (including `0/0`) or when none did
+ * (`k === 0`), else `k/n ($X billed)` with `X` the sum of the known costs —
+ * the example in the WK is `49/50 ($1.2345 billed)`; the billed note only
+ * ever shows for `0 < k < n`, never for an all-or-nothing `k`. Returns
+ * `undefined` (row omitted) when the caller has no coverage data at all
+ * (non-pi families, whose traffic is CONNECT-tunnelled and never reaches the
+ * forwarder's tap — WK-0266 Scope "Out").
  */
 function formatProviderCostCoverage(coverage: ProviderCostCoverage | undefined): string | undefined {
   if (!coverage) return undefined;
   const { n, k, billedPartialSum } = coverage;
   // n === 0 (no 2xx records at all) always has k === n (0 === 0), so it
   // falls through to the plain "k/n" branch below without a special case.
-  if (k === n) return `${k}/${n}`;
+  // k === 0 with n > 0 (no 2xx record ever carried a cost) is not an
+  // evidenced partial bill either — plain "k/n", no billed note.
+  if (k === n || k === 0) return `${k}/${n}`;
   return `${k}/${n} (${formatDollarAmount(billedPartialSum)} billed)`;
 }
 

@@ -3541,13 +3541,8 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
 
       workerOutcome = codexParsed.data.outcome;
       // One normalizer, one mapping function (item 2/3) — no hand-rolled
-      // cache-subtraction arithmetic here. CodexUsage carries no cost figure
-      // at all (adapters/codex.ts module doc); the mapping's own placeholder
-      // `costUsd: 0` is overridden to `null` here — Codex never reports a
-      // bill, so capture.ts's resolveCostUsd reports `not_reported` (or
-      // `seat_billing`), never an evidenced zero.
+      // cache-subtraction arithmetic here.
       workerUsage = mapCodexUsageToWorkerUsageDetail(codexParsed.data.usage);
-      workerUsage.costUsd = null;
       lastAssistantText = codexParsed.data.lastAssistantText;
       stopReason = codexParsed.data.stopReason;
     } else {

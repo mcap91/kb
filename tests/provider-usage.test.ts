@@ -114,7 +114,7 @@ describe('summarizeProviderUsage — cost_usd all-or-nothing rule (WK-0266 rulin
     expect(summary.coverage.billedPartialSum).toBeCloseTo(0.00001268, 10);
   });
 
-  it('partial coverage (one null cost, e.g. a client disconnect): cost_usd is 0, billedPartialSum keeps the known dollars visible (AC6 case 1)', () => {
+  it('partial coverage (one null cost, e.g. a client disconnect): cost_usd is null, billedPartialSum keeps the known dollars visible (AC6 case 1)', () => {
     const records = [
       record({ cost: 0.5, providers: ['Morph'] }),
       record({ cost: null, ended: false, providers: [] }), // disconnected mid-stream
@@ -431,7 +431,83 @@ describe('capture.ts — provider_cost_coverage row (WK-0266 ruling 7)', () => {
     expect(content).toContain('| rate_key | openrouter/deepseek/deepseek-v4.1-flash |');
     expect(content).toContain('| est_cost_usd | $0.6662 |');
     expect(content).toContain('| cost_usd | — (not_reported) |');
-    // k < n (literal ruling 7: the billed-partial note shows whenever k < n, even k=0).
-    expect(content).toContain('| provider_cost_coverage | 0/1 ($0.0000 billed) |');
+    // k === 0 (no 2xx record ever carried a cost) is not an evidenced partial
+    // bill — plain "k/n", no billed note, and no $0.0000 anywhere in the doc.
+    expect(content).toContain('| provider_cost_coverage | 0/1 |');
+    expect(content).not.toContain('$0.0000');
+  });
+
+  it('every doc in this suite reads its billed cost_usd from the usage record, not from the coverage (both set to the same value here)', async () => {
+    const usage: WorkerUsageDetail = {
+      inputTokens: 1_000_000,
+      outputTokens: 1_000_000,
+      cacheReadTokens: 1_000_000,
+      cacheWriteTokens: null,
+      reasoningTokens: null,
+      totalTokens: 3_000_000,
+      costUsd: 0.6662, // equal to the coverage's own costUsd below, per this item's own rule
+    };
+    const content = await renderWithCoverage(usage, { n: 1, k: 1, costUsd: 0.6662, billedPartialSum: 0.6662 });
+    expect(content).toContain('cost_usd: 0.6662');
+    expect(content).toContain('| cost_usd | $0.6662 |');
+  });
+
+  it('a usage with no token counts at all renders est_cost_usd as unavailable (no_usage), whatever the coverage says', async () => {
+    const usage: WorkerUsageDetail = {
+      inputTokens: null,
+      outputTokens: null,
+      cacheReadTokens: null,
+      cacheWriteTokens: null,
+      reasoningTokens: null,
+      totalTokens: 0,
+      costUsd: 0,
+    };
+    const content = await renderWithCoverage(usage, { n: 1, k: 1, costUsd: 0, billedPartialSum: 0 });
+    expect(content).toContain('| est_cost_usd | unavailable (no_usage) |');
+  });
+
+  it('an evidenced zero bill (summarizeProviderUsage over two 2xx records, each costing $0): cost_usd is 0, not null — no cost_usd_reason line, "$0.0000" is honest here, and it is still distinct from an unknown bill', async () => {
+    const records = [record({ cost: 0 }), record({ cost: 0 })];
+    const summary = summarizeProviderUsage(records);
+    expect(summary.coverage).toEqual({ n: 2, k: 2, costUsd: 0, billedPartialSum: 0 });
+
+    const usage: WorkerUsageDetail = {
+      inputTokens: 1_000_000,
+      outputTokens: 1_000_000,
+      cacheReadTokens: 1_000_000,
+      cacheWriteTokens: null,
+      reasoningTokens: null,
+      totalTokens: 3_000_000,
+      costUsd: summary.coverage.costUsd,
+    };
+    const content = await renderWithCoverage(usage, summary.coverage);
+    expect(content).toContain('cost_usd: 0');
+    expect(content).not.toContain('cost_usd_reason');
+    expect(content).toContain('| cost_usd | $0.0000 |');
+    expect(content).toContain('| provider_cost_coverage | 2/2 |');
+    const estMatch = content.match(/\| est_cost_usd \| (\$[0-9.]+) \|/);
+    expect(estMatch).not.toBeNull();
+    expect(content).toContain(`- Cost: billed $0.0000; estimate ${estMatch![1]}`);
+  });
+
+  it.each([
+    [0.00000012, '$0.00000012', '0.00000012'],
+    [0.0000951, '$0.000095', '0.0000951'],
+    [0.0001, '$0.0001', '0.0001'],
+  ])('full coverage (n = k = 1) with a billed amount of %s renders the exact decimal, never exponent notation', async (amount, expectedDisplay, expectedFrontmatter) => {
+    const usage: WorkerUsageDetail = {
+      inputTokens: 1_000_000,
+      outputTokens: 1_000_000,
+      cacheReadTokens: 1_000_000,
+      cacheWriteTokens: null,
+      reasoningTokens: null,
+      totalTokens: 3_000_000,
+      costUsd: amount,
+    };
+    const content = await renderWithCoverage(usage, { n: 1, k: 1, costUsd: amount, billedPartialSum: amount });
+    expect(content).toContain(`cost_usd: ${expectedFrontmatter}`);
+    expect(content).toContain(`| cost_usd | ${expectedDisplay} |`);
+    expect(content).toContain(`- Cost: billed ${expectedDisplay}; estimate`);
+    expect(content).not.toMatch(/e[+-]\d/);
   });
 });
