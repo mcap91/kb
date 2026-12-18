@@ -274,6 +274,12 @@ describe('kb-dispatch MCP instructions', () => {
     expect(docsText.indexOf(HEADLESS_WATCH.replace(/\s+/g, ' '))).toBeGreaterThan(docsText.indexOf(backgroundSentence));
   });
 
+  // Why: the watch's headroom no longer bounds a delivery step at ~370s worst case; a delivery step may run up to its own 900s limit, so the reference must say so and drop the stale number.
+  it('says a delivery step may run up to its own 900s limit, not the stale 370s worst case', () => {
+    expect(REFERENCE).toContain('a delivery step may run up to its own 900s limit');
+    expect(REFERENCE).not.toContain('about 370s');
+  });
+
   // Why: an interactive session must never be told to run `watch` in the foreground; only a headless seat gets that form.
   it('tells no interactive session to run watch in the foreground', () => {
     const contractRoot = path.join(repoRoot, 'contract');
