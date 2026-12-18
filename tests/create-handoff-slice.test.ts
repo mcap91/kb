@@ -554,6 +554,18 @@ describe('createHandoff from a slice row', () => {
     expect(rootRow.error).toBe('STALE_WRITE_SCOPE');
   });
 
+  it('refuses a slice row whose write_scope names an existing directory without its slash, writing no handoff file', async () => {
+    await setup(wkText(TWO_SLICES.replace('src/other.ts |', 'src |')));
+    const before = await readdir(join(repo, 'wiki', 'handoffs'));
+
+    const created = await createHandoff(input({ slice: 's2' }));
+    expect(created.ok).toBe(false);
+    if (created.ok) return;
+    expect(created.error).toBe('STALE_WRITE_SCOPE');
+
+    expect(await readdir(join(repo, 'wiki', 'handoffs'))).toEqual(before);
+  });
+
   it('the CLI --wk and --slice flags write the handoff generated from the row', async () => {
     await setup(wkText(TWO_SLICES));
     execFileSync(TSX, [CLI, 'create-handoff', '--dir', repo, '--subject', 'kb:dispatch', '--allowed-agents', 'claude', '--wk', WK_ID, '--slice', 's2'], { cwd: ROOT, stdio: 'pipe' });

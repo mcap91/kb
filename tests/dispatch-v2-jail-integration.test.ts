@@ -42,7 +42,8 @@ import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { checkWriteScopeMountGuard, precreateWriteScopeSkeleton, precreateWikiMountSkeleton, runDispatch } from '../packages/dispatch-core/src/pipeline.js';
+import { checkWriteScopeMountGuard, familyWriteScope, precreateWriteScopeSkeleton, precreateWikiMountSkeleton, runDispatch } from '../packages/dispatch-core/src/pipeline.js';
+import { classifyStage, runStageScript } from '../packages/dispatch-core/src/delivery.js';
 import { buildBwrapPlan } from '../packages/dispatch-core/src/jail.js';
 import { checkMaskPathsNotSymlinks, createClone, removeClone } from '../packages/dispatch-core/src/clone.js';
 import * as execDirectModule from '../packages/dispatch-core/src/exec-direct.js';
@@ -446,6 +447,118 @@ describe.skipIf(!BWRAP_FUNCTIONAL)('real bwrap jail integration -- .git read-onl
     if (!result.ok) return;
     expect(result.data.stdout).toContain('EXIT=1');
     expect(result.data.stderr.toLowerCase()).toContain('read-only file system');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Live bwrap proof of the one file-or-directory rule, per family: under a
+// directory entry, rm and mv (within the entry and across two directory
+// entries) succeed; an exact-file entry can be neither deleted nor moved;
+// the stage step then classifies the result clean, and a later out-of-scope
+// write classifies out_of_scope.
+// ---------------------------------------------------------------------------
+
+describe.skipIf(!BWRAP_FUNCTIONAL)('real bwrap jail integration -- write_scope file-or-directory pinning', () => {
+  if (!BWRAP_FUNCTIONAL) {
+    console.warn(
+      'SKIPPED: the write_scope file-or-directory pinning block requires a working bwrap ' +
+        '(see the functional-probe warning above for the fix).',
+    );
+  }
+
+  const writeScope = ['src/', 'out/', 'lib/keep.ts'];
+
+  async function setupFixtureClone(): Promise<{ motherRepo: string; clonePath: string; baseSha: string }> {
+    const motherRepo = await createTempDir('kb-jail-kind-mother-');
+    initRepo(motherRepo);
+    await mkdir(join(motherRepo, 'src'), { recursive: true });
+    await writeFile(join(motherRepo, 'src', 'a.ts'), 'export const a = 1;\n');
+    await writeFile(join(motherRepo, 'src', 'b.ts'), 'export const b = 1;\n');
+    await writeFile(join(motherRepo, 'src', 'c.ts'), 'export const c = 1;\n');
+    await mkdir(join(motherRepo, 'out'), { recursive: true });
+    await writeFile(join(motherRepo, 'out', '.keep'), '');
+    await mkdir(join(motherRepo, 'lib'), { recursive: true });
+    await writeFile(join(motherRepo, 'lib', 'keep.ts'), 'export const keep = 1;\n');
+    const baseSha = commitAll(motherRepo, 'init');
+
+    const clonePath = await createTempDir('kb-jail-kind-clone-');
+    execFileSync('git', ['clone', motherRepo, clonePath]);
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: clonePath });
+    execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: clonePath });
+
+    const skeleton = await precreateWriteScopeSkeleton(writeScope, clonePath);
+    if (!skeleton.ok) throw new Error(`fixture precreateWriteScopeSkeleton failed: ${skeleton.message}`);
+
+    return { motherRepo, clonePath, baseSha };
+  }
+
+  (['claude', 'codex', 'pi'] as const).forEach((family) => {
+    describe(`family: ${family}`, () => {
+      let motherRepo: string;
+      let clonePath: string;
+      let baseSha: string;
+
+      beforeEach(async () => {
+        ({ motherRepo, clonePath, baseSha } = await setupFixtureClone());
+      });
+
+      afterEach(async () => {
+        await rm(motherRepo, { recursive: true, force: true });
+        await rm(clonePath, { recursive: true, force: true });
+      });
+
+      async function runInJail(command: string): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+        const scopedWriteScope = familyWriteScope(family, writeScope, clonePath);
+        const plan = buildBwrapPlan({
+          clonePath,
+          writeScope: scopedWriteScope,
+          wikiShape: 'tracked',
+          mode: 'implement',
+          command: ['bash', '-c', command],
+        });
+        const result = await spawnIsolated(plan, { timeoutMs: 10_000 });
+        if (!result.ok) throw new Error(`spawnIsolated failed: ${result.message}`);
+        return result.data;
+      }
+
+      it('rm and mv succeed within and across directory entries; the exact-file entry can be neither deleted nor moved; the stage classifies clean, then out_of_scope after an out-of-scope write', async () => {
+        const rmA = await runInJail('rm src/a.ts');
+        expect(rmA.exitCode).toBe(0);
+
+        const mvB = await runInJail('mv src/b.ts src/b2.ts');
+        expect(mvB.exitCode).toBe(0);
+
+        const mvC = await runInJail('mv src/c.ts out/c.ts');
+        expect(mvC.exitCode).toBe(0);
+
+        const rmLib = await runInJail('rm lib/keep.ts');
+        expect(rmLib.exitCode).not.toBe(0);
+        expect(existsSync(join(clonePath, 'lib', 'keep.ts'))).toBe(true);
+
+        const mvLib = await runInJail('mv lib/keep.ts lib/moved.ts');
+        expect(mvLib.exitCode).not.toBe(0);
+        expect(existsSync(join(clonePath, 'lib', 'keep.ts'))).toBe(true);
+
+        const stageRun = await runStageScript({ clonePath, baseSha, attrSha: baseSha, writeScope });
+        expect(stageRun.ok).toBe(true);
+        if (!stageRun.ok) return;
+        const verdict = classifyStage(stageRun.stage, writeScope);
+        expect(verdict.kind).toBe('clean');
+        expect(new Set(stageRun.stage.changedFiles)).toEqual(
+          new Set(['src/a.ts', 'src/b.ts', 'src/b2.ts', 'src/c.ts', 'out/c.ts']),
+        );
+
+        await writeFile(join(clonePath, 'lib', 'other.ts'), 'export {};\n');
+        const secondStage = await runStageScript({ clonePath, baseSha, attrSha: baseSha, writeScope });
+        expect(secondStage.ok).toBe(true);
+        if (!secondStage.ok) return;
+        const secondVerdict = classifyStage(secondStage.stage, writeScope);
+        expect(secondVerdict.kind).toBe('out_of_scope');
+        if (secondVerdict.kind === 'out_of_scope') {
+          expect(secondVerdict.offendingPaths).toContain('lib/other.ts');
+        }
+      });
+    });
   });
 });
 

@@ -186,15 +186,32 @@ describe('createHandoff — an implement handoff comes from a slice', () => {
       },
     );
 
-    it('admits README.md, a not-yet-existing NEW.md, docs/ and docs (an existing directory), and src/a.ts', async () => {
+    it('admits README.md, a not-yet-existing NEW.md, docs/ (an existing directory, written with its slash), and src/a.ts', async () => {
       await setupBootstrappedRepo(tempDir);
       await mkdir(join(tempDir, 'docs'), { recursive: true });
 
-      for (const entry of ['README.md', 'NEW.md', 'docs/', 'docs', 'src/a.ts']) {
+      for (const entry of ['README.md', 'NEW.md', 'docs/', 'src/a.ts']) {
         await writeSliceWorkItem(tempDir, 'WK-0120', { write_scope: [entry] });
         const result = await createHandoff(sliceInput());
         expect(result.ok).toBe(true);
       }
+    });
+
+    // The trailing slash decides file vs directory; an entry whose slash
+    // disagrees with an existing path refuses STALE_WRITE_SCOPE at
+    // authoring, naming the entry and the form to write.
+    it('refuses to author an HO whose write_scope entry "docs" is an existing directory without its slash', async () => {
+      await setupBootstrappedRepo(tempDir);
+      await mkdir(join(tempDir, 'docs'), { recursive: true });
+      await writeSliceWorkItem(tempDir, 'WK-0120', { write_scope: ['docs'] });
+
+      const result = await createHandoff(sliceInput());
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('STALE_WRITE_SCOPE');
+      expect(result.message).toContain('"docs"');
+      expect(result.message).toContain('is a directory');
+      expect(result.message).toContain('"docs/"');
     });
 
     // A redteam-found gap: a tracked symlink aliasing `.git` makes a

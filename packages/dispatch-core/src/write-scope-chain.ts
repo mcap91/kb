@@ -34,7 +34,7 @@
  * created.
  */
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { lstat, realpath } from 'node:fs/promises';
+import { lstat, realpath, stat } from 'node:fs/promises';
 
 import type { DispatchResult } from './errors.js';
 import { fail, ok } from './errors.js';
@@ -168,5 +168,60 @@ export async function validateWriteScopeChain(rootDir: string, entry: string): P
     }
   }
 
+  return ok(null);
+}
+
+/**
+ * The trailing-slash rule, checked against disk: an entry that
+ * ends with `/` names a directory, any other entry names one file
+ * (`classifyEntry`, jail.ts — the same rule, unchecked). Resolves `entry`
+ * onto `rootResolved` the same way `validateWriteScopeChain` does (plain
+ * `resolve`, not the ancestor-chain walk — this check only needs the ONE
+ * path's own kind, never a symlinked ancestor's), then `stat`s it (a symlink
+ * is followed, so a symlinked entry is checked by what it points at, not by
+ * being a symlink). A path that does not exist yet passes — a write_scope
+ * entry may legitimately name something the worker has not created. Every
+ * other `stat` error (including `ENOTDIR`, an ancestor that is a file)
+ * refuses closed, carrying the cause. Run AFTER the `.git`/root/escape/
+ * masked-path refusals this module and admission.ts's
+ * `checkWriteScopeEntryShape` already apply — this is an additional check,
+ * never a replacement for them, called from `precreateWriteScopeSkeleton`
+ * (pipeline.ts, every entry, against the clone), `createHandoff`
+ * (create-handoff.ts, against the repo working tree, only when the handoff
+ * has no `base_ref`), and admission's `checkStaleWriteScope` (admission.ts,
+ * same working-tree rule and the same `base_ref` condition — a chained
+ * handoff's tree is its base branch, which only the clone has, so only the
+ * skeleton step can check it there).
+ */
+export async function checkWriteScopeEntryKind(rootResolved: string, entry: string): Promise<DispatchResult<null>> {
+  const target = resolve(rootResolved, entry);
+  let st;
+  try {
+    st = await stat(target);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return ok(null);
+    return fail(
+      'STALE_WRITE_SCOPE',
+      `write_scope entry "${entry}" could not be resolved (stat failed).`,
+      err,
+    );
+  }
+
+  const endsWithSlash = entry.endsWith('/');
+  if (st.isDirectory() && !endsWithSlash) {
+    return fail(
+      'STALE_WRITE_SCOPE',
+      `write_scope entry "${entry}" is a directory; write it as "${entry}/".`,
+      { entry },
+    );
+  }
+  if (!st.isDirectory() && endsWithSlash) {
+    const withoutSlash = entry.replace(/\/+$/, '');
+    return fail(
+      'STALE_WRITE_SCOPE',
+      `write_scope entry "${entry}" is a file; write it as "${withoutSlash}".`,
+      { entry },
+    );
+  }
   return ok(null);
 }

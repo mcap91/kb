@@ -90,7 +90,7 @@
  * `opts.symlinks` as `--symlink <target> <dest>` -- the jail path of a login
  * file pointing at its run-dir copy, among other uses.
  */
-import { existsSync, lstatSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, realpathSync } from 'node:fs';
 
 import { SYSTEM_ROOTS } from './mountability.js';
 
@@ -598,41 +598,25 @@ export function buildBwrapPlan(opts: BuildBwrapPlanOpts): BwrapPlan {
 // `buildJailPlanSteps` itself.
 //
 // This needs to know whether a write_scope entry names a FILE or a
-// DIRECTORY, which — unlike the rest of this file — requires real filesystem
-// I/O (`stat`). `classifyEntry` below is the shared classifier: `statSync`
-// when the path already exists in the clone, falling back to an extension
-// heuristic when it doesn't (a write_scope entry may legitimately name a
-// file the worker hasn't created yet).
+// DIRECTORY. The rule is the entry's own text, nothing else: a trailing `/`
+// names a directory, any other entry names one file — the same rule
+// delivery.ts's `checkWriteScope` applies to a changed path, so the two ends
+// never disagree. `classifyEntry` below is pure string logic: no `stat`, no
+// extension guessing, and no dependence on whether the entry already exists
+// on disk. An entry whose trailing slash disagrees with what already exists
+// is refused upstream of every caller here (`checkWriteScopeEntryKind`,
+// write-scope-chain.ts), so by the time this file ever sees an entry, the
+// slash and the disk already agree.
 // ---------------------------------------------------------------------------
 
 export type EntryKind = 'file' | 'directory';
 
 /**
- * Heuristic used only when a write_scope path does not yet exist on disk: a
- * dot followed by one or more alphanumeric characters at the end of the
- * final path segment reads as a file extension (`.ts`, `.js`, `.mjs`,
- * `.json`, `.md`, `.yaml`, `.yml`, and any other conventional extension);
- * anything else (no dot, or a trailing-slash directory entry, whose final
- * split segment is empty) reads as a directory.
+ * Classify one write_scope entry by its own text alone: a trailing `/`
+ * names a directory; any other entry names one file.
  */
-export function looksLikeFile(relPath: string): boolean {
-  const basename = relPath.split('/').pop() ?? relPath;
-  return /\.[A-Za-z0-9]+$/.test(basename);
-}
-
-/**
- * Classify one write_scope entry (already resolved onto the clone root) as a
- * file or a directory: `stat()` when the path exists on disk; the extension
- * heuristic above when it doesn't (ENOENT) — or, defensively, on any other
- * stat error, since this module's "cannot fail" contract (top-of-file doc)
- * means a permission error must degrade to the heuristic rather than throw.
- */
-export function classifyEntry(absPath: string, relPath: string): EntryKind {
-  try {
-    return statSync(absPath).isDirectory() ? 'directory' : 'file';
-  } catch {
-    return looksLikeFile(relPath) ? 'file' : 'directory';
-  }
+export function classifyEntry(relPath: string): EntryKind {
+  return relPath.endsWith('/') ? 'directory' : 'file';
 }
 
 /**
@@ -654,7 +638,7 @@ export function deriveExactFileMounts(
   const writableFiles: string[] = [];
   for (const rel of writeScope) {
     const absPath = joinUnderClone(clonePath, rel);
-    if (classifyEntry(absPath, rel) === 'file') {
+    if (classifyEntry(rel) === 'file') {
       writableFiles.push(absPath);
     } else {
       writableDirs.push(absPath);

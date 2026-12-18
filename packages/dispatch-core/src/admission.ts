@@ -27,7 +27,7 @@ import { fail, ok } from './errors.js';
 import { FULL_SHA, type Handoff, type HandoffMode } from './ho.js';
 import type { WikiShape } from './jail.js';
 import { probeWikiSource } from './wiki-source.js';
-import { validateWriteScopeChain } from './write-scope-chain.js';
+import { checkWriteScopeEntryKind, validateWriteScopeChain } from './write-scope-chain.js';
 import { checkDataMountEntry, isMountableRoot, isWithinRoot } from './mountability.js';
 import { MOUNT_NAME, getHostConfigPath, loadHostConfig, type HostConfig } from './host-config.js';
 import { loadLimitsConfig } from './repo-config.js';
@@ -177,7 +177,13 @@ export async function checkWriteScopeEntryShape(repoRootResolved: string, entry:
  * outside the repo, or that aliases the root or `.git`, is refused (an
  * ordinary within-repo symlink is fine). An entry at or under a path the
  * dispatch jail masks (`SECRET_MASK_PATHS`, jail.ts), as written or through a
- * symlinked ancestor, is refused `WRITE_SCOPE_UNCAPTURABLE`.
+ * symlinked ancestor, is refused `WRITE_SCOPE_UNCAPTURABLE`. For a handoff
+ * with no `base_ref`, an entry also runs `checkWriteScopeEntryKind`
+ * (write-scope-chain.ts): a trailing `/` must name a directory and any other
+ * entry must name a file, checked against this repo's working tree — an
+ * early refusal; the authoritative check is pipeline.ts's
+ * `precreateWriteScopeSkeleton`, against the clone, for every handoff
+ * regardless of `base_ref`.
  */
 async function checkStaleWriteScope(handoff: Handoff, repoRootResolved: string): Promise<DispatchResult<null>> {
   for (const entry of handoff.write_scope) {
@@ -203,6 +209,16 @@ async function checkStaleWriteScope(handoff: Handoff, repoRootResolved: string):
     // the identical rule.
     const entryShapeCheck = await checkWriteScopeEntryShape(repoRootResolved, entry);
     if (!entryShapeCheck.ok) return entryShapeCheck;
+
+    // The file-or-directory kind check runs here only for a handoff with no
+    // base_ref: a chained handoff's clone is cut from base_ref, not the
+    // mother repo's working tree this function checks, so that tree is left
+    // to precreateWriteScopeSkeleton (pipeline.ts), the authoritative,
+    // clone-side check every handoff gets regardless of base_ref.
+    if (!handoff.base_ref) {
+      const entryKindCheck = await checkWriteScopeEntryKind(repoRootResolved, entry);
+      if (!entryKindCheck.ok) return entryKindCheck;
+    }
   }
 
   return ok(null);

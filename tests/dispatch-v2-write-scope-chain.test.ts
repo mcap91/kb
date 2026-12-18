@@ -19,7 +19,7 @@ import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, readlink, rm, symlink,
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 
-import { validateWriteScopeChain } from '../packages/dispatch-core/src/write-scope-chain.js';
+import { checkWriteScopeEntryKind, validateWriteScopeChain } from '../packages/dispatch-core/src/write-scope-chain.js';
 import { precreateWriteScopeSkeleton } from '../packages/dispatch-core/src/pipeline.js';
 
 /**
@@ -151,9 +151,84 @@ describe('WK-0163: ancestor-chain write_scope validation', () => {
     });
 
     it('leaves an existing-path entry unchanged (idempotent)', async () => {
-      const result = await precreateWriteScopeSkeleton(['src'], repoRoot);
+      const result = await precreateWriteScopeSkeleton(['src/'], repoRoot);
       expect(result.ok).toBe(true);
       expect(existsSync(join(repoRoot, 'src'))).toBe(true);
+    });
+  });
+
+  // The trailing slash decides file vs directory, and a slash that
+  // disagrees with what already exists on disk is refused before anything
+  // is created for any entry of the list.
+  describe('checkWriteScopeEntryKind (write-scope-chain.ts) and precreateWriteScopeSkeleton -- the trailing-slash rule', () => {
+    it('checkWriteScopeEntryKind admits a missing entry regardless of its trailing slash', async () => {
+      const asDir = await checkWriteScopeEntryKind(repoRoot, 'docs/v1.2/');
+      expect(asDir.ok).toBe(true);
+      const asFile = await checkWriteScopeEntryKind(repoRoot, 'bin/tool');
+      expect(asFile.ok).toBe(true);
+    });
+
+    it('checkWriteScopeEntryKind refuses an existing directory written without its slash, naming the entry and the form to write', async () => {
+      const result = await checkWriteScopeEntryKind(repoRoot, 'src');
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('STALE_WRITE_SCOPE');
+      expect(result.message).toContain('"src"');
+      expect(result.message).toContain('is a directory');
+      expect(result.message).toContain('"src/"');
+    });
+
+    it('checkWriteScopeEntryKind refuses an existing file written with a trailing slash, naming the entry and the form to write', async () => {
+      const result = await checkWriteScopeEntryKind(repoRoot, 'README.md/');
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('STALE_WRITE_SCOPE');
+      expect(result.message).toContain('"README.md/"');
+      expect(result.message).toContain('is a file');
+      expect(result.message).toContain('"README.md"');
+    });
+
+    it('precreateWriteScopeSkeleton creates a missing "docs/v1.2/" as a directory', async () => {
+      const result = await precreateWriteScopeSkeleton(['docs/v1.2/'], repoRoot);
+      expect(result.ok).toBe(true);
+      expect(existsSync(join(repoRoot, 'docs', 'v1.2'))).toBe(true);
+      const stats = await lstat(join(repoRoot, 'docs', 'v1.2'));
+      expect(stats.isDirectory()).toBe(true);
+    });
+
+    it('precreateWriteScopeSkeleton creates a missing "bin/tool" as an empty file and returns it in the skeleton paths', async () => {
+      const result = await precreateWriteScopeSkeleton(['bin/tool'], repoRoot);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(existsSync(join(repoRoot, 'bin', 'tool'))).toBe(true);
+      const stats = await lstat(join(repoRoot, 'bin', 'tool'));
+      expect(stats.isFile()).toBe(true);
+      expect(stats.size).toBe(0);
+      expect(result.data).toContain('bin/tool');
+    });
+
+    it('refuses an existing directory "src" written as "src", creating nothing for any entry of the list', async () => {
+      const before = await snapshotTree(repoRoot);
+
+      const result = await precreateWriteScopeSkeleton(['docs/good.txt', 'src'], repoRoot);
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('STALE_WRITE_SCOPE');
+      expect(result.message).toContain('"src"');
+      expect(result.message).toContain('is a directory');
+
+      const after = await snapshotTree(repoRoot);
+      expect(after).toEqual(before);
+      expect(existsSync(join(repoRoot, 'docs'))).toBe(false);
+    });
+
+    it('refuses an existing file "README.md" written as "README.md/"', async () => {
+      const result = await precreateWriteScopeSkeleton(['README.md/'], repoRoot);
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('STALE_WRITE_SCOPE');
+      expect(result.message).toContain('"README.md/"');
+      expect(result.message).toContain('is a file');
     });
   });
 

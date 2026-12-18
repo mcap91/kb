@@ -11,6 +11,7 @@ import type { DispatchResult } from './errors.js';
 import { ok, fail } from './errors.js';
 import { FIXUP_FINDINGS_HEADING } from './assemble.js';
 import { checkWriteScopeEntryShape, readFirstEntryExists } from './admission.js';
+import { checkWriteScopeEntryKind } from './write-scope-chain.js';
 import { parseHandoff } from './ho.js';
 import { evidenceForDelivery, readValidationEvidence, validationEvidencePath, type ValidationEvidence } from './host-validation.js';
 import { loadValidationRegistry } from './repo-config.js';
@@ -179,12 +180,27 @@ export function renderHandoff(id: string, opts: CreateHandoffOpts, stamps: Hando
  * `.git`-segment / root-aliasing refusal admission applies at dispatch time,
  * now also enforced at authoring time so a broken HO never even reaches
  * disk. Every family: the refusal names only the rule, never another
- * family.
+ * family. For a handoff with no `base_ref`, also runs
+ * `checkWriteScopeEntryKind` (write-scope-chain.ts) against the repo working
+ * tree: a trailing `/` must name a directory and any other entry must name a
+ * file. A chained handoff's clone is cut from `base_ref`, not the working
+ * tree checked here, so that case is left entirely to pipeline.ts's
+ * `precreateWriteScopeSkeleton`, the authoritative clone-side check every
+ * handoff gets regardless of `base_ref`.
  */
-async function checkWriteScopeEntriesForAuthoring(targetDir: string, writeScope: string[]): Promise<DispatchResult<null>> {
+async function checkWriteScopeEntriesForAuthoring(
+  targetDir: string,
+  writeScope: string[],
+  baseRef: string | null | undefined,
+): Promise<DispatchResult<null>> {
   for (const entry of writeScope) {
     const shapeCheck = await checkWriteScopeEntryShape(targetDir, entry);
     if (!shapeCheck.ok) return shapeCheck;
+
+    if (!baseRef) {
+      const kindCheck = await checkWriteScopeEntryKind(targetDir, entry);
+      if (!kindCheck.ok) return kindCheck;
+    }
   }
   return ok(null);
 }
@@ -615,7 +631,7 @@ export async function createHandoff(
   const timeoutCheck = checkTimeoutSecs(opts.timeout_secs);
   if (!timeoutCheck.ok) return timeoutCheck;
 
-  const writeScopeCheck = await checkWriteScopeEntriesForAuthoring(targetDir, opts.write_scope ?? []);
+  const writeScopeCheck = await checkWriteScopeEntriesForAuthoring(targetDir, opts.write_scope ?? [], opts.base_ref);
   if (!writeScopeCheck.ok) return writeScopeCheck;
 
   const templateResult = await loadHandoffTemplate(targetDir);

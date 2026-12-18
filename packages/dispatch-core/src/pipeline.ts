@@ -54,8 +54,10 @@ import {
   buildBwrapPlan,
   classifyEntry,
   deriveExactFileMounts,
+  type EntryKind,
   type WikiShape,
 } from './jail.js';
+import { checkWriteScopeEntryKind } from './write-scope-chain.js';
 import { isMountableRoot } from './mountability.js';
 import { spawnIsolated, type SpawnResult } from './spawn-isolated.js';
 import {
@@ -962,7 +964,12 @@ function spawnAndWait(
  * file/dir is writable, never a widened parent. Returns clone-RELATIVE
  * paths: `buildBwrapPlan`'s own `joinUnderClone` re-resolves relative
  * entries onto `clonePath`, the same contract `handoff.write_scope` itself
- * already satisfies, so this is a drop-in override either way.
+ * already satisfies, so this is a drop-in override either way. This output
+ * is only ever BOUND (`buildJailPlanSteps`'s write_scope loop, jail.ts) —
+ * never re-classified: `deriveExactFileMounts` already read each entry's own
+ * trailing slash once, here, and a mount path (slash stripped for claude/
+ * codex by `relative()` below) must never be run back through
+ * `classifyEntry` as if it were a fresh entry.
  */
 export function familyWriteScope(family: BackendFamily, writeScope: string[], clonePath: string): string[] {
   if (family === 'claude' || family === 'codex') {
@@ -1235,10 +1242,10 @@ async function buildRecoveryScanList(dir: string): Promise<DispatchResult<Secret
 async function computeRecoverySkeletonPaths(clonePath: string, headSha: string, writeScope: string[]): Promise<string[]> {
   const skeletonPaths: string[] = [];
   for (const rel of writeScope) {
+    if (classifyEntry(rel) !== 'file') continue;
     const trimmed = rel.replace(/^\/+/, '').replace(/\/+$/, '');
     if (!trimmed) continue;
     const absPath = join(clonePath, trimmed);
-    if (classifyEntry(absPath, trimmed) !== 'file') continue;
     if (!existsSync(absPath)) continue;
     const lsTree = await spawnAndWait('git', [...frozenGitArgs(), 'ls-tree', headSha, '--', trimmed], { cwd: clonePath });
     if (lsTree.code === 0 && lsTree.stdout.trim().length === 0) {
@@ -1887,18 +1894,21 @@ export async function collectMountWrites(
 export async function precreateWriteScopeSkeleton(writeScope: string[], clonePath: string): Promise<DispatchResult<string[]>> {
   const createdSkeletonPaths: string[] = [];
 
-  const toCreate: Array<{ entryPath: string; trimmed: string }> = [];
+  const toCreate: Array<{ entryPath: string; trimmed: string; kind: EntryKind }> = [];
   for (const rel of writeScope) {
     const shapeCheck = await checkWriteScopeEntryShape(clonePath, rel);
     if (!shapeCheck.ok) return shapeCheck;
 
+    const kindCheck = await checkWriteScopeEntryKind(clonePath, rel);
+    if (!kindCheck.ok) return kindCheck;
+
     const trimmed = rel.replace(/^\/+/, '').replace(/\/+$/, '');
     if (!trimmed) continue;
-    toCreate.push({ entryPath: join(clonePath, trimmed), trimmed });
+    toCreate.push({ entryPath: join(clonePath, trimmed), trimmed, kind: classifyEntry(rel) });
   }
 
-  for (const { entryPath, trimmed } of toCreate) {
-    if (classifyEntry(entryPath, trimmed) === 'file') {
+  for (const { entryPath, trimmed, kind } of toCreate) {
+    if (kind === 'file') {
       const parentDir = dirname(entryPath);
       try {
         await mkdir(parentDir, { recursive: true });
@@ -3082,19 +3092,15 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
     // mother HEAD, never to a restored `.gitattributes`. The clone's index
     // and HEAD stay at the base; only the worktree changes.
     if (resumedSalvage !== null) {
-      // Classify every write_scope entry on the PRE-restore tree (the base
-      // plus step 9b's skeleton, the same tree step 9b itself classified).
-      // `git restore` below can delete a tracked file and, with it, the
-      // last directory that contained it; classifying AFTER the restore
-      // would make `classifyEntry` fall back to its extension heuristic on
-      // the now-missing path and disagree with step 9b's own classification
-      // of that same entry.
+      // classifyEntry decides by the entry's own trailing slash alone, never
+      // by disk state (jail.ts), so this runs the same regardless of where
+      // it falls relative to the restore below.
       const directoryEntries: string[] = [];
       for (const rel of handoff.write_scope) {
         const trimmed = rel.replace(/^\/+/, '').replace(/\/+$/, '');
         if (!trimmed) continue;
         const entryPath = join(clonePath, trimmed);
-        if (classifyEntry(entryPath, trimmed) !== 'file') {
+        if (classifyEntry(rel) !== 'file') {
           directoryEntries.push(entryPath);
         }
       }

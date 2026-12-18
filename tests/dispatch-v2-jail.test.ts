@@ -24,8 +24,8 @@ import { join } from 'node:path';
 import {
   buildBwrapPlan,
   buildJailArgs,
+  classifyEntry,
   classifyWikiShape,
-  looksLikeFile,
   SECRET_MASK_PATHS,
   SYSTEM_ROOTS,
   type BwrapInjectedFile,
@@ -1109,17 +1109,17 @@ describe('runtime env roots (WK-0201)', () => {
   });
 });
 
-describe('classifyEntry / looksLikeFile — write_scope file vs directory classification', () => {
-  it('looksLikeFile returns true for paths with file extensions', () => {
-    expect(looksLikeFile('smoke-result.txt')).toBe(true);
-    expect(looksLikeFile('src/index.ts')).toBe(true);
-    expect(looksLikeFile('docs/notes.md')).toBe(true);
+describe('classifyEntry — write_scope file vs directory classification by trailing slash alone', () => {
+  it('a trailing slash names a directory', () => {
+    expect(classifyEntry('src/')).toBe('directory');
+    expect(classifyEntry('docs/v1.2/')).toBe('directory');
   });
 
-  it('looksLikeFile returns false for directory-shaped paths', () => {
-    expect(looksLikeFile('src/')).toBe(false);
-    expect(looksLikeFile('src')).toBe(false);
-    expect(looksLikeFile('docs/api')).toBe(false);
+  it('any other entry names a file', () => {
+    expect(classifyEntry('src')).toBe('file');
+    expect(classifyEntry('bin/tool')).toBe('file');
+    expect(classifyEntry('Makefile')).toBe('file');
+    expect(classifyEntry('src/index.ts')).toBe('file');
   });
 });
 

@@ -157,14 +157,46 @@ describe('admission.ts — S4 full admission gate (new refusal codes)', () => {
         },
       );
 
-      it('admits README.md (existing root-level file), a not-yet-existing NEW.md, docs/ and docs (an existing directory), and src/a.ts', async () => {
+      it('admits README.md (existing root-level file), a not-yet-existing NEW.md, docs/ (an existing directory, written with its slash), and src/a.ts', async () => {
         await mkdir(join(tempDir, 'docs'), { recursive: true });
-        for (const entry of ['README.md', 'NEW.md', 'docs/', 'docs', 'src/a.ts']) {
+        for (const entry of ['README.md', 'NEW.md', 'docs/', 'src/a.ts']) {
           const result = await checkAdmission(makeHandoff({ write_scope: [entry] }), tempDir);
           expect(result.ok).toBe(false);
           if (result.ok) return;
           expect(result.error).toBe('WORK_ITEM_NOT_FOUND');
         }
+      });
+
+      // The trailing slash decides file vs directory; an entry whose
+      // slash disagrees with an existing path refuses STALE_WRITE_SCOPE
+      // for a handoff with no base_ref, naming the entry and the form to
+      // write — but never for a chained handoff, whose clone (not this
+      // mother-repo working tree) is the authoritative check
+      // (precreateWriteScopeSkeleton, pipeline.ts).
+      describe('entry-kind rule: the trailing slash must match what already exists on disk', () => {
+        it('refuses an existing directory "src" written without its slash, for a handoff with no base_ref', async () => {
+          const result = await checkAdmission(makeHandoff({ write_scope: ['src'] }), tempDir);
+          expect(result.ok).toBe(false);
+          if (result.ok) return;
+          expect(result.error).toBe('STALE_WRITE_SCOPE');
+          expect(result.message).toContain('"src"');
+          expect(result.message).toContain('is a directory');
+          expect(result.message).toContain('"src/"');
+        });
+
+        it('admits the same handoff written as "src/"', async () => {
+          const result = await checkAdmission(makeHandoff({ write_scope: ['src/'] }), tempDir);
+          expect(result.ok).toBe(false);
+          if (result.ok) return;
+          expect(result.error).toBe('WORK_ITEM_NOT_FOUND');
+        });
+
+        it('is not refused by this check when the handoff has a base_ref, even though "src" is a directory', async () => {
+          const result = await checkAdmission(makeHandoff({ base_ref: 'dispatch/HO-9999', write_scope: ['src'] }), tempDir);
+          expect(result.ok).toBe(false);
+          if (result.ok) return;
+          expect(result.error).toBe('BAD_BASE_REF');
+        });
       });
 
       // A redteam-found gap: a tracked symlink aliasing `.git` makes a
