@@ -532,14 +532,14 @@ export interface ProviderCostCoverage {
 }
 
 /**
- * Render the `provider_cost_coverage` row value (WK-0266 ruling 7): `k/n`
- * when every 2xx record carried a cost (including `0/0`) or when none did
- * (`k === 0`), else `k/n ($X billed)` with `X` the sum of the known costs —
- * the example in the WK is `49/50 ($1.2345 billed)`; the billed note only
- * ever shows for `0 < k < n`, never for an all-or-nothing `k`. Returns
+ * Render the `provider_cost_coverage` row value per the provider-cost-coverage
+ * rendering rule: `k/n` when every 2xx record carried a cost (including
+ * `0/0`) or when none did (`k === 0`), else `k/n ($X billed)` with `X` the
+ * sum of the known costs, e.g. `49/50 ($1.2345 billed)`; the billed note
+ * only ever shows for `0 < k < n`, never for an all-or-nothing `k`. Returns
  * `undefined` (row omitted) when the caller has no coverage data at all
  * (non-pi families, whose traffic is CONNECT-tunnelled and never reaches the
- * forwarder's tap — WK-0266 Scope "Out").
+ * forwarder's tap).
  */
 function formatProviderCostCoverage(coverage: ProviderCostCoverage | undefined): string | undefined {
   if (!coverage) return undefined;
