@@ -456,6 +456,19 @@ describe('adapters/claude.ts — CLAUDE_LOGIN_RULE', () => {
     expect(CLAUDE_LOGIN_RULE.endMs(null)).toBeNull();
     expect(CLAUDE_LOGIN_RULE.endMs('not an object')).toBeNull();
   });
+
+  it('renew.argv builds the exact model-less claude call, and leadSecs is 240', () => {
+    expect(CLAUDE_LOGIN_RULE.renew.leadSecs).toBe(240);
+    expect(CLAUDE_LOGIN_RULE.renew.argv('/x/cli')).toEqual([
+      '/x/cli',
+      '-p',
+      'ok',
+      '--tools',
+      '',
+      '--strict-mcp-config',
+      '--no-session-persistence',
+    ]);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -522,5 +535,17 @@ describe('adapters/codex.ts — CODEX_LOGIN_RULE', () => {
     expect(CODEX_LOGIN_RULE.endMs({ tokens: { access_token: tokenWithExp(-1e20) } })).toBeNull();
     expect(CODEX_LOGIN_RULE.endMs(null)).toBeNull();
     expect(CODEX_LOGIN_RULE.endMs('not an object')).toBeNull();
+  });
+
+  it('renew.argv builds the exact model-less codex call, and leadSecs is 240', () => {
+    expect(CODEX_LOGIN_RULE.renew.leadSecs).toBe(240);
+    expect(CODEX_LOGIN_RULE.renew.argv('/x/cli')).toEqual([
+      '/x/cli',
+      'exec',
+      '--skip-git-repo-check',
+      '--sandbox',
+      'read-only',
+      'ok',
+    ]);
   });
 });

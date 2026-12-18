@@ -77,15 +77,23 @@ function claudeJailCopy(parsed: unknown): unknown {
   return { ...cloned, claudeAiOauth: rest };
 }
 
-/** This family's login-file rule (credentials.ts's `LoginFileRule`) -- the one home of claude's end-time and jail-copy facts. */
+/**
+ * This family's login-file rule (credentials.ts's `LoginFileRule`) -- the
+ * one home of claude's end-time, jail-copy and renewal facts. `renew.argv`
+ * builds claude's own smallest model-less call (`-p ok`, no tools, no MCP
+ * config, no session persistence) so the CLI renews its login as a side
+ * effect without doing any real work; `envDrop` removes the vars that would
+ * make it authenticate with something other than its login file, or keep
+ * that file in another folder than the one kb reads.
+ */
 export const CLAUDE_LOGIN_RULE: LoginFileRule = {
-  subject: 'claude login',
-  fileDisplay: '~/.claude/.credentials.json',
   endMs: claudeEndMs,
   jailCopy: claudeJailCopy,
-  renewStep:
-    "start or use a Claude Code session on this host so that it renews the login (a session renews it in " +
-    "the login's last minutes, and the new login lasts about 8 hours), then dispatch again.",
+  renew: {
+    leadSecs: 240,
+    argv: (cli) => [cli, '-p', 'ok', '--tools', '', '--strict-mcp-config', '--no-session-persistence'],
+    envDrop: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CONFIG_DIR'],
+  },
 };
 
 export interface ClaudeInvocation {

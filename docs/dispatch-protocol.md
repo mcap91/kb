@@ -437,18 +437,32 @@ Each variable's file path lives in the host config instead (`host.json`, see "Ho
   path.
 - **`CREDENTIALS_WITH_WEB`** — `credentials:` and `web: true` are mutually exclusive in the same HO. A
   worker must never hold both a live secret and open network access in the same run.
-- **`CREDENTIAL_EXPIRES_DURING_RUN`** — a claude or codex run that authenticates with the host login
-  file (`~/.claude/.credentials.json` or `~/.codex/auth.json`) is refused before any clone or worker when
-  that login's end time falls before now plus the run's worker limit plus a 600s margin: Claude's end is
-  `claudeAiOauth.expiresAt`; Codex's is the `exp` claim of its access token (a JWT), since a codex login
-  also ends — about 10 days after its last renewal. The worker holds only a read-only copy of the login
-  with its renewal credential stripped or replaced (see "Wall 1" above), cannot renew it itself, and a
-  host session that renews the login in its last minutes revokes that copy — so a login that ends mid-run
-  stops the worker with a 401 and the run's work is spent. Next step: set `timeout_secs` on the handoff to
-  at most the fit the message names, or renew the login on this host (a Claude Code session for claude;
-  `codex login` for codex), then dispatch again. This check runs inside the background controller (like
-  every v2 refusal), so `dispatch` returns a run id and the refusal shows up in the run's `state.json` and
-  in `watch`'s output rather than as a synchronous error.
+- No run is refused because its login would end during it. While a run that authenticates with a login
+  file (`~/.claude/.credentials.json` or `~/.codex/auth.json`) is live, kb starts the host's own CLI when
+  that login's access token ends within four minutes, and before the worker starts when the token has
+  already ended. That is one small model call on the operator's account, under the host CLI's own
+  settings (user hooks run), from an empty temp folder, in its own process group. The CLI renews the
+  login and the run's copy (see "Wall 1" above) follows. Each run starts at most three calls for one
+  login end, a minute apart, none within 5s of a write to the host login file, and one at a time for one
+  login file across runs (a lock file under `~/.kb-dispatch/`); several runs live at one end can each
+  make their three. A run's end or a cancel never cuts a renewal short: it waits for one already running,
+  at most 55s, and no renewal starts after the worker's limit is reached or a cancel begins. At launch,
+  when the login has already ended or is in its last four minutes, the worker starts only after a
+  renewal, or after about a minute of waiting for one. A watch can then return the run still running, and
+  `stop-run` can report that cancel cleanup may still be running; neither is a failure, and the run's
+  `state.json` holds the final state. Only the renewal's own 45s timeout ends it; a CLI killed then can
+  have spent the login's refresh token without saving the new one, so the log names a timeout with the
+  step: sign in again on the host if the login no longer works. Each attempt and its result are in the
+  run's `login-keeper.log`; a failed renewal does not stop the run. kb never writes a host login file and
+  never sends a refresh token. Limits: the sign-in's own end (for claude, `claudeAiOauth.refreshTokenExpiresAt`)
+  cannot be renewed, so the worker then stops with a 401 and the operator signs in again; a host CLI that
+  is set up to authenticate with an API key in its own settings file, or that the controller's
+  environment points at another provider or endpoint (for claude, for example, `CLAUDE_CODE_USE_BEDROCK`,
+  `CLAUDE_CODE_USE_VERTEX` or `ANTHROPIC_BASE_URL`; for codex `OPENAI_BASE_URL`), may not renew the login
+  file; the lock keeps kb's own runs apart, not kb's call and a host codex session that renews at the
+  same moment: both then send the same refresh token, and whether the vendor ends the login after that is
+  not known. `login-keeper.log` is in the run folder, which the worker can read; it holds no credential
+  value, and the host CLI's error text is added to it only after the worker has ended.
 - A `vars` key that collides with an injected credential's var name (or the backend's own
   `api_key_env`) is refused — a non-secret channel must never be able to shadow or masquerade as a
   credential.
@@ -1468,7 +1482,7 @@ is the source list; a test fails if this table and that list disagree:
 | Handoff shape | `BAD_RECORD` |
 | Admission (repo-local) | `MISSING_WRITE_SCOPE`, `ENVELOPE_EXCEEDS_MODE`, `STALE_WRITE_SCOPE`, `WRITE_SCOPE_UNCAPTURABLE`, `MISSING_READ_FIRST`, `DIRTY_REPO`, `UNCOMMITTED_READ_FIRST`, `BAD_BASE_REF`, `BAD_DATA_MOUNT`, `MOUNT_NOT_CONFIGURED`, `BAD_RUNTIME_ENV`, `RUNTIME_EXPORT_OVERLAP`, `WORKER_TIMEOUT_EXCEEDS_CAP`, `WORK_ITEM_NOT_FOUND`, `REVIEWED_SHA_MISMATCH`, `BASE_DRIFT`, `ADMISSION_FAILED` |
 | Model/backend resolution | `MODEL_NOT_FOUND`, `EFFORT_UNSUPPORTED`, `NO_MODEL_DEFAULT`, `AMBIGUOUS_MODEL_DEFAULT`, `AMBIGUOUS_BACKEND`, `HOST_CONFIG_NOT_FOUND`, `BACKEND_NOT_CONFIGURED` |
-| Credentials | `CREDENTIALS_WITH_WEB`, `UNKNOWN_PROFILE`, `CREDENTIAL_NOT_CONFIGURED`, `CREDENTIAL_EXPIRES_DURING_RUN`, `PROFILE_NOT_CONFIGURED` |
+| Credentials | `CREDENTIALS_WITH_WEB`, `UNKNOWN_PROFILE`, `CREDENTIAL_NOT_CONFIGURED`, `PROFILE_NOT_CONFIGURED` |
 | Host / prompt budget | `PREFLIGHT_FAILED`, `NO_ISOLATION_ROUTE`, `CLI_PATH_NOT_MOUNTABLE`, `CONTEXT_BUDGET_EXCEEDED` |
 | Worker-specific | `CLAUDE_PERMISSION_PROBE_FAILED` |
 | Concurrency | `ACTIVE_RUN_EXISTS` |

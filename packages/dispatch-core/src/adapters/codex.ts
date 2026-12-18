@@ -115,13 +115,23 @@ function codexJailCopy(parsed: unknown): unknown {
   return { ...cloned, tokens: { ...tokens, refresh_token: CODEX_JAIL_REFRESH_PLACEHOLDER } };
 }
 
-/** This family's login-file rule (credentials.ts's `LoginFileRule`) -- the one home of codex's end-time and jail-copy facts. */
+/**
+ * This family's login-file rule (credentials.ts's `LoginFileRule`) -- the
+ * one home of codex's end-time, jail-copy and renewal facts. `renew.argv`
+ * builds codex's own smallest model-less call (`exec ok`, read-only
+ * sandbox, no git-repo check) so the CLI renews its login as a side effect
+ * without doing any real work; `envDrop` removes the vars that would make
+ * it authenticate with something other than its login file, or keep that
+ * file in another folder than the one kb reads.
+ */
 export const CODEX_LOGIN_RULE: LoginFileRule = {
-  subject: 'codex login',
-  fileDisplay: '~/.codex/auth.json',
   endMs: codexEndMs,
   jailCopy: codexJailCopy,
-  renewStep: 'sign in again on this host with codex login (a new codex login lasts about 10 days), then dispatch again.',
+  renew: {
+    leadSecs: 240,
+    argv: (cli) => [cli, 'exec', '--skip-git-repo-check', '--sandbox', 'read-only', 'ok'],
+    envDrop: ['OPENAI_API_KEY', 'CODEX_API_KEY', 'CODEX_HOME'],
+  },
 };
 
 export interface CodexInvocation {

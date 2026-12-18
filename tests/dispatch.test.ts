@@ -19,6 +19,7 @@ import type { BwrapProbeResult, Handoff, V2HandoffMode } from '@kb/dispatch-core
 import { assemblePrompt, parseHandoffContent } from '@kb/dispatch-core';
 import * as spawnIsolatedModule from '../packages/dispatch-core/src/spawn-isolated.js';
 import * as cloneModule from '../packages/dispatch-core/src/clone.js';
+import * as loginKeeperModule from '../packages/dispatch-core/src/login-keeper.js';
 import * as deliveryModule from '../packages/dispatch-core/src/delivery.js';
 import * as captureModule from '../packages/dispatch-core/src/capture.js';
 import { ok as dispatchOk, fail as dispatchFail } from '../packages/dispatch-core/src/errors.js';
@@ -807,9 +808,17 @@ async function setupTimeoutRepo(opts: TimeoutRepoOpts = {}): Promise<string> {
 
   const timeoutLine = opts.timeoutSecsLine ? `\n${opts.timeoutSecsLine}` : '';
   const writeScopeJson = JSON.stringify(opts.writeScope ?? ['src/']);
+  // The codex variant of this fixture (added for the codex describe) carries
+  // no real record id in its title or body; the claude variant (pre-existing)
+  // is unchanged.
+  const title = opts.family === 'codex' ? 'watchdog fixture (codex)' : 'WK-0244 watchdog fixture';
+  const bodySentence =
+    opts.family === 'codex'
+      ? 'Placeholder fixture for the watchdog test; spawnIsolated is mocked so this body is never read by a worker.'
+      : 'Placeholder fixture for the WK-0244 watchdog test; spawnIsolated is mocked so this body is never read by a worker.';
   const hoContent = `---
 id: HO-TIMEOUT
-title: WK-0244 watchdog fixture
+title: ${title}
 mode: implement
 write_scope: ${writeScopeJson}
 base_ref: null
@@ -826,7 +835,7 @@ status: draft
 ---
 
 ## Task
-Placeholder fixture for the WK-0244 watchdog test; spawnIsolated is mocked so this body is never read by a worker.
+${bodySentence}
 `;
 
   await mkdir(join(repoRoot, 'wiki', 'handoffs'), { recursive: true });
@@ -1206,7 +1215,7 @@ describe('pipeline.ts — WK-0244 per-HO worker timeout (stubbed-clock seam: moc
 // never reaches it.
 // ---------------------------------------------------------------------------
 
-describe('pipeline.ts — claude login lifetime refusal (stubbed-clock seam: mocked spawnIsolated, no real wait)', () => {
+describe('pipeline.ts — a claude login\'s end does not refuse a run (stubbed-clock seam: mocked spawnIsolated, no real wait)', () => {
   let savedHome: string | undefined;
   let testHome: string | undefined;
 
@@ -1234,25 +1243,25 @@ describe('pipeline.ts — claude login lifetime refusal (stubbed-clock seam: moc
     process.env.HOME = testHome;
   }
 
-  it('refuses CREDENTIAL_EXPIRES_DURING_RUN before createClone or spawnIsolated when the login ends in 30 minutes under the built-in 3600s timeout', async () => {
+  // The planted login's end (30 minutes away) is outside the login keeper's
+  // own 240s renewal lead, so no renewal is ever attempted here; this proves
+  // only that the run is no longer refused for it (no launch-time check).
+  it('reaches the mocked worker (createClone and spawnIsolated both called) when the login ends in 30 minutes under the built-in 3600s timeout', async () => {
     await plantLogin(Date.now() + 30 * 60 * 1000);
     const repoRoot = await setupTimeoutRepo();
     stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
     const createCloneSpy = vi.spyOn(cloneModule, 'createClone');
-    const spawnSpy = vi.spyOn(spawnIsolatedModule, 'spawnIsolated');
+    const { getTimeoutMs } = mockSpawnIsolatedForTimeout('completes');
     try {
-      const result = await runDispatch({
+      await runDispatch({
         dir: repoRoot,
         handoff: 'wiki/handoffs/HO-TIMEOUT.md',
         model: 'claude-sonnet-5',
         backend: 'claude-saas',
         preflight: false,
       });
-      expect(result.ok).toBe(false);
-      if (result.ok) return;
-      expect(result.error).toBe('CREDENTIAL_EXPIRES_DURING_RUN');
-      expect(createCloneSpy).not.toHaveBeenCalled();
-      expect(spawnSpy).not.toHaveBeenCalled();
+      expect(createCloneSpy).toHaveBeenCalled();
+      expect(getTimeoutMs()).toBeDefined();
     } finally {
       await rm(repoRoot, { recursive: true, force: true });
     }
@@ -1277,11 +1286,28 @@ describe('pipeline.ts — claude login lifetime refusal (stubbed-clock seam: moc
     }
   });
 
-  it('reaches the mocked worker when the login ends in 30 minutes but timeout_secs: 60 on the handoff fits comfortably', async () => {
-    await plantLogin(Date.now() + 30 * 60 * 1000);
-    const repoRoot = await setupTimeoutRepo({ timeoutSecsLine: 'timeout_secs: 60' });
+  // The login keeper's own wiring into pipeline.ts: `startLoginKeeper` gets
+  // this run's exact `renewCliPath`/`baselineBytes`, and `noNewRenewals`
+  // tracks the run's cancel signal and the post-worker abort.
+  it('wires renewCliPath and baselineBytes from this run, with noNewRenewals not yet aborted while the worker runs', async () => {
+    await plantLogin(Date.now() + 8 * 60 * 60 * 1000);
+    const repoRoot = await setupTimeoutRepo();
     stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
-    const { getTimeoutMs } = mockSpawnIsolatedForTimeout('completes');
+    const keeperSpy = vi.spyOn(loginKeeperModule, 'startLoginKeeper');
+    let sawAbortedDuringSpawn: boolean | undefined;
+    vi.spyOn(spawnIsolatedModule, 'spawnIsolated').mockImplementation(async (_plan, opts) => {
+      sawAbortedDuringSpawn = keeperSpy.mock.calls[0]?.[0]?.noNewRenewals?.aborted;
+      if (opts?.stdoutLogPath) await writeFile(opts.stdoutLogPath, '', 'utf8');
+      return dispatchOk({
+        stdout: '',
+        stderr: '',
+        exitCode: 0,
+        signal: null,
+        truncated: false,
+        timedOut: false,
+        streamDrainTimedOut: false,
+      });
+    });
     try {
       await runDispatch({
         dir: repoRoot,
@@ -1290,7 +1316,70 @@ describe('pipeline.ts — claude login lifetime refusal (stubbed-clock seam: moc
         backend: 'claude-saas',
         preflight: false,
       });
-      expect(getTimeoutMs()).toBe(60 * 1000);
+      expect(keeperSpy).toHaveBeenCalled();
+      const opts = keeperSpy.mock.calls[0]![0];
+      const loginEntry = opts.files[0]!;
+      expect(loginEntry.renewCliPath).toBe('/usr/bin/claude');
+      expect(loginEntry.baselineBytes).toBeDefined();
+      expect(JSON.parse(loginEntry.baselineBytes!).claudeAiOauth.accessToken).toBe('planted-claude-access-0123456789');
+      expect(sawAbortedDuringSpawn).toBe(false);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('aborts noNewRenewals when a cancel latches before the worker call', async () => {
+    await plantLogin(Date.now() + 8 * 60 * 60 * 1000);
+    const repoRoot = await setupTimeoutRepo();
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    const keeperSpy = vi.spyOn(loginKeeperModule, 'startLoginKeeper');
+    let sawAbortedDuringSpawn: boolean | undefined;
+    vi.spyOn(spawnIsolatedModule, 'spawnIsolated').mockImplementation(async (_plan, opts) => {
+      sawAbortedDuringSpawn = keeperSpy.mock.calls[0]?.[0]?.noNewRenewals?.aborted;
+      if (opts?.stdoutLogPath) await writeFile(opts.stdoutLogPath, '', 'utf8');
+      return dispatchOk({
+        stdout: '',
+        stderr: '',
+        exitCode: 0,
+        signal: null,
+        truncated: false,
+        timedOut: false,
+        streamDrainTimedOut: false,
+      });
+    });
+    try {
+      await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        registerCancelCleanup: (handle: CancelHandle) => {
+          handle.latch();
+        },
+      });
+      expect(sawAbortedDuringSpawn).toBe(true);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('aborts noNewRenewals after the run returns, win or lose', async () => {
+    await plantLogin(Date.now() + 8 * 60 * 60 * 1000);
+    const repoRoot = await setupTimeoutRepo();
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    const keeperSpy = vi.spyOn(loginKeeperModule, 'startLoginKeeper');
+    mockSpawnIsolatedForTimeout('completes');
+    try {
+      await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+      });
+      const opts = keeperSpy.mock.calls[0]![0];
+      expect(opts.noNewRenewals?.aborted).toBe(true);
     } finally {
       await rm(repoRoot, { recursive: true, force: true });
     }
@@ -1304,7 +1393,7 @@ describe('pipeline.ts — claude login lifetime refusal (stubbed-clock seam: moc
 // payload holds exp.
 // ---------------------------------------------------------------------------
 
-describe('pipeline.ts — codex login lifetime refusal (stubbed-clock seam: mocked spawnIsolated, no real wait)', () => {
+describe('pipeline.ts — a codex login\'s end does not refuse a run (stubbed-clock seam: mocked spawnIsolated, no real wait)', () => {
   let savedHome: string | undefined;
   let testHome: string | undefined;
 
@@ -1348,25 +1437,25 @@ describe('pipeline.ts — codex login lifetime refusal (stubbed-clock seam: mock
     process.env.HOME = testHome;
   }
 
-  it('refuses CREDENTIAL_EXPIRES_DURING_RUN before createClone or spawnIsolated when the login ends in 30 minutes under the built-in 3600s timeout', async () => {
+  // The planted login's end (30 minutes away) is outside the login keeper's
+  // own 240s renewal lead, so no renewal is ever attempted here; this proves
+  // only that the run is no longer refused for it (no launch-time check).
+  it('reaches the mocked worker (createClone and spawnIsolated both called) when the login ends in 30 minutes under the built-in 3600s timeout', async () => {
     await plantLogin(Date.now() + 30 * 60 * 1000);
     const repoRoot = await setupTimeoutRepo({ family: 'codex' });
     stubToolchainProbes({ name: 'codex', path: '/usr/bin/codex' });
     const createCloneSpy = vi.spyOn(cloneModule, 'createClone');
-    const spawnSpy = vi.spyOn(spawnIsolatedModule, 'spawnIsolated');
+    const { getTimeoutMs } = mockSpawnIsolatedForTimeout('completes');
     try {
-      const result = await runDispatch({
+      await runDispatch({
         dir: repoRoot,
         handoff: 'wiki/handoffs/HO-TIMEOUT.md',
         model: 'gpt-5.5',
         backend: 'codex-saas',
         preflight: false,
       });
-      expect(result.ok).toBe(false);
-      if (result.ok) return;
-      expect(result.error).toBe('CREDENTIAL_EXPIRES_DURING_RUN');
-      expect(createCloneSpy).not.toHaveBeenCalled();
-      expect(spawnSpy).not.toHaveBeenCalled();
+      expect(createCloneSpy).toHaveBeenCalled();
+      expect(getTimeoutMs()).toBeDefined();
     } finally {
       await rm(repoRoot, { recursive: true, force: true });
     }
