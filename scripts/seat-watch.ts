@@ -54,12 +54,24 @@ export function outlook(now: Reading, prev: Reading | undefined, nextWakeSecs = 
   return { ratePerMin, minsToStop, closeDown: false, why: 'the window has room' };
 }
 
-function readWindow(file: string): Reading & { ageSecs: number } {
-  const five = JSON.parse(readFileSync(file, 'utf8'))?.rate_limits?.five_hour ?? {};
-  if (typeof five.used_percentage !== 'number') throw new Error(`${file}: no rate_limits.five_hour.used_percentage`);
-  const at = Math.floor(statSync(file).mtimeMs / 1000);
-  return { at, used: five.used_percentage, resetsAt: typeof five.resets_at === 'number' ? five.resets_at : null,
-    ageSecs: Math.max(0, Math.floor(Date.now() / 1000) - at) };
+type WindowRead = (Reading & { ageSecs: number }) | { missing: string };
+
+/** Parse the window file's text; a file with no five-hour figure is a gap, never an error. */
+export function parseWindow(text: string, mtimeSecs: number, nowSecs: number): WindowRead {
+  let five: { used_percentage?: unknown; resets_at?: unknown };
+  try {
+    five = JSON.parse(text)?.rate_limits?.five_hour ?? {};
+  } catch {
+    return { missing: 'the window file is not whole JSON (written at this moment?)' };
+  }
+  if (typeof five.used_percentage !== 'number') return { missing: 'the window file holds no rate_limits.five_hour.used_percentage' };
+  return { at: mtimeSecs, used: five.used_percentage, resetsAt: typeof five.resets_at === 'number' ? five.resets_at : null,
+    ageSecs: Math.max(0, nowSecs - mtimeSecs) };
+}
+
+function readWindow(file: string): WindowRead {
+  if (!existsSync(file)) return { missing: `${file} does not exist` };
+  return parseWindow(readFileSync(file, 'utf8'), Math.floor(statSync(file).mtimeMs / 1000), Math.floor(Date.now() / 1000));
 }
 
 function readLog(file: string): Reading[] {
@@ -94,21 +106,29 @@ async function report(kbRoot: string, repoRoot: string, reason: string, nextWake
   const windowFile = join(kbRoot, '.agent-runs', 'context', 'statusline-last.json');
   const logFile = join(kbRoot, '.agent-runs', 'context', 'seat-watch.jsonl');
   const nowSecs = Math.floor(Date.now() / 1000);
-  const { ageSecs, ...reading } = readWindow(windowFile);
-  const fresh = ageSecs <= FRESH_SECS;
-  const log = readLog(logFile);
-  const view = outlook(reading, earlier(log, reading), nextWakeSecs);
-  if (fresh && log.at(-1)?.at !== reading.at) {
-    mkdirSync(dirname(logFile), { recursive: true });
-    appendFileSync(logFile, `${JSON.stringify(reading)}\n`);
-  }
-
+  const read = readWindow(windowFile);
   console.log(`WAKE ${reason} ${clock(nowSecs)}`);
-  const reset = reading.resetsAt === null ? 'reset time unknown'
-    : `resets ${clock(reading.resetsAt)} (${mins(reading.resetsAt - nowSecs)} min)`;
-  console.log(`WINDOW ${reading.used} %, ${reset}, reading ${ageSecs} s old`);
-  console.log(view.ratePerMin === null ? 'RATE unknown: no earlier reading in this window'
-    : `RATE ${view.ratePerMin.toFixed(2)} points/min; ${LAUNCH_STOP_PCT} % in about ${view.minsToStop === null ? 'n/a' : Math.round(view.minsToStop)} min`);
+  let next: string;
+  if ('missing' in read) {
+    console.log(`WINDOW unknown: ${read.missing}`);
+    next = 'NEXT read again: no window figure; run `npm run seat-watch` after your next prompt renders';
+  } else {
+    const { ageSecs, ...reading } = read;
+    const fresh = ageSecs <= FRESH_SECS;
+    const log = readLog(logFile);
+    const view = outlook(reading, earlier(log, reading), nextWakeSecs);
+    if (fresh && log.at(-1)?.at !== reading.at) {
+      mkdirSync(dirname(logFile), { recursive: true });
+      appendFileSync(logFile, `${JSON.stringify(reading)}\n`);
+    }
+    const reset = reading.resetsAt === null ? 'reset time unknown'
+      : `resets ${clock(reading.resetsAt)} (${mins(reading.resetsAt - nowSecs)} min)`;
+    console.log(`WINDOW ${reading.used} %, ${reset}, reading ${ageSecs} s old`);
+    console.log(view.ratePerMin === null ? 'RATE unknown: no earlier reading in this window'
+      : `RATE ${view.ratePerMin.toFixed(2)} points/min; ${LAUNCH_STOP_PCT} % in about ${view.minsToStop === null ? 'n/a' : Math.round(view.minsToStop)} min`);
+    if (!fresh) next = `NEXT read again: the reading is ${mins(ageSecs)} min old; run \`npm run seat-watch\` for a fresh one`;
+    else next = view.closeDown ? `NEXT close-down: ${view.why}` : `NEXT keep going: ${view.why}`;
+  }
 
   const runs = await status(repoRoot);
   if (!runs.ok) console.log(`WORKERS unknown: ${runs.message}`);
@@ -123,8 +143,7 @@ async function report(kbRoot: string, repoRoot: string, reason: string, nextWake
   const seats = seatLines(repoRoot, nowSecs);
   console.log(seats.length ? seats.join('\n') : 'SEATS none wrote in the last 30 min');
 
-  if (!fresh) console.log(`NEXT read again: the reading is ${mins(ageSecs)} min old; run \`npm run seat-watch\` for a fresh one`);
-  else console.log(view.closeDown ? `NEXT close-down: ${view.why}` : `NEXT keep going: ${view.why}`);
+  console.log(next);
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
@@ -143,7 +162,8 @@ async function main(argv: string[]): Promise<number> {
 
   let reason = 'now';
   if (argv.includes('--until-reset')) {
-    const { resetsAt } = readWindow(windowFile);
+    const read = readWindow(windowFile);
+    const resetsAt = 'missing' in read ? null : read.resetsAt;
     if (resetsAt === null) throw new Error('the window file holds no reset time; run this after a prompt has rendered');
     // Compare with the wall clock on every poll: one long timer drifts on this host.
     while (Date.now() / 1000 < resetsAt + RESET_MARGIN_SECS) await sleep(POLL_MS);
@@ -154,6 +174,8 @@ async function main(argv: string[]): Promise<number> {
     while (Date.now() / 1000 < deadline) {
       await sleep(POLL_MS);
       const seen = readWindow(windowFile);
+      // A gap in the window file (mid-write, or a render with no five-hour figure) skips one poll; it never ends the wait.
+      if ('missing' in seen) continue;
       if (seen.used >= stopAt && (seen.resetsAt === null || seen.resetsAt > Date.now() / 1000)) {
         reason = 'threshold';
         break;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { earlier, outlook, type Reading } from '../scripts/seat-watch.js';
+import { earlier, outlook, parseWindow, type Reading } from '../scripts/seat-watch.js';
 
 const RESET = 1_800_000_000;
 const at = (minute: number, used: number, resetsAt: number | null = RESET): Reading => ({ at: RESET - 18_000 + minute * 60, used, resetsAt });
@@ -39,5 +39,13 @@ describe('seat-watch', () => {
     expect(earlier([at(10, 90, RESET - 18_000)], at(20, 5))).toBeUndefined();
     expect(earlier([at(10, 90)], at(20, 5))).toBeUndefined();
     expect(earlier([at(10, 20, null)], at(20, 30))).toBeUndefined();
+  });
+
+  it('reads a window file with no five-hour figure, or a half-written one, as a gap, not an error', () => {
+    const now = RESET - 3_600;
+    expect(parseWindow('{"context_window":{"used_percentage":12}}', now, now)).toHaveProperty('missing');
+    expect(parseWindow('{"rate_limits":{"five_h', now, now)).toHaveProperty('missing');
+    expect(parseWindow(JSON.stringify({ rate_limits: { five_hour: { used_percentage: 24, resets_at: RESET } } }), now - 5, now))
+      .toEqual({ at: now - 5, used: 24, resetsAt: RESET, ageSecs: 5 });
   });
 });
