@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { pickPane, reconnected, step, type PaneRow, type Watch } from '../scripts/reconnect-watch.js';
+import { looksBusy, pickPane, reconnected, step, type PaneRow, type Watch } from '../scripts/reconnect-watch.js';
 
 const fresh: Watch = { baseline: 'aaa', seen: 'aaa', changedAt: null };
 const GRACE = 90;
@@ -35,6 +35,28 @@ describe('reconnect-watch', () => {
     const after = reconnected(changed);
     expect(after).toEqual({ baseline: 'bbb', seen: 'bbb', changedAt: null });
     expect(step(after, 'bbb', 5_000, GRACE).due).toBe(false);
+  });
+
+  // Lines captured from a Claude Code 2.1.290 pane.
+  const box = ['────────', '❯ ', '────────', '  ⏵⏵ auto mode on · 1 shell · ← 1 agent'];
+  const pane = (...lines: string[]): string => [...lines, ...box].join('\n');
+
+  it('reads a spinner line with a timer at the bottom of the pane as a turn in progress', () => {
+    expect(looksBusy(pane('✶ Transmuting… (16s · ↓ 1.9k tokens · thought for 4s)'))).toBe(true);
+    expect(looksBusy(pane('✶ Swooping… (1m 36s · ↓ 2.0k tokens · still thinking with high effort)'))).toBe(true);
+    expect(looksBusy(pane('✻ Pondering…'))).toBe(true);
+    expect(looksBusy(pane('· Working… (esc to interrupt)'))).toBe(true);
+  });
+
+  it('reads a prompt that waits on a background agent, and plain output, as idle', () => {
+    expect(looksBusy(pane('✻ Waiting for 1 background agent to finish'))).toBe(false);
+    expect(looksBusy(pane('● Bash(git status --short)', '  ⎿  … +6 lines (ctrl+o to expand)', '● The server is fresh.'))).toBe(false);
+    expect(looksBusy(pane())).toBe(false);
+  });
+
+  it('ignores a spinner line that scrolled up into older output', () => {
+    const older = ['✶ Transmuting… (16s · ↓ 1.9k tokens)', ...Array.from({ length: 20 }, (_, i) => `● line ${i}`)];
+    expect(looksBusy(pane(...older))).toBe(false);
   });
 
   const shell: PaneRow = { id: '%0', command: 'bash', where: '0:1.1' };

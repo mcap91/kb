@@ -70,7 +70,17 @@ const POLL_MS = 10_000;
 const CONFIRM_SECS = 60;
 const MAX_ATTEMPTS = 3;
 // shortcut: a text match on the line Claude Code shows while it works; upgrade when a capture of a busy pane differs.
+// 2.1.290 shows a spinner line, one glyph and one word that ends in "…", then a timer:
+// "✶ Transmuting… (16s · ↓ 1.9k tokens)". The line "✻ Waiting for 1 background agent to finish" is an idle prompt.
+const BUSY_LINE = /^\s*[^\w\s] \S+… ?(\(|$)/m;
 const BUSY_MARK = 'esc to interrupt';
+const BUSY_TAIL_LINES = 15;
+
+/** True when the bottom of the pane shows a turn in progress. Older text in the pane does not count. */
+export function looksBusy(paneText: string): boolean {
+  const tail = paneText.trimEnd().split('\n').slice(-BUSY_TAIL_LINES).join('\n');
+  return BUSY_LINE.test(tail) || tail.includes(BUSY_MARK);
+}
 
 const sleep = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
 const tmux = (...args: string[]): { ok: boolean; out: string } => {
@@ -110,7 +120,7 @@ function fingerprintNow(): string | null {
 
 async function reconnect(pane: string, server: string, say: (line: string) => void): Promise<boolean> {
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-    for (let text = paneText(pane); text === null || text.includes(BUSY_MARK); text = paneText(pane)) {
+    for (let text = paneText(pane); text === null || looksBusy(text); text = paneText(pane)) {
       if (text === null) {
         say(`the tmux target ${pane} is gone`);
         return false;
