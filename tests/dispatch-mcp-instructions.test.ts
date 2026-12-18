@@ -10,6 +10,7 @@ import {
   REFERENCE_URI,
   createServer,
 } from '../packages/dispatch-mcp/src/create-server.js';
+import { HEADLESS_WATCH, tools } from '../packages/dispatch-mcp/src/tools.js';
 import { V2_REFUSAL_CODES } from '@kb/dispatch-core';
 
 const repoRoot = path.resolve(__dirname, '..');
@@ -224,5 +225,104 @@ describe('kb-dispatch MCP instructions', () => {
   it('contains no wiki record id and no slice reference in its own source', () => {
     const selfSource = fs.readFileSync(__filename, 'utf-8');
     expect(selfSource).not.toMatch(/\b(WK|IN|DEC|SRC|PLN|VAL|AREA|HO)-\d{4}\b|\bslice s\d/);
+  });
+
+  function foregroundWatchSentences(text: string): string[] {
+    const collapsedHeadless = HEADLESS_WATCH.replace(/\s+/g, ' ');
+    const collapsed = text.replace(/\s+/g, ' ').split(collapsedHeadless).join('');
+    const pieces = collapsed.split(/(?<=[.!?])\s+/);
+    return pieces.filter(
+      (piece) => (/\bforeground\b/i.test(piece) && /\bwatch\b|wait-for-run/i.test(piece))
+        || /run_in_background\W*false/i.test(piece),
+    );
+  }
+
+  // Why: a headless seat (a subagent, or any session whose run ends when it ends its turn) cannot be woken by
+  // a background notification, so it needs the foreground watch form placed right after the background form.
+  it('gives a headless seat the foreground watch form beside the background form', () => {
+    expect(HEADLESS_WATCH.startsWith('A headless seat (')).toBe(true);
+    expect(HEADLESS_WATCH).toContain('in the foreground');
+    expect(HEADLESS_WATCH).toContain('it never waits with `sleep`');
+
+    const dispatchTool = tools.find((tool) => tool.name === 'dispatch');
+    expect(dispatchTool).toBeTruthy();
+    expect(dispatchTool?.description).toContain(
+      'to be notified when the run reaches terminal status. ' + HEADLESS_WATCH + ' Use status for a point-in-time check.',
+    );
+
+    expect(REFERENCE).toContain('it exits at terminal status. ' + HEADLESS_WATCH + " The watch's own timeout");
+    const dispatchAndWatchIdx = REFERENCE.indexOf('2. Dispatch and watch:');
+    const backgroundFormIdx = REFERENCE.indexOf(
+      'Run it as a background Bash command (`run_in_background: true`); it exits at terminal status.',
+    );
+    const headlessIdx = REFERENCE.indexOf(HEADLESS_WATCH);
+    const readResultIdx = REFERENCE.indexOf('3. Read result:');
+    expect(dispatchAndWatchIdx).toBeGreaterThanOrEqual(0);
+    expect(backgroundFormIdx).toBeGreaterThan(dispatchAndWatchIdx);
+    expect(headlessIdx).toBeGreaterThan(backgroundFormIdx);
+    expect(readResultIdx).toBeGreaterThan(headlessIdx);
+
+    expect(INSTRUCTIONS).toContain('run its `watch` command in the background (headless: see `dispatch`).');
+    expect(INSTRUCTIONS).not.toContain('foreground');
+
+    const docsText = fs.readFileSync(path.join(repoRoot, 'docs/mcp-tools.md'), 'utf-8').replace(/\s+/g, ' ');
+    const backgroundSentence =
+      'run that command as a background Bash call (`run_in_background: true`) to be notified when the run reaches terminal status.';
+    expect(docsText).toContain(backgroundSentence);
+    expect(docsText.indexOf(HEADLESS_WATCH.replace(/\s+/g, ' '))).toBeGreaterThan(docsText.indexOf(backgroundSentence));
+  });
+
+  // Why: an interactive session must never be told to run `watch` in the foreground; only a headless seat gets that form.
+  it('tells no interactive session to run watch in the foreground', () => {
+    const contractRoot = path.join(repoRoot, 'contract');
+    const rolesDir = path.join(contractRoot, 'roles');
+    const skillsDir = path.join(contractRoot, 'skills');
+    const agentInstructionsDir = path.join(contractRoot, 'agent-instructions');
+    const docsDir = path.join(repoRoot, 'docs');
+
+    function listMarkdown(dir: string, recursive: boolean): string[] {
+      const out: string[] = [];
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          if (recursive) out.push(...listMarkdown(full, recursive));
+          continue;
+        }
+        if (entry.name.endsWith('.md')) out.push(full);
+      }
+      return out;
+    }
+
+    const files: string[] = [
+      ...listMarkdown(rolesDir, false),
+      ...listMarkdown(skillsDir, true),
+      ...listMarkdown(agentInstructionsDir, false),
+      path.join(repoRoot, 'AGENTS.md'),
+      path.join(repoRoot, 'CLAUDE.md'),
+      ...listMarkdown(docsDir, false),
+    ];
+
+    expect(files).toContain(path.join(repoRoot, 'contract/roles/orchestrator.md'));
+    expect(files).toContain(path.join(repoRoot, 'contract/agent-instructions/dispatch.md'));
+    expect(files).toContain(path.join(repoRoot, 'docs/mcp-tools.md'));
+
+    const texts: Array<{ name: string; text: string }> = [
+      { name: 'INSTRUCTIONS', text: INSTRUCTIONS },
+      { name: 'REFERENCE', text: REFERENCE },
+      ...tools.map((tool) => ({ name: `tools[${tool.name}].description`, text: tool.description })),
+      ...files.map((file) => ({ name: file, text: fs.readFileSync(file, 'utf-8') })),
+    ];
+
+    for (const { name, text: fileText } of texts) {
+      expect(foregroundWatchSentences(fileText), name).toEqual([]);
+    }
+  });
+
+  // Why: the guard must actually catch a planted foreground-watch sentence, not just pass on text that never has one.
+  it('the foreground-watch check fails on a planted sentence', () => {
+    expect(foregroundWatchSentences('Run the `watch` command in the foreground.')).toHaveLength(1);
+    expect(foregroundWatchSentences('Call `watch` with `run_in_background: false`.')).toHaveLength(1);
+    expect(foregroundWatchSentences(HEADLESS_WATCH)).toEqual([]);
+    expect(foregroundWatchSentences('Run its `watch` command in the background.')).toEqual([]);
   });
 });

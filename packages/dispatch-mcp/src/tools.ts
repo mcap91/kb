@@ -29,6 +29,10 @@ const dirSchema = z.object({
   verbose: z.boolean().optional(),
 });
 
+// How a headless seat -- a run no background notification can wake -- waits on a dispatch run instead.
+export const HEADLESS_WATCH =
+  'A headless seat (a subagent, or any session whose run ends when it ends its turn, so no background notification can wake it) runs `watch` in the foreground instead: one Bash call with the longest timeout the tool allows (600000 ms in Claude Code). It returns at terminal status. On a Bash timeout or exit 3, the seat runs the same command again; it never waits with `sleep`.';
+
 export const tools: ToolDef[] = [
   {
     name: 'check-environment',
@@ -91,7 +95,9 @@ export const tools: ToolDef[] = [
   },
   {
     name: 'dispatch',
-    description: 'Run the v2 dispatch pipeline: gate → clone → jail → worker → delivery → capture. Always runs in background; returns runId immediately plus a `watch` command — run it as a background Bash command (run_in_background: true) to be notified when the run reaches terminal status. Use status for a point-in-time check. Refuses SLICE_NOT_READY when an implement handoff\'s base is no longer the end of its work item\'s chain, and ACTIVE_RUN_EXISTS while another implement handoff of the same work item is running.',
+    description: 'Run the v2 dispatch pipeline: gate → clone → jail → worker → delivery → capture. Always runs in background; returns runId immediately plus a `watch` command — run it as a background Bash command (run_in_background: true) to be notified when the run reaches terminal status. '
+      + HEADLESS_WATCH
+      + ' Use status for a point-in-time check. Refuses SLICE_NOT_READY when an implement handoff\'s base is no longer the end of its work item\'s chain, and ACTIVE_RUN_EXISTS while another implement handoff of the same work item is running.',
     inputSchema: z.object({
       dir: z.string().describe('Target repo directory'),
       handoff: z.string().describe('Repo-relative path to the HO file, e.g. wiki/handoffs/HO-0004.md'),

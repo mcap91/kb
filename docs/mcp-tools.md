@@ -42,12 +42,16 @@ v2 only — there is no review/launch token pipeline, no operator config directo
 registry. `dispatch` gates and runs the full pipeline (admission → clone → jail → worker → delivery →
 capture) in one atomic call; it always backgrounds and returns a `watch` command — run that command as
 a background Bash call (`run_in_background: true`) to be notified when the run reaches terminal status.
-The watch's own timeout defaults to the run's resolved worker limit plus 360s headroom (never a fixed
-constant), re-read on every poll — falling back to the built-in 3600s default plus the same 360s
-headroom (3,960s) before that limit is recorded (a v1 run, or a v2 run too early for the controller to
-have written it yet); while the run stays non-terminal it prints a progress line to stderr
-every 15 minutes (run id, status, elapsed time, worker limit, heartbeat age) and exits 3 if its own
-timeout elapses first — the run keeps going; re-run the watch.
+A headless seat (a subagent, or any session whose run ends when it ends its turn, so no background
+notification can wake it) runs `watch` in the foreground instead: one Bash call with the longest
+timeout the tool allows (600000 ms in Claude Code). It returns at terminal status. On a Bash timeout or
+exit 3, the seat runs the same command again; it never waits with `sleep`. The watch's own timeout
+defaults to the run's resolved worker limit plus 360s headroom (never a fixed constant), re-read on
+every poll — falling back to the built-in 3600s default plus the same 360s headroom (3,960s) before
+that limit is recorded (a v1 run, or a v2 run too early for the controller to have written it yet);
+while the run stays non-terminal it prints a progress line to stderr every 15 minutes (run id, status,
+elapsed time, worker limit, heartbeat age) and exits 3 if its own timeout elapses first — the run keeps
+going; re-run the watch.
 
 | Tool | Purpose | Required | Optional | Notes |
 |------|---------|----------|----------|-------|
