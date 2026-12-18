@@ -223,7 +223,7 @@ export async function commitArtifacts(opts: {
   dir: string;
   /** e.g. "HO-0034". */
   handoffId: string;
-  /** Delivery outcome string (e.g. "delivered"). */
+  /** The run's outcome (e.g. "delivered") — the one outcome every surface reports, not the delivery gate's own result. */
   outcome: string;
   /** Canonical model string. */
   model: string;

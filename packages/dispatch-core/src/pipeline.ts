@@ -89,7 +89,7 @@ import {
   describeExecStepFailure,
   type DeliveryOutcome,
 } from './delivery.js';
-import { writeResponseDoc, buildProvenanceWriteBack, normalizeRawTokenCounts, type WorkerUsageDetail, type ProviderCostCoverage } from './capture.js';
+import { writeResponseDoc, buildProvenanceWriteBack, normalizeRawTokenCounts, type WorkerUsageDetail, type ProviderCostCoverage, type ResponseOutcome } from './capture.js';
 import { commitArtifacts, hostPathRoots, redactHostPaths } from './commit-artifacts.js';
 import { stageReviewEvidence, validateDelivery, type HostValidationSummary } from './host-validation.js';
 import { runPreflight, gateGitVersion } from './preflight.js';
@@ -261,6 +261,10 @@ export interface DispatchResult2 {
   delivery: DeliveryOutcome;
   responsePath: string;
   runDir: string;
+  /** The run's outcome, as the response doc records it (`capture.ts`'s `deriveVerdict`) — the one outcome every surface (state.json, the CLI line, the artifact commit subject) reports. */
+  outcome: ResponseOutcome;
+  /** The reason code the response doc's `outcome` carries, when there is one (absent for a plain `delivered`). */
+  reason?: string;
   /**
    * Extracted + validated `kb-dispatch-recovery.v1` evidence (D1 ruling 1;
    * mid_project_review_rulings.md) from the worker/reviewer/redteam/
@@ -3926,7 +3930,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
     await commitArtifacts({
       dir,
       handoffId: handoff.id,
-      outcome: delivery.status,
+      outcome: captureResult.data.outcome,
       model: canonicalModel,
       verbose,
     });
@@ -3941,6 +3945,8 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       runDir,
       recoveryEvidence,
       hostValidation,
+      outcome: captureResult.data.outcome,
+      ...(captureResult.data.reason !== undefined ? { reason: captureResult.data.reason } : {}),
       ...(conflictSalvage !== undefined ? { salvage: conflictSalvage } : {}),
     });
   } finally {

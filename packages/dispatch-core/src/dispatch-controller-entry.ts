@@ -275,6 +275,8 @@ export interface V2RunState {
   delivery_status: string | null;
   branch: string | null;
   error: string | null;
+  /** The reason code the run's outcome carries, when there is one (absent for a plain `delivered`) — mirrors the response doc's own `reason` field. */
+  reason?: string;
   /** WK-0136: captured stderr tail (spawn-isolated.ts's `SpawnResult.stderr`) from a worker-exit failure. Optional — absent on `running` state and on older run bundles predating this field. */
   error_detail?: string | null;
   /** WK-0244/WK-0260: watchdog-kill diagnostics (record AC4) — the effective per-HO timeout in effect at the kill, in seconds. Present only on a watchdog-timeout terminal write; absent for every other outcome. */
@@ -394,6 +396,8 @@ export interface TerminalFields {
   delivery_status: string | null;
   branch: string | null;
   error: string | null;
+  /** The reason code the run's outcome carries, when there is one (absent for a plain `delivered`) — see `V2RunState`'s doc. */
+  reason?: string;
   /** WK-0136: captured stderr tail, extracted from a `fail()` detail payload shaped like `SpawnResult`. Omitted (rather than null) when no such detail was captured, so existing exact-shape assertions of the pre-WK-0136 fields stay unaffected. */
   error_detail?: string | null;
   /** WK-0244/WK-0260: record AC4's kill diagnostics — see `TerminalTiming`'s doc below. Omitted, like `error_detail`, when not applicable. */
@@ -523,15 +527,10 @@ export function resolveCancelledKeptClone(
  * complete cleanly: a thrown exception, an `ok:false` pipeline result, or a
  * delivery-script-level `conflict`/`error`.
  *
- * `outcome` mirrors the coarse `status` bucket today. `runDispatch()`'s
- * `DispatchResult2` does not surface Pi's own finer-grained worker outcome
- * (completed/failed/error) separately from the delivery outcome —
- * only the written response doc's frontmatter has that (capture.ts's
- * `deriveVerdict`). Recovering it here would mean either threading it through
- * `DispatchOpts`/`DispatchResult2` (a pipeline.ts change, out of scope for
- * this wave) or parsing the response doc back off disk. Left as a known gap
- * for a later wave; `outcome` is still always populated (never silently
- * dropped) so the field is forward-compatible once that gap closes.
+ * `status` and `outcome` are the run's outcome as the response doc records
+ * it (capture.ts's `deriveVerdict`), copied straight off `result.data.outcome`.
+ * `delivery_status` is the delivery gate's own result — a separate fact, not
+ * a fallback for `outcome`.
  *
  * `timing` (WK-0244/WK-0260, record AC4) supplies the wall-clock inputs for
  * the kill diagnostics; it is only consulted on the watchdog-timeout path
@@ -588,35 +587,42 @@ export function deriveTerminalFields(
     return terminal;
   }
 
-  const { delivery } = result.data;
+  const { delivery, outcome, reason } = result.data;
+  // `status` and `outcome` are the run's own outcome (deriveVerdict), not a
+  // value derived per delivery.status here — see the doc comment above.
+  const status = outcome as V2RunStatus;
+  const withReason = (terminal: TerminalFields): TerminalFields => {
+    if (reason !== undefined) terminal.reason = reason;
+    return terminal;
+  };
   switch (delivery.status) {
     case 'delivered':
-      return {
-        status: 'delivered',
-        outcome: 'delivered',
+      return withReason({
+        status,
+        outcome,
         delivery_status: delivery.status,
         branch: delivery.branch,
         error: null,
-      };
+      });
     case 'no_changes':
-      return { status: 'delivered', outcome: 'delivered', delivery_status: delivery.status, branch: null, error: null };
+      return withReason({ status, outcome, delivery_status: delivery.status, branch: null, error: null });
     case 'no_delta':
-      return { status: 'failed', outcome: 'failed', delivery_status: delivery.status, branch: null, error: null };
+      return withReason({ status, outcome, delivery_status: delivery.status, branch: null, error: null });
     case 'refused_out_of_scope':
-      return { status: 'refused', outcome: 'refused', delivery_status: delivery.status, branch: null, error: null };
+      return withReason({ status, outcome, delivery_status: delivery.status, branch: null, error: null });
     case 'secret_in_diff':
-      return { status: 'refused', outcome: 'refused', delivery_status: delivery.status, branch: null, error: null };
+      return withReason({ status, outcome, delivery_status: delivery.status, branch: null, error: null });
     case 'conflict': {
       // A conflict's own salvage, when one was attempted, rides on
       // `result.data.salvage` (the `ok` result) rather than a
       // `fail()` detail — the same three fields a failed salvage writes.
-      const terminal: TerminalFields = {
-        status: 'failed',
-        outcome: 'failed',
+      const terminal: TerminalFields = withReason({
+        status,
+        outcome,
         delivery_status: delivery.status,
         branch: null,
         error: `Delivery conflict: branch already carries a different tree from the same base (existing tree ${delivery.existingTree}, new tree ${delivery.newTree}).`,
-      };
+      });
       const salvage = result.data.salvage;
       if (salvage) {
         terminal.salvage_status = salvage.status;
@@ -626,7 +632,7 @@ export function deriveTerminalFields(
       return terminal;
     }
     case 'error':
-      return { status: 'failed', outcome: 'failed', delivery_status: delivery.status, branch: null, error: delivery.message };
+      return withReason({ status, outcome, delivery_status: delivery.status, branch: null, error: delivery.message });
     default: {
       const exhaustive: never = delivery;
       return exhaustive;
@@ -792,6 +798,7 @@ async function main(): Promise<void> {
         heartbeat_at: now,
         completed_at: now,
         outcome: terminal.outcome,
+        reason: terminal.reason,
         delivery_status: terminal.delivery_status,
         branch: terminal.branch,
         error: terminal.error,

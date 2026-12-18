@@ -791,6 +791,8 @@ export interface CaptureOpts {
 export interface CaptureResult {
   responsePath: string;
   responseContent: string;
+  outcome: ResponseOutcome;
+  reason?: string;
 }
 
 export interface ProvenanceWriteBack {
@@ -806,7 +808,7 @@ export interface ProvenanceWriteBack {
  * all (e.g. a watchdog-killed worker); `deriveVerdict` itself never returns
  * them.
  */
-type ResponseOutcome = 'delivered' | 'failed' | 'refused' | 'timed_out' | 'cancelled';
+export type ResponseOutcome = 'delivered' | 'failed' | 'refused' | 'timed_out' | 'cancelled';
 
 /**
  * Branch naming is a fixed convention (`dispatch/<handoffId>`), meaningful
@@ -1368,7 +1370,7 @@ export async function writeResponseDoc(opts: CaptureOpts): Promise<DispatchResul
     return fail('FILE_WRITE_ERROR', `Failed to write response doc to ${responsePath}.`, err);
   }
 
-  return ok({ responsePath, responseContent });
+  return ok({ responsePath, responseContent, outcome: verdict.outcome, ...(verdict.reason !== undefined ? { reason: verdict.reason } : {}) });
 }
 
 /**

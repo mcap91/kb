@@ -358,7 +358,11 @@ describe('buildRunningState', () => {
 });
 
 describe('deriveTerminalFields', () => {
-  const pipelineOk = (delivery: DeliveryOutcome): DispatchResult<DispatchResult2> =>
+  const pipelineOk = (
+    delivery: DeliveryOutcome,
+    outcome: DispatchResult2['outcome'],
+    reason?: string,
+  ): DispatchResult<DispatchResult2> =>
     ok({
       runId: 'RUN-x',
       handoffId: 'HO-1',
@@ -366,70 +370,88 @@ describe('deriveTerminalFields', () => {
       delivery,
       responsePath: 'C:\\run\\HO-1.response.md',
       runDir: 'C:\\run',
+      outcome,
+      ...(reason !== undefined ? { reason } : {}),
     });
 
   it('maps a delivered outcome to delivered, carrying the branch', () => {
-    const result = pipelineOk({ status: 'delivered', branch: 'dispatch/HO-1', commitSha: 'abc123', changedFiles: ['src/a.ts'] });
-    expect(deriveTerminalFields(result, null)).toEqual({
+    const result = pipelineOk({ status: 'delivered', branch: 'dispatch/HO-1', commitSha: 'abc123', changedFiles: ['src/a.ts'] }, 'delivered');
+    const terminal = deriveTerminalFields(result, null);
+    expect(terminal).toEqual({
       status: 'delivered',
       outcome: 'delivered',
       delivery_status: 'delivered',
       branch: 'dispatch/HO-1',
       error: null,
     });
+    expect(terminal).not.toHaveProperty('reason');
   });
 
   it('maps a no_changes outcome to delivered with no branch', () => {
-    const result = pipelineOk({ status: 'no_changes' });
-    expect(deriveTerminalFields(result, null)).toEqual({
+    const result = pipelineOk({ status: 'no_changes' }, 'delivered');
+    const terminal = deriveTerminalFields(result, null);
+    expect(terminal).toEqual({
       status: 'delivered',
       outcome: 'delivered',
       delivery_status: 'no_changes',
       branch: null,
       error: null,
     });
+    expect(terminal).not.toHaveProperty('reason');
   });
 
   it('maps refused_out_of_scope to refused with a null error (refusals are data, not errors)', () => {
-    const result = pipelineOk({ status: 'refused_out_of_scope', offendingPaths: ['../outside'], quarantinePath: 'C:\\q.diff' });
+    const result = pipelineOk(
+      { status: 'refused_out_of_scope', offendingPaths: ['../outside'], quarantinePath: 'C:\\q.diff' },
+      'refused',
+      'refused_out_of_scope',
+    );
     expect(deriveTerminalFields(result, null)).toEqual({
       status: 'refused',
       outcome: 'refused',
       delivery_status: 'refused_out_of_scope',
       branch: null,
       error: null,
+      reason: 'refused_out_of_scope',
     });
   });
 
   it('maps secret_in_diff to refused with a null error', () => {
-    const result = pipelineOk({ status: 'secret_in_diff', names: ['API_TOKEN'], quarantinePath: 'C:\\q.diff' });
+    const result = pipelineOk(
+      { status: 'secret_in_diff', names: ['API_TOKEN'], quarantinePath: 'C:\\q.diff' },
+      'refused',
+      'secret_in_diff',
+    );
     expect(deriveTerminalFields(result, null)).toEqual({
       status: 'refused',
       outcome: 'refused',
       delivery_status: 'secret_in_diff',
       branch: null,
       error: null,
+      reason: 'secret_in_diff',
     });
   });
 
   it('maps conflict to failed with a descriptive error', () => {
-    const result = pipelineOk({ status: 'conflict', existingTree: 'tree1', newTree: 'tree2' });
+    const result = pipelineOk({ status: 'conflict', existingTree: 'tree1', newTree: 'tree2' }, 'failed', 'delivery_conflict');
     const terminal = deriveTerminalFields(result, null);
     expect(terminal.status).toBe('failed');
     expect(terminal.outcome).toBe('failed');
     expect(terminal.delivery_status).toBe('conflict');
     expect(terminal.branch).toBeNull();
     expect(terminal.error).toMatch(/conflict/i);
+    expect(terminal.reason).toBe('delivery_conflict');
   });
 
   it('maps a delivery-level error to failed, surfacing the delivery message', () => {
-    const result = pipelineOk({ status: 'error', message: 'delivery script exploded' });
+    const result = pipelineOk({ status: 'error', message: 'delivery script exploded' }, 'failed', 'delivery_error');
     expect(deriveTerminalFields(result, null)).toEqual({
       status: 'failed',
       outcome: 'failed',
       delivery_status: 'error',
       branch: null,
       error: 'delivery script exploded',
+      reason: 'delivery_error',
     });
   });
 
@@ -575,12 +597,50 @@ describe('deriveTerminalFields', () => {
       delivery: { status: 'conflict', existingTree: 'tree-a', newTree: 'tree-b' },
       responsePath: '/tmp/response.md',
       runDir: '/tmp/run-dir',
+      outcome: 'failed',
+      reason: 'delivery_conflict',
       salvage: { status: 'saved', branch: 'salvage/HO-0001/RUN-conflict', kept_clone: undefined },
     });
     const terminal = deriveTerminalFields(result, null);
     expect(terminal.salvage_status).toBe('saved');
     expect(terminal.salvage_branch).toBe('salvage/HO-0001/RUN-conflict');
     expect(terminal).not.toHaveProperty('kept_clone');
+    expect(terminal.reason).toBe('delivery_conflict');
+  });
+
+  // HO-0459: deriveVerdict's advisory-mode fault — the response doc's outcome
+  // (process_error/empty_transcript) must reach state.json's status/outcome,
+  // not just delivery_status (every advisory run's delivery is no_changes).
+  it('a no_changes delivery with outcome failed/process_error reports failed, not delivered', () => {
+    const result = pipelineOk({ status: 'no_changes' }, 'failed', 'process_error');
+    expect(deriveTerminalFields(result, null)).toEqual({
+      status: 'failed',
+      outcome: 'failed',
+      delivery_status: 'no_changes',
+      branch: null,
+      error: null,
+      reason: 'process_error',
+    });
+  });
+
+  it('a no_changes delivery with outcome failed/empty_transcript reports failed, not delivered', () => {
+    const result = pipelineOk({ status: 'no_changes' }, 'failed', 'empty_transcript');
+    expect(deriveTerminalFields(result, null)).toEqual({
+      status: 'failed',
+      outcome: 'failed',
+      delivery_status: 'no_changes',
+      branch: null,
+      error: null,
+      reason: 'empty_transcript',
+    });
+  });
+
+  it('a no_changes delivery with outcome delivered/prose_fallback stays delivered, carrying the reason', () => {
+    const result = pipelineOk({ status: 'no_changes' }, 'delivered', 'prose_fallback');
+    const terminal = deriveTerminalFields(result, null);
+    expect(terminal.status).toBe('delivered');
+    expect(terminal.outcome).toBe('delivered');
+    expect(terminal.reason).toBe('prose_fallback');
   });
 });
 
@@ -655,6 +715,7 @@ describe('controller terminal state.json write (AC4 kill diagnostics)', () => {
       delivery: { status: 'delivered', branch: 'dispatch/HO-0260', commitSha: 'abc123', changedFiles: ['src/a.ts'] },
       responsePath: '/run/HO-0260.response.md',
       runDir: '/run',
+      outcome: 'delivered',
     });
     const terminal = deriveTerminalFields(deliveredResult, null, { startedAt, heartbeatAt: lastHeartbeatAt, now });
 

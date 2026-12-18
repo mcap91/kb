@@ -461,7 +461,7 @@ async function cmdDispatch(args: string[]): Promise<number> {
       // s1-rulings ruling 10: a delivery refusal is DATA, not a launch failure —
       // print the outcome and keep exit 0; the response doc's `outcome` field
       // (and --json's full envelope) carry the orchestration signal.
-      console.log(`Dispatch completed. Delivery: ${(waitResult.data as any).status ?? 'unknown'}`);
+      console.log(`Dispatch completed. Outcome: ${(waitResult.data as any).status ?? 'unknown'}`);
     }
   }
 

@@ -865,6 +865,12 @@ After delivery (or the advisory no-op), the pipeline writes the canonical respon
 `kb-dispatch <dispatch@kb.local>`, message `chore: dispatch HO-XXXX <outcome> (<model>)`, best-effort
 (a commit failure warns, never fails the run).
 
+A run has one outcome, decided once when the response doc is written. The response doc's `outcome` and
+`reason`, `state.json`'s `status`, `outcome` and `reason`, the artifact commit subject, the
+`dispatch --wait` line, `wait-for-run`'s exit code and `status` all carry it; `delivery_status` stays the
+delivery gate's own result, `no_changes` for every advisory run; an advisory run whose worker process
+failed or left an empty transcript is `failed` on every surface, and `wait-for-run` exits 1 for it.
+
 Dispatch writes no host path into a file it commits: the canonical response doc, a derived review
 handoff's Context, and the merge-delivery judgments and override records. It rewrites the repo root to
 `.`, the dispatch clone root to `~/.kb-dispatch/clones` and the home folder to `~`, longest first, and
@@ -963,9 +969,9 @@ Mechanical lifecycle capabilities that close the manual gaps in the dispatch loo
 
 ### `status` and `stop-run`
 
-`status` reports repo-wide run state: active runs plus the 10 most recent terminal runs, each with
-model, delivery status, branch, heartbeat age, and (for active runs) a log tail and turn/file-touched
-projection.
+`status` reports repo-wide run state: each run's outcome before its delivery status, plus active runs and
+the 10 most recent terminal runs, each with model, delivery status, branch, heartbeat age, and (for active
+runs) a log tail and turn/file-touched projection.
 
 `stop-run` kills a running dispatch by run id and marks its state `cancelled`; an already-terminal run or
 an already-dead process is a no-op success, not an error. For a v2 run it signals the recorded `pid`

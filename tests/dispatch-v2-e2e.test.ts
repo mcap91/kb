@@ -67,6 +67,7 @@ import {
   resolveToolchainPaths,
   runDispatch,
 } from '../packages/dispatch-core/src/pipeline.js';
+import { deriveTerminalFields } from '../packages/dispatch-core/src/dispatch-controller-entry.js';
 import { slicesSection } from './helpers/slice-fixture.js';
 import { stubToolchainProbes } from './helpers/toolchain-stub.js';
 import { writeHostConfig } from './helpers/host-config-fixture.js';
@@ -780,7 +781,7 @@ interface S3RepoOpts {
    * envelope_exceeds_mode gate rejects a non-empty write_scope outside
    * mode=implement.
    */
-  mode?: 'implement' | 'code_review' | 'redteam' | 'research';
+  mode?: 'implement' | 'code_review' | 'redteam' | 'research' | 'explore_code';
   /** Host paths bound rw into the jail and scanned for granted values afterwards. */
   exportMounts?: string[];
   /** Host paths bound ro into the jail (may hold `host:<name>` references). */
@@ -1380,6 +1381,79 @@ describe('dispatch v2 e2e (fake-tier) — HO-0069: pipeline.ts threads stopReaso
 
       const responseContent = await readFile(result.data.responsePath, 'utf8');
       expect(responseContent).toContain('worker_stop_reason: error');
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// HO-0459: one run outcome, decided once at capture, must reach state.json,
+// DispatchResult2 and the artifact commit subject — not just delivery_status
+// (every advisory run's delivery_status is `no_changes`, so a worker process
+// crash must not read back as "delivered" on any of those three surfaces).
+// ---------------------------------------------------------------------------
+
+describe('dispatch v2 e2e (fake-tier) — HO-0459: one run outcome reaches state.json, DispatchResult2 and the commit subject (real runDispatch(), mocked spawnIsolated)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('a crashed worker process reports failed/process_error on the response doc, DispatchResult2, deriveTerminalFields and the commit subject', async () => {
+    const repoRoot = await setupS3Repo({ mode: 'explore_code' });
+    mockSpawnIsolated(readFixtureFile('pi-output-errored-single-message.jsonl'));
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-S3TEST.md',
+        model: 'deepseek',
+        backend: 'openrouter',
+        preflight: false,
+      });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+
+      const responseContent = await readFile(result.data.responsePath, 'utf8');
+      expect(responseContent).toContain('outcome: failed');
+      expect(responseContent).toContain('reason: process_error');
+      expect(result.data.outcome).toBe('failed');
+      expect(result.data.reason).toBe('process_error');
+
+      const terminal = deriveTerminalFields(result, null);
+      expect(terminal.status).toBe('failed');
+      expect(terminal.outcome).toBe('failed');
+      expect(terminal.reason).toBe('process_error');
+      expect(terminal.delivery_status).toBe('no_changes');
+
+      const subject = execFileSync('git', ['log', '-1', '--format=%s'], { cwd: repoRoot }).toString().trim();
+      expect(subject.startsWith('chore: dispatch HO-S3TEST failed (')).toBe(true);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('a clean run reports delivered on the response doc and deriveTerminalFields, and the commit subject names delivered', async () => {
+    const repoRoot = await setupS3Repo({ mode: 'explore_code' });
+    mockSpawnIsolated(readFixtureFile('pi-output-explore-code.jsonl'));
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-S3TEST.md',
+        model: 'deepseek',
+        backend: 'openrouter',
+        preflight: false,
+      });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+
+      const responseContent = await readFile(result.data.responsePath, 'utf8');
+      expect(responseContent).toContain('outcome: delivered');
+
+      const terminal = deriveTerminalFields(result, null);
+      expect(terminal.status).toBe('delivered');
+
+      const subject = execFileSync('git', ['log', '-1', '--format=%s'], { cwd: repoRoot }).toString().trim();
+      expect(subject.startsWith('chore: dispatch HO-S3TEST delivered (')).toBe(true);
     } finally {
       await rm(repoRoot, { recursive: true, force: true });
     }
