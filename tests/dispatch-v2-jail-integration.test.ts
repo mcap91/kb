@@ -48,7 +48,7 @@ import { buildBwrapPlan } from '../packages/dispatch-core/src/jail.js';
 import { checkMaskPathsNotSymlinks, createClone, removeClone } from '../packages/dispatch-core/src/clone.js';
 import * as execDirectModule from '../packages/dispatch-core/src/exec-direct.js';
 import { ok as dispatchOk } from '../packages/dispatch-core/src/errors.js';
-import { spawnIsolated } from '../packages/dispatch-core/src/spawn-isolated.js';
+import { spawnIsolated, type SpawnResult } from '../packages/dispatch-core/src/spawn-isolated.js';
 import * as spawnIsolatedModule from '../packages/dispatch-core/src/spawn-isolated.js';
 import * as tierModule from '../packages/dispatch-core/src/tier.js';
 
@@ -507,7 +507,7 @@ describe.skipIf(!BWRAP_FUNCTIONAL)('real bwrap jail integration -- write_scope f
         await rm(clonePath, { recursive: true, force: true });
       });
 
-      async function runInJail(command: string): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+      async function runInJail(command: string): Promise<SpawnResult> {
         const scopedWriteScope = familyWriteScope(family, writeScope, clonePath);
         const plan = buildBwrapPlan({
           clonePath,
@@ -532,10 +532,12 @@ describe.skipIf(!BWRAP_FUNCTIONAL)('real bwrap jail integration -- write_scope f
         expect(mvC.exitCode).toBe(0);
 
         const rmLib = await runInJail('rm lib/keep.ts');
+        expect(typeof rmLib.exitCode).toBe('number');
         expect(rmLib.exitCode).not.toBe(0);
         expect(existsSync(join(clonePath, 'lib', 'keep.ts'))).toBe(true);
 
         const mvLib = await runInJail('mv lib/keep.ts lib/moved.ts');
+        expect(typeof mvLib.exitCode).toBe('number');
         expect(mvLib.exitCode).not.toBe(0);
         expect(existsSync(join(clonePath, 'lib', 'keep.ts'))).toBe(true);
 
