@@ -85,6 +85,8 @@ import {
   checkWriteScope,
   frozenGitArgs,
   DELIVERY_SCAN_CAP_BYTES,
+  DELIVERY_STEP_TIMEOUT_SECS,
+  describeExecStepFailure,
   type DeliveryOutcome,
 } from './delivery.js';
 import { writeResponseDoc, buildProvenanceWriteBack, normalizeRawTokenCounts, type WorkerUsageDetail, type ProviderCostCoverage } from './capture.js';
@@ -192,13 +194,14 @@ export const FORWARDER_EXIT_TIMEOUT_MS = 5_000;
 /**
  * Bound on a cancel's own salvage attempt (the before/running/salvaging
  * cleanup branches below), on top of `CANCEL_CLEANUP_TIMEOUT_MS`
- * (dispatch-controller-entry.ts). Worst case about 370s: the worker teardown
- * (two `WORKER_KILL_GRACE_MS` waits, 10s), the stage script (120s) and the
- * blob scan (`SCAN_TIMEOUT_MS`, 120s) inside `runStageScript`, and the land
- * script or the quarantine diff (120s); the rest of the 7 minutes is margin
- * for `removeClone`.
+ * (dispatch-controller-entry.ts). Derived from `DELIVERY_STEP_TIMEOUT_SECS`
+ * (900s): the worker teardown (two `WORKER_KILL_GRACE_MS` waits, 10s), two
+ * delivery steps at the limit (the stage step, then the land script or the
+ * quarantine diff — `runStageScript` folds the staged-tree scan into the
+ * stage step's own limit, never a separate wait), and the same 50s margin as
+ * today for `removeClone`: 1,860s.
  */
-export const SALVAGE_BUDGET_MS = 7 * 60_000;
+export const SALVAGE_BUDGET_MS = 2 * WORKER_KILL_GRACE_MS + 2 * DELIVERY_STEP_TIMEOUT_SECS * 1000 + 50_000;
 
 /**
  * WK-0125/DEC-0037: kb-owned location of the `kb-dispatch-recovery.v1` JSON
@@ -314,10 +317,11 @@ async function writeQuarantineDiff(opts: {
     attrSha: opts.attrSha,
     tree: opts.tree,
   });
-  const exec = await execBash({ scriptContent: script.scriptContent, timeoutMs: 120_000 });
+  const limitMs = DELIVERY_STEP_TIMEOUT_SECS * 1000;
+  const exec = await execBash({ scriptContent: script.scriptContent, timeoutMs: limitMs });
   if (!exec.ok) return fail('DELIVERY_FAILED', 'Failed to run the quarantine diff script.');
   if (exec.data.exitCode !== 0) {
-    return fail('DELIVERY_FAILED', `Quarantine diff script exited with code ${exec.data.exitCode}.`);
+    return fail('DELIVERY_FAILED', describeExecStepFailure('Quarantine diff', limitMs, exec.data));
   }
   if (Buffer.byteLength(exec.data.stdout, 'utf8') > MAX_BUFFER_BYTES) {
     return fail('DELIVERY_FAILED', 'Quarantine diff exceeded the maximum size.');
@@ -463,9 +467,12 @@ async function salvageClone(opts: {
     branch,
     message: `salvage: ${opts.handoffId} ${opts.runId}`,
   });
-  const landExec = await execBash({ scriptContent: landScript.scriptContent, timeoutMs: 120_000 });
+  const salvageLimitMs = DELIVERY_STEP_TIMEOUT_SECS * 1000;
+  const landExec = await execBash({ scriptContent: landScript.scriptContent, timeoutMs: salvageLimitMs });
   if (!landExec.ok) return failed('salvage land script failed to run');
-  if (landExec.data.exitCode !== 0) return failed(`salvage land script exited with code ${landExec.data.exitCode}`);
+  if (landExec.data.exitCode !== 0) {
+    return failed(describeExecStepFailure('salvage land', salvageLimitMs, landExec.data, { period: false }));
+  }
   const land = parseLandOutput(landExec.data.stdout);
   if (!land.ok) return failed(land.message);
   if (land.outcome.status === 'delivered') return { status: 'saved', branch };
@@ -3710,14 +3717,15 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
           attrSha: admission.data.attrSha,
           tree: stage.tree,
         });
+        const landLimitMs = DELIVERY_STEP_TIMEOUT_SECS * 1000;
         const landExec = await execBash({
           scriptContent: landScript.scriptContent,
-          timeoutMs: 120_000,
+          timeoutMs: landLimitMs,
         });
         if (!landExec.ok) return await salvageFailedRunEnd(landExec, salvageEndCtx);
         if (landExec.data.exitCode !== 0) {
           return await salvageFailedRunEnd(
-            fail('DELIVERY_FAILED', `Land script exited with code ${landExec.data.exitCode}.`, landExec.data),
+            fail('DELIVERY_FAILED', describeExecStepFailure('Land', landLimitMs, landExec.data), landExec.data),
             salvageEndCtx,
           );
         }

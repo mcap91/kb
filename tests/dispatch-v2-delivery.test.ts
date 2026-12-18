@@ -10,7 +10,7 @@
  * well-known example-only values (e.g. AWS's own documented placeholder
  * access key), never real-looking live keys.
  */
-import { describe, expect, it, afterEach } from 'vitest';
+import { describe, expect, it, afterEach, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { chmod, mkdtemp, readdir, readFile, rename, rm, stat, symlink, writeFile, mkdir, open } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -26,6 +26,8 @@ import {
   buildLandScript,
   parseLandOutput,
   buildQuarantineScript,
+  describeExecStepFailure,
+  DELIVERY_STEP_TIMEOUT_SECS,
   STAGE_TEMP_PREFIX,
   STAGE_RAW_LISTING_FILENAME,
   STAGE_IGNORED_FILENAME,
@@ -33,6 +35,7 @@ import {
   type DeliveryOutcome,
 } from '../packages/dispatch-core/src/delivery.js';
 import { execBash, MAX_BUFFER_BYTES } from '../packages/dispatch-core/src/exec-direct.js';
+import * as execDirectModule from '../packages/dispatch-core/src/exec-direct.js';
 import { ENV_NAME } from '../packages/dispatch-core/src/repo-config.js';
 import { buildSecretValueList, type SecretValue } from '../packages/dispatch-core/src/secret-scrub.js';
 import { writeResponseDoc, buildProvenanceWriteBack } from '../packages/dispatch-core/src/capture.js';
@@ -1367,6 +1370,7 @@ describe('delivery.ts — scanStagedBlobs reads the staged tree', () => {
       blobs: [{ path: 'src/x', mode: '100644', sha: 'f'.repeat(40) }],
       paths: ['src/x'],
       secretValues: [],
+      timeoutMs: 120_000,
     });
     expect(result).toEqual({ ok: true, names: [] });
   });
@@ -1399,6 +1403,7 @@ describe('delivery.ts — scanStagedBlobs reads the staged tree', () => {
         blobs: [{ path: 'src/x', mode: '100644', sha: 'f'.repeat(40) }],
         paths: [],
         secretValues: buildValues(['API_TOKEN', value]),
+        timeoutMs: 120_000,
       });
       expect(result.ok).toBe(false);
       if (result.ok) return;
@@ -1540,6 +1545,128 @@ describe('delivery.ts — stage -> check -> land over one tree', () => {
       await cleanGitFixture(fixture);
     }
   }, 120_000);
+});
+
+describe('delivery.ts — describeExecStepFailure builds every delivery-step message', () => {
+  it('renders the timeout and exit-code forms, with and without a suffix, with and without a period', () => {
+    expect(describeExecStepFailure('Stage', 900_000, { timedOut: true, exitCode: 15 })).toBe(
+      'Stage step timed out after 900 s.',
+    );
+    expect(
+      describeExecStepFailure('Stage', 900_000, { timedOut: true, exitCode: 15 }, { suffix: 'in the staged-tree scan' }),
+    ).toBe('Stage step timed out after 900 s in the staged-tree scan.');
+    expect(describeExecStepFailure('Quarantine diff', 900_000, { timedOut: false, exitCode: 1 })).toBe(
+      'Quarantine diff script exited with code 1.',
+    );
+    expect(describeExecStepFailure('Land', 900_000, { timedOut: false, exitCode: 3 })).toBe(
+      'Land script exited with code 3.',
+    );
+    expect(
+      describeExecStepFailure('salvage land', 900_000, { timedOut: false, exitCode: 2 }, { period: false }),
+    ).toBe('salvage land script exited with code 2');
+    expect(
+      describeExecStepFailure('salvage land', 50, { timedOut: true, exitCode: 15 }, { period: false }),
+    ).toBe('salvage land step timed out after 0.05 s');
+  });
+});
+
+describe('delivery.ts — runStageScript carries the delivery-step wall-clock limit (DELIVERY_STEP_TIMEOUT_SECS)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('runs the stage script under DELIVERY_STEP_TIMEOUT_SECS (900) by default', async () => {
+    const fixture = await makeGitFixture();
+    try {
+      await mkdir(join(fixture.cloneRepo, 'src'), { recursive: true });
+      await writeFile(join(fixture.cloneRepo, 'src', 'a.txt'), 'content\n', 'utf8');
+      const seenTimeoutMs: Array<number | undefined> = [];
+      const realExecBash = execDirectModule.execBash;
+      vi.spyOn(execDirectModule, 'execBash').mockImplementation(async (bashOpts) => {
+        seenTimeoutMs.push(bashOpts.timeoutMs);
+        return realExecBash(bashOpts);
+      });
+
+      const run = await runStage(fixture, { writeScope: ['src/'] });
+      expect(run.ok).toBe(true);
+      expect(seenTimeoutMs).toEqual([DELIVERY_STEP_TIMEOUT_SECS * 1000]);
+    } finally {
+      await cleanGitFixture(fixture);
+    }
+  });
+
+  it('a stage script that exits 1 fails closed with "Stage script exited with code 1." (execBash spy)', async () => {
+    const fixture = await makeGitFixture();
+    try {
+      vi.spyOn(execDirectModule, 'execBash').mockResolvedValue({
+        ok: true,
+        data: { exitCode: 1, stdout: '', stderr: '', timedOut: false },
+      });
+
+      const run = await runStageScript({
+        clonePath: fixture.cloneRepo,
+        baseSha: fixture.baseSha,
+        attrSha: fixture.baseSha,
+        writeScope: [],
+      });
+      expect(run.ok).toBe(false);
+      if (run.ok) return;
+      expect(run.message).toBe('Stage script exited with code 1.');
+    } finally {
+      await cleanGitFixture(fixture);
+    }
+  });
+
+  it('a real stage script stopped by its own (overridden) limit fails closed with "Stage step timed out after <n> s."', async () => {
+    const fixture = await makeGitFixture();
+    try {
+      await mkdir(join(fixture.cloneRepo, 'src'), { recursive: true });
+      await writeFile(join(fixture.cloneRepo, 'src', 'a.txt'), 'content\n', 'utf8');
+
+      const run = await runStageScript({
+        clonePath: fixture.cloneRepo,
+        baseSha: fixture.baseSha,
+        attrSha: fixture.baseSha,
+        writeScope: ['src/'],
+        stepTimeoutMs: 1,
+      });
+      expect(run.ok).toBe(false);
+      if (run.ok) return;
+      expect(run.message).toBe('Stage step timed out after 0.001 s.');
+    } finally {
+      await cleanGitFixture(fixture);
+    }
+  });
+
+  it('a stage script that finishes with no time left for the scan fails closed with the scan message', async () => {
+    const fixture = await makeGitFixture();
+    try {
+      await mkdir(join(fixture.cloneRepo, 'src'), { recursive: true });
+      await writeFile(join(fixture.cloneRepo, 'src', 'a.txt'), 'content\n', 'utf8');
+
+      // The stage script itself must run to completion (not be killed by the
+      // tiny override below), so it is run through a real timeout generous
+      // enough to finish; the tiny `stepTimeoutMs` is what `runStageScript`
+      // uses for its own elapsed/remaining math and for the message.
+      const realExecBash = execDirectModule.execBash;
+      vi.spyOn(execDirectModule, 'execBash').mockImplementation(async (bashOpts) =>
+        realExecBash({ ...bashOpts, timeoutMs: 60_000 }),
+      );
+
+      const run = await runStageScript({
+        clonePath: fixture.cloneRepo,
+        baseSha: fixture.baseSha,
+        attrSha: fixture.baseSha,
+        writeScope: ['src/'],
+        stepTimeoutMs: 1,
+      });
+      expect(run.ok).toBe(false);
+      if (run.ok) return;
+      expect(run.message).toBe('Stage step timed out after 0.001 s in the staged-tree scan.');
+    } finally {
+      await cleanGitFixture(fixture);
+    }
+  });
 });
 
 describe('delivery.ts — stage/land/quarantine script text', () => {

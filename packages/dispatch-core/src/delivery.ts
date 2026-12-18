@@ -187,8 +187,49 @@ export const STAGE_IGNORED_FILENAME = 'stage-ignored.z';
  */
 export const DELIVERY_SCAN_CAP_BYTES = 256 * 1024 * 1024;
 
-/** Wall-clock ceiling for one `scanStagedBlobs` invocation. */
-const SCAN_TIMEOUT_MS = 120_000;
+/**
+ * shortcut: fixed 900 s limit, no retry; upgrade when the limit becomes a
+ * wiki/.dispatch/limits.json setting and a timed-out step runs once more
+ */
+export const DELIVERY_STEP_TIMEOUT_SECS = 900;
+
+/**
+ * Render a step's wall-clock limit (ms) as the seconds figure every timeout
+ * message names: whole for the real limit (`900`), a decimal for a
+ * sub-second test override (`50` -> `0.05`).
+ */
+function formatLimitSecs(limitMs: number): string {
+  return String(limitMs / 1000);
+}
+
+/**
+ * The one place every delivery-step failure message is built, from the
+ * step's label, its wall-clock limit and the `execBash` result — no call
+ * site formats its own text. A timed-out result (`exec.timedOut`) renders
+ * "<label> step timed out after <n> s[ <suffix>]."; any other nonzero exit
+ * keeps today's wording, "<label> script exited with code <n>.". The
+ * staged-tree scan has no `execBash` result of its own (it streams blobs
+ * through a plain `spawn`, not `execBash`), so `runStageScript` calls this
+ * with a synthetic `{ timedOut: true, exitCode: 0 }` and the `suffix`
+ * "in the staged-tree scan" once it knows the scan itself ran out of time.
+ * `period: false` renders the lowercase, no-period "cause" form
+ * `salvageSentence` (pipeline.ts) embeds in its own sentence; every other
+ * caller keeps the default period.
+ */
+export function describeExecStepFailure(
+  label: string,
+  limitMs: number,
+  exec: { timedOut?: boolean; exitCode: number },
+  opts: { suffix?: string; period?: boolean } = {},
+): string {
+  const period = opts.period ?? true;
+  const tail = period ? '.' : '';
+  if (exec.timedOut) {
+    const suffixPart = opts.suffix ? ` ${opts.suffix}` : '';
+    return `${label} step timed out after ${formatLimitSecs(limitMs)} s${suffixPart}${tail}`;
+  }
+  return `${label} script exited with code ${exec.exitCode}${tail}`;
+}
 
 /** `TREE <40 or 64 hex>` — the one required line of the stage stdout grammar. */
 const STAGE_TREE_LINE = /^TREE ((?:[0-9a-f]{40}|[0-9a-f]{64}))$/;
@@ -477,6 +518,8 @@ export interface StageRunOpts {
   secretValues?: ReadonlyArray<SecretValue>;
   /** Override for the staged-tree scan cap, primarily for tests. */
   scanCapBytes?: number;
+  /** Override for the step's wall-clock limit (ms), primarily for tests; the pipeline never sets it. */
+  stepTimeoutMs?: number;
 }
 
 export type StageRunResult = { ok: true; stage: StageResult } | { ok: false; message: string };
@@ -490,6 +533,10 @@ export type StageRunResult = { ok: true; stage: StageResult } | { ok: false; mes
  * paths, and no value list.
  */
 export async function runStageScript(opts: StageRunOpts): Promise<StageRunResult> {
+  const limitMs = opts.stepTimeoutMs ?? DELIVERY_STEP_TIMEOUT_SECS * 1000;
+  const scanTimeoutMessage = (): string =>
+    describeExecStepFailure('Stage', limitMs, { timedOut: true, exitCode: 0 }, { suffix: 'in the staged-tree scan' });
+
   let stageDir: string;
   try {
     stageDir = await mkdtemp(join(tmpdir(), STAGE_TEMP_PREFIX));
@@ -498,11 +545,12 @@ export async function runStageScript(opts: StageRunOpts): Promise<StageRunResult
   }
 
   try {
+    const stepStart = Date.now();
     const script = buildStageScript({ ...opts, stageDir });
-    const exec = await execBash({ scriptContent: script.scriptContent, timeoutMs: 120_000 });
+    const exec = await execBash({ scriptContent: script.scriptContent, timeoutMs: limitMs });
     if (!exec.ok) return stageFailure('Stage script failed to run.');
     if (exec.data.exitCode !== 0) {
-      return stageFailure(`Stage script exited with code ${exec.data.exitCode}.`);
+      return stageFailure(describeExecStepFailure('Stage', limitMs, exec.data));
     }
     const parsed = await parseStageOutput(
       exec.data.stdout,
@@ -511,15 +559,24 @@ export async function runStageScript(opts: StageRunOpts): Promise<StageRunResult
     );
     if (!parsed.ok) return parsed;
     if (!parsed.stage.noDelta) {
+      // One limit for the whole stage step: the scan gets whatever is left
+      // of the step's clock once the script's own output is parsed — output
+      // parsing counts against the limit too. Nothing left means the scan
+      // never starts; the step still fails with the scan's own message.
+      const remainingMs = limitMs - (Date.now() - stepStart);
+      if (remainingMs <= 0) {
+        return stageFailure(scanTimeoutMessage());
+      }
       const scan = await scanStagedBlobs({
         clonePath: opts.clonePath,
         attrSha: opts.attrSha,
         blobs: parsed.stage.blobs,
         paths: parsed.stage.changedFiles,
         secretValues: opts.secretValues ?? [],
+        timeoutMs: remainingMs,
         ...(opts.scanCapBytes === undefined ? {} : { capBytes: opts.scanCapBytes }),
       });
-      if (!scan.ok) return stageFailure(scan.message);
+      if (!scan.ok) return stageFailure(scan.timedOut ? scanTimeoutMessage() : scan.message);
       parsed.stage.secretNames = scan.names;
     }
     return parsed;
@@ -553,9 +610,11 @@ export interface ScanStagedBlobsOpts {
   secretValues: ReadonlyArray<SecretValue>;
   /** Override the byte cap (defaults to `DELIVERY_SCAN_CAP_BYTES`). */
   capBytes?: number;
+  /** Wall-clock ceiling (ms) for this one invocation — `runStageScript` passes whatever is left of the stage step's own limit. */
+  timeoutMs: number;
 }
 
-export type ScanStagedBlobsResult = { ok: true; names: string[] } | { ok: false; message: string };
+export type ScanStagedBlobsResult = { ok: true; names: string[] } | { ok: false; message: string; timedOut?: boolean };
 
 interface BlobStreamInput {
   clonePath: string;
@@ -563,18 +622,21 @@ interface BlobStreamInput {
   blobs: ReadonlyArray<StagedBlob>;
   secretValues: ReadonlyArray<SecretValue>;
   capBytes: number;
+  timeoutMs: number;
   record: (matcher: SecretMatcher) => void;
 }
 
+type BlobStreamResult = { ok: true } | { ok: false; message: string; timedOut?: boolean };
+
 /** Stream the staged blobs through `git cat-file --batch`; every deviation fails closed. */
-async function scanBlobStream(input: BlobStreamInput): Promise<{ ok: true } | { ok: false; message: string }> {
+async function scanBlobStream(input: BlobStreamInput): Promise<BlobStreamResult> {
   const requested = input.blobs.map((blob) => blob.sha);
   return new Promise((resolve) => {
     let settled = false;
     let child: ChildProcess | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
 
-    const finish = (result: { ok: true } | { ok: false; message: string }): void => {
+    const finish = (result: BlobStreamResult): void => {
       if (settled) return;
       settled = true;
       if (timer !== undefined) clearTimeout(timer);
@@ -583,8 +645,8 @@ async function scanBlobStream(input: BlobStreamInput): Promise<{ ok: true } | { 
 
     timer = setTimeout(() => {
       child?.kill('SIGKILL');
-      finish({ ok: false, message: 'Scanning the staged tree timed out.' });
-    }, SCAN_TIMEOUT_MS);
+      finish({ ok: false, message: 'Scanning the staged tree timed out.', timedOut: true });
+    }, input.timeoutMs);
 
     try {
       child = spawn('git', [...frozenGitArgs(input.attrSha), 'cat-file', '--batch'], {
@@ -690,7 +752,7 @@ async function scanBlobStream(input: BlobStreamInput): Promise<{ ok: true } | { 
  * cap and the wall-clock cap all fail closed.
  */
 export async function scanStagedBlobs(opts: ScanStagedBlobsOpts): Promise<ScanStagedBlobsResult> {
-  const { clonePath, attrSha, blobs, paths, secretValues } = opts;
+  const { clonePath, attrSha, blobs, paths, secretValues, timeoutMs } = opts;
   const capBytes = opts.capBytes ?? DELIVERY_SCAN_CAP_BYTES;
 
   if (!secretValues.some((entry) => entry.value.length >= MIN_VALUE_LENGTH)) {
@@ -709,7 +771,7 @@ export async function scanStagedBlobs(opts: ScanStagedBlobsOpts): Promise<ScanSt
   }
 
   if (blobs.length > 0) {
-    const result = await scanBlobStream({ clonePath, attrSha, blobs, secretValues, capBytes, record });
+    const result = await scanBlobStream({ clonePath, attrSha, blobs, secretValues, capBytes, timeoutMs, record });
     if (!result.ok) return result;
   }
 
