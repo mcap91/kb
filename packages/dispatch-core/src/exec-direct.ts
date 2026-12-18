@@ -63,10 +63,10 @@ export interface ExecBashResult {
    * `maxBuffer` kill -- told apart by Node's own
    * `ERR_CHILD_PROCESS_STDIO_MAXBUFFER` code, never by `killed` alone,
    * since Node sets `killed` on both a timeout kill and a maxBuffer kill.
-   * Optional (not `timedOut: boolean`) so a fixture elsewhere that builds a
-   * bare `{ exitCode, stdout, stderr }` literal -- outside this slice's
-   * write scope -- keeps compiling; `execBash` itself always sets it, on
-   * every path, to a real `true`/`false`, never `undefined`.
+   * Optional so that test fixtures which build a bare
+   * `{ exitCode, stdout, stderr }` result keep compiling; `execBash` itself
+   * always sets it, on every path, to a real `true`/`false`, never
+   * `undefined`.
    */
   timedOut?: boolean;
 }
