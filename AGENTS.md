@@ -74,10 +74,12 @@ plans and builds anything: when you ask "how should I approach this?", the answe
   on the host and record the result in the WK.
 - The suite runs in parallel from one setting in the repo's own test config, never from a handoff, the
   validation registry or a CI file. Setup, test rules and the slow-suite ladder: `docs/parallel_tests.md`.
-- Parallel work in one checkout is supported: several sessions and several dispatches run at once. Only four
+- Parallel work in one checkout is supported: several sessions and several dispatches run at once. Only five
   things block. Two runs of the same handoff, or of two implement handoffs of one work item
   (`ACTIVE_RUN_EXISTS`). An implement handoff whose base is no longer its work item's chain end
-  (`SLICE_NOT_READY`, `not_on_chain_end`). Uncommitted changes in a handoff's own
+  (`SLICE_NOT_READY`, `not_on_chain_end`). A work item's chain end that no longer merges with `HEAD`, for a
+  later slice, a fix-up, a review or a dispatch built on it (`SLICE_NOT_READY`, `conflicts_with_head`).
+  Uncommitted changes in a handoff's own
   `write_scope` at dispatch (`DIRTY_REPO`). At merge, a staged change, or an uncommitted file that the merge
   changes (`DIRTY_REPO`). Never switch branch, stash or reset in a shared checkout.
 - Before you say that dispatch cannot do something, name the refusal code or the check you read.
