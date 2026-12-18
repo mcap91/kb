@@ -44,14 +44,16 @@ unmerged `dispatch/` branches whose handoff is `mode: implement` and whose `work
 branch that contains every other such branch's commit. It sets `base_ref` to `dispatch/<that head's id>`
 when one exists, or no `base_ref` when the work item has no unmerged delivery; a caller-given `base_ref`
 is accepted only when it equals that value, and refused `INVALID_HANDOFF` otherwise. It then refuses
-`SLICE_NOT_READY` in five cases: `dependency_undelivered`, when a `depends_on` row of the slice has no
+`SLICE_NOT_READY` in six cases: `dependency_undelivered`, when a `depends_on` row of the slice has no
 delivery in the chain (or a `depends_on` cycle); `already_delivered`, when the requested row is already
 delivered — by a chain member, or by a delivery merged into `HEAD` — naming the delivering handoff;
 `head_not_green`, when the chain head's last delivery's host validation did not pass; `no_head_evidence`,
-when this machine holds no delivered run of the head or its evidence cannot be produced; and
-`two_chain_heads`, when two unmerged branches of the work item do not contain each other (keep one
+when this machine holds no delivered run of the head or its evidence cannot be produced; `two_chain_heads`,
+when two unmerged branches of the work item do not contain each other (keep one
 attempt and move each other chain end out of the chain with `abandon-delivery`, one end at a time, then
-retry). A row counts as delivered by a delivery — in the chain or already
+retry); and `conflicts_with_head`, when a trial merge of the chain head with `HEAD` conflicts, naming
+every conflicted path and the way out through `abandon-delivery`. A row counts as
+delivered by a delivery — in the chain or already
 merged into `HEAD` — never by its own status cell; a row with a closed status is not required. A
 chain-head lookup outside a
 git repository, or one that otherwise cannot run, refuses `LOOKUP_FAILED`. The head's host validation
@@ -60,7 +62,9 @@ is never run again — and produced once, the same way, when no such stored resu
 (`fixup_context` given) runs its own chain checks instead: it finds the work item's chain head the same
 way, refuses `INVALID_HANDOFF` when the work item has no unmerged delivery or when `base_ref` does not
 equal `dispatch/<that head's id>` (naming the chain end), then walks the chain and refuses `FIXUP_LIMIT`
-when it already holds `MAX_FIXUPS_PER_CHAIN` (three) fix-ups, naming each of them and the limit.
+when it already holds `MAX_FIXUPS_PER_CHAIN` (three) fix-ups, naming each of them and the limit, then
+runs the same trial merge of the chain end with `HEAD` and refuses `SLICE_NOT_READY` with
+`conflicts_with_head` on a conflict, exactly as the later-slice path does.
 
 `objective` and `acceptance` come from the slice's own section in the work item, a `### Slice <id>`
 heading that ends at the next heading of level 3 or higher. The text before its `#### Acceptance`
@@ -191,6 +195,7 @@ here is a persisted review state — it all re-runs, every time, against the liv
 | `implement` declares a `work_item` whose `wiki/issues/<id>.md` can be read (read from the working tree, in both wiki shapes) | `WORK_ITEM_NOT_FOUND` |
 | `implement` declares a `slice` that is a row of that work item's `## Slices` table | `BAD_RECORD` |
 | `implement`: `base_ref` equals the work item's current chain end (or none, when the work item has no unmerged delivery) | `SLICE_NOT_READY` |
+| A handoff with a `base_ref` and a `work_item`: its `base_ref` merges with `HEAD` | `SLICE_NOT_READY` |
 | `implement`: no other implement handoff of the same work item is actively running | `ACTIVE_RUN_EXISTS` |
 | An HO carrying `reviewed_sha`: the commit it would clone (`base_ref`, else HEAD) is that sha — a derived review runs only against the head it was derived for | `REVIEWED_SHA_MISMATCH` |
 | Fresh-HEAD HOs: declared paths haven't changed since `base_sha`/`base_wiki_sha` | `BASE_DRIFT` (see below) |
@@ -201,7 +206,12 @@ when the work item has no unmerged delivery, else it refuses `SLICE_NOT_READY` w
 `not_on_chain_end`, naming the declared `base_ref` and the expected chain end; and no other `implement`
 handoff of the same work item may have an active run (a fresh heartbeat or a live pid), else it refuses
 `ACTIVE_RUN_EXISTS` naming that handoff and run. Giving a work item two unmerged chain ends, or two
-implement handoffs running at once, is exactly what these two checks close. The controller re-runs the
+implement handoffs running at once, is exactly what these two checks close. Right after that chain-end
+check, any handoff with a non-empty `base_ref` and a `work_item` — a chained implement handoff, a fix-up, or
+a `code_review` handoff `derive-review` writes — gets a trial merge of `base_ref` with `HEAD`, refusing
+`SLICE_NOT_READY` with `detail.reason` `conflicts_with_head` and the conflicted paths on a conflict, before
+the `REVIEWED_SHA_MISMATCH` check; a handoff with no `base_ref`, or no `work_item`, is not checked. The
+controller re-runs the
 whole admission gate again after it writes its own `running` state, so two launches of the same work item
 at the same moment can both still be admitted by the synchronous pre-spawn gate and then have at most one
 survive the controller's own re-check; the other's refusal shows in that run's terminal state, not in the
@@ -1012,6 +1022,11 @@ already merged) refuses `BAD_RECORD`. A member already reachable from `HEAD` is 
 itself. The chain is computed against `HEAD` at derive time, so the merge target the Objective names is
 `HEAD`'s branch at that moment.
 
+**The chain end still merges with HEAD.** Right after the chain walk succeeds, a trial merge of the
+delivery branch with `HEAD` runs before anything else: a conflict refuses `SLICE_NOT_READY` with
+`detail.reason` `conflicts_with_head`, naming every conflicted path, and writes no review handoff — before
+`undeliveredSlices` even runs, so a conflicting chain never refuses `SLICES_UNDELIVERED` instead.
+
 **Every slice first.** Right after the chain walk succeeds, `undeliveredSlices` reads each distinct
 `work_item` among the chain members' handoffs from `wiki/issues/<work_item>.md` on disk, reads its
 `## Slices` table, and checks which rows the chain delivers — and, via `mergedSliceDeliveries`,
@@ -1375,7 +1390,9 @@ failure.
 Moves an unmerged implement delivery branch (`dispatch/<id>`) out of its work item's chain by renaming
 it to `abandoned/<id>/<full commit sha>`, never deleting a commit: a handoff abandoned again after a new
 delivery gets a new name, since the sha differs. It is the way out of a `SLICE_NOT_READY` /
-`two_chain_heads` refusal (abandon each extra chain end, one at a time) and of a chain the operator gives
+`two_chain_heads` refusal (abandon each extra chain end, one at a time), of a `SLICE_NOT_READY` /
+`conflicts_with_head` refusal (abandon the chain end, one end at a time, then build its slices again from
+`HEAD`), and of a chain the operator gives
 up on. It refuses, in order: a bad `handoff_id` (`MISSING_FIELD`); a handoff that does not parse or is not
 `mode: implement` (`BAD_RECORD`); no `dispatch/<id>` branch (`BAD_RECORD`); a branch already merged into
 `HEAD` — nothing to abandon (`BAD_RECORD`); an active implement run of the same work item, this handoff
@@ -1384,6 +1401,14 @@ another unmerged implement branch of the same work item whose commits still cont
 — abandon the chain end first, one end at a time (`BAD_RECORD`, naming every such branch). When the target
 name already exists (a second abandon of the same handoff landing on the same commit), it deletes
 `refs/heads/dispatch/<id>` instead of renaming, since the old name would no longer point anywhere new.
+
+When a work item's chain end no longer merges with `HEAD`, a seat stops and reports rather than trying to
+clear the conflict itself (a fix-up does not clear a conflict). The tool path back is `abandon-delivery`
+from the chain end, one end at a time, then the slices again from `HEAD` with `create-handoff` — which
+gives up the built work on that chain. Any other path, such as a merge by hand, is outside dispatch: it
+needs the operator's own waiver of the rule that merges go through `merge-delivery` only, it skips every
+`merge-delivery` gate (test evidence, review judgments, the slice-delivered check), and it leaves the
+validation run on the merged tree as a host step.
 
 ### `commit-record`
 

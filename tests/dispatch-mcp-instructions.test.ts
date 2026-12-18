@@ -205,11 +205,13 @@ describe('kb-dispatch MCP instructions', () => {
   // Why: a work item now has one chain end and a fix-up budget enforced in code; the
   // reference, the tool and the managed block must all name the new refusal code and the new tool.
   it('names the one-chain-end rule, the fix-up limit and abandon-delivery in REFERENCE and the managed dispatch block', () => {
-    for (const phrase of ['`FIXUP_LIMIT`', 'abandon-delivery', '`not_on_chain_end`', 'or of two implement handoffs of one work item (`ACTIVE_RUN_EXISTS`)']) {
+    for (const phrase of ['`FIXUP_LIMIT`', 'abandon-delivery', '`not_on_chain_end`', '`conflicts_with_head`', 'or of two implement handoffs of one work item (`ACTIVE_RUN_EXISTS`)']) {
       expect(REFERENCE, phrase).toContain(phrase);
     }
     const blockText = fs.readFileSync(dispatchBlockPath, 'utf-8').replace(/\s+/g, ' ');
     expect(blockText).toContain('or of two implement handoffs of one work item (`ACTIVE_RUN_EXISTS`)');
+    expect(blockText).toContain('`conflicts_with_head`');
+    expect(blockText).toContain('Only five things block');
   });
 
   // Why: a client that drops server instructions (Codex) must be pointed at the reference resource from the

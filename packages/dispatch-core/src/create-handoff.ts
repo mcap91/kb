@@ -14,7 +14,7 @@ import { checkWriteScopeEntryShape, readFirstEntryExists } from './admission.js'
 import { parseHandoff } from './ho.js';
 import { evidenceForDelivery, readValidationEvidence, validationEvidencePath, type ValidationEvidence } from './host-validation.js';
 import { loadValidationRegistry } from './repo-config.js';
-import { findWorkItemChainHead, latestDeliveredRun, mergedSliceDeliveries, sliceChainState, walkChain, MAX_FIXUPS_PER_CHAIN } from './work-item-chain.js';
+import { findWorkItemChainHead, latestDeliveredRun, mergedSliceDeliveries, refuseConflictsWithHead, sliceChainState, walkChain, MAX_FIXUPS_PER_CHAIN } from './work-item-chain.js';
 import { probeWikiSource } from './wiki-source.js';
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
@@ -486,6 +486,10 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
       const headHoId = head.data.hoId;
       const headSha = head.data.sha;
       const headBranch = head.data.branch;
+
+      const conflictCheck = await refuseConflictsWithHead(targetDir, headBranch, `Slice ${slice} of ${wk}`);
+      if (!conflictCheck.ok) return conflictCheck;
+
       const runId = await latestDeliveredRun(targetDir, headHoId);
       if (runId === undefined) {
         return fail(
@@ -559,6 +563,9 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
         { fixups: fixups.map((m) => m.hoId), limit: MAX_FIXUPS_PER_CHAIN },
       );
     }
+
+    const conflictCheck = await refuseConflictsWithHead(targetDir, chainEnd, `A fix-up of ${wk}`);
+    if (!conflictCheck.ok) return conflictCheck;
   }
 
   const effectiveBaseRef = isFixup ? (input.base_ref ?? null) : (codeBaseRef ?? null);

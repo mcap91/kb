@@ -52,7 +52,7 @@ import type { DispatchResult } from './errors.js';
 import { ok, fail } from './errors.js';
 import { evidenceForDelivery, renderValidationEvidence, summarizeValidation, validationEvidencePath, type HostValidationSummary } from './host-validation.js';
 import { loadValidationRegistry } from './repo-config.js';
-import { DISPATCH_COMMIT_SUBJECT, latestDeliveredRun, undeliveredSlices, walkChain, type ChainMember } from './work-item-chain.js';
+import { DISPATCH_COMMIT_SUBJECT, latestDeliveredRun, refuseConflictsWithHead, undeliveredSlices, walkChain, type ChainMember } from './work-item-chain.js';
 
 const execFile = promisify(execFileCb);
 
@@ -307,6 +307,9 @@ export async function deriveReview(opts: DeriveReviewOpts): Promise<DispatchResu
   if (!chainResult.ok) return chainResult;
   const { membersNewestFirst, rangeBase } = chainResult.data;
   const membersOldestFirst = [...membersNewestFirst].reverse();
+
+  const conflictCheck = await refuseConflictsWithHead(targetDir, deliveryBranch, `A review of ${implement.id}`);
+  if (!conflictCheck.ok) return conflictCheck;
 
   // A review covers the whole work item: every slice row must have a delivery in the chain first.
   const undelivered = await undeliveredSlices(targetDir, membersNewestFirst);

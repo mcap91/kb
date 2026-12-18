@@ -31,7 +31,7 @@ import { validateWriteScopeChain } from './write-scope-chain.js';
 import { checkDataMountEntry, isMountableRoot, isWithinRoot } from './mountability.js';
 import { MOUNT_NAME, getHostConfigPath, loadHostConfig, type HostConfig } from './host-config.js';
 import { loadLimitsConfig } from './repo-config.js';
-import { findActiveWorkItemRun, findWorkItemChainHead } from './work-item-chain.js';
+import { findActiveWorkItemRun, findWorkItemChainHead, refuseConflictsWithHead } from './work-item-chain.js';
 
 const execFile = promisify(execFileCb);
 
@@ -1098,6 +1098,15 @@ export async function checkAdmission(handoff: Handoff, repoRoot: string): Promis
 
   const workItemChainCheck = await checkWorkItemChain(handoff, repoRoot);
   if (!workItemChainCheck.ok) return workItemChainCheck;
+
+  // A handoff built on a chain end (a non-empty base_ref naming a work_item — a chained implement
+  // handoff, a fix-up, or a code_review handoff derive-review writes) must still merge with HEAD: main
+  // can move between create-handoff and dispatch. A handoff with no base_ref, or no work_item, is not
+  // a step of any chain and is not checked.
+  if (handoff.base_ref !== null && handoff.base_ref !== '' && handoff.work_item !== undefined && handoff.work_item.trim() !== '') {
+    const conflictCheck = await refuseConflictsWithHead(repoRoot, handoff.base_ref, `Handoff ${handoff.id}`);
+    if (!conflictCheck.ok) return conflictCheck;
+  }
 
   // attrSha is always the mother repo's current HEAD. For an unchained
   // handoff baseSha is that same commit (the line below reuses it, one git

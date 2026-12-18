@@ -40,6 +40,7 @@ const SOURCE_FILES = [
   'tests/interface-smoke.test.ts',
   'packages/wiki-core/src/body-table.ts',
   'tests/slice-chain-source-hygiene.test.ts',
+  'tests/chain-merges-with-head.test.ts',
 ];
 
 function readRepoFile(repoRelativePath: string): string {

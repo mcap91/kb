@@ -24,6 +24,85 @@ const execFile = promisify(execFileCb);
 /** The only commit subject a chain member may carry. */
 export const DISPATCH_COMMIT_SUBJECT = /^dispatch: (HO-\d{4})$/;
 
+/** A `git merge-tree --write-tree` tree id: SHA-1 (40 hex) or SHA-256 (64 hex), lowercase. */
+const TREE_ID = /^[0-9a-f]{40}$|^[0-9a-f]{64}$/;
+
+/**
+ * Trial-merges `theirs` into `ours` with `git merge-tree --write-tree --no-messages --name-only -z`.
+ * Writes objects to the object store only — it moves no ref and touches neither the index nor the
+ * working tree. Needs git 2.38 or later. Never throws.
+ *
+ * Exit 0: stdout is the tree id followed by one NUL — a clean merge, `conflicts: []`. Exit 1 with a
+ * tree id as the first NUL-separated record of stdout: a content conflict; `conflicts` is every later
+ * non-empty record, in git's order. Anything else (exit 1 with no tree record — an unknown ref, for
+ * example, which git reports with exit 1, empty stdout and a stderr message; any other exit; a signal;
+ * a spawn error) is `fail('LOOKUP_FAILED', ...)` naming both revisions and git's stderr, and is never
+ * read as a conflict.
+ */
+export async function trialMerge(
+  dir: string,
+  ours: string,
+  theirs: string,
+): Promise<DispatchResult<{ tree: string; conflicts: string[] }>> {
+  const args = ['merge-tree', '--write-tree', '--no-messages', '--name-only', '-z', ours, theirs];
+  let stdout: string;
+  let stderr: string;
+  let code: number | string | undefined;
+  try {
+    const result = await execFile('git', args, { cwd: dir, maxBuffer: 16 * 1024 * 1024 });
+    stdout = result.stdout;
+    stderr = result.stderr;
+    code = 0;
+  } catch (err) {
+    const execErr = err as { code?: number | string; stdout?: string; stderr?: string };
+    stdout = execErr.stdout ?? '';
+    stderr = execErr.stderr ?? '';
+    code = execErr.code;
+  }
+
+  const records = stdout.split('\0').filter((record) => record.length > 0);
+
+  if (code === 0) {
+    return ok({ tree: records[0] ?? '', conflicts: [] });
+  }
+
+  if (code === 1 && records.length > 0 && TREE_ID.test(records[0]!)) {
+    return ok({ tree: records[0]!, conflicts: records.slice(1) });
+  }
+
+  return fail(
+    'LOOKUP_FAILED',
+    `Failed to trial-merge ${theirs} into ${ours} in ${dir} ` +
+      `("git ${args.join(' ')}"); exit ${String(code)}${stderr.trim() ? `: ${stderr.trim()}` : ''}. ` +
+      'A trial merge needs git 2.38 or later.',
+    { ours, theirs, code, stderr },
+  );
+}
+
+/**
+ * Refuses when `branch` no longer merges clean with `HEAD` — the one place this message is written;
+ * every caller (a later slice, a fix-up, a review, or dispatch admission of a chained handoff) uses
+ * it. `label` is the caller's own short description of the step being refused (e.g. `Slice s2 of
+ * WK-0001`, `A fix-up of WK-0001`, `A review of HO-0001`, `Handoff HO-0002`). Clean: `ok(null)`. A
+ * `trialMerge` failure is returned unchanged. A conflict: `fail('SLICE_NOT_READY', ...)` with
+ * `detail.reason` `conflicts_with_head`.
+ */
+export async function refuseConflictsWithHead(dir: string, branch: string, label: string): Promise<DispatchResult<null>> {
+  const trial = await trialMerge(dir, 'HEAD', branch);
+  if (!trial.ok) return trial;
+  if (trial.data.conflicts.length === 0) return ok(null);
+
+  return fail(
+    'SLICE_NOT_READY',
+    `${label} would be built on ${branch}, which no longer merges with HEAD: a trial merge conflicts in ` +
+      `${trial.data.conflicts.join(', ')}. The chain cannot reach HEAD through merge-delivery as it stands, ` +
+      'and a fix-up does not clear a conflict. Next step: stop and report to the operator. The way out through ' +
+      'tools: give the chain up with abandon-delivery, from its end, one end at a time, then build its slices ' +
+      'again from HEAD with create-handoff.',
+    { reason: 'conflicts_with_head', base_ref: branch, conflicts: trial.data.conflicts },
+  );
+}
+
 /** One commit in the reviewed chain, and the implement HO its subject names. */
 export interface ChainMember {
   hoId: string;
