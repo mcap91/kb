@@ -21,9 +21,15 @@ import * as spawnIsolatedModule from '../packages/dispatch-core/src/spawn-isolat
 import * as cloneModule from '../packages/dispatch-core/src/clone.js';
 import * as loginKeeperModule from '../packages/dispatch-core/src/login-keeper.js';
 import * as deliveryModule from '../packages/dispatch-core/src/delivery.js';
+import * as execDirectModule from '../packages/dispatch-core/src/exec-direct.js';
+// Captured at file-load time, before any `vi.spyOn` in this file ever runs --
+// the one guaranteed-pristine reference `mockExecBashSlowOnce` below falls
+// back to beneath whatever spy `stubToolchainProbes` has already installed.
+const REAL_EXEC_BASH = execDirectModule.execBash;
 import * as captureModule from '../packages/dispatch-core/src/capture.js';
 import { ok as dispatchOk, fail as dispatchFail } from '../packages/dispatch-core/src/errors.js';
 import { runDispatch, type CancelHandle, type CancelPhase } from '../packages/dispatch-core/src/pipeline.js';
+import { DELIVERY_STEP_TIMEOUT_SECS } from '../packages/dispatch-core/src/delivery.js';
 import { SLICE_ID, slicesSection, writeSliceWorkItem } from './helpers/slice-fixture.js';
 import { stubToolchainProbes } from './helpers/toolchain-stub.js';
 import { writeHostConfig } from './helpers/host-config-fixture.js';
@@ -33,6 +39,69 @@ const TESTS_DIR = resolve(process.cwd(), 'tests');
 async function makeTempDir(prefix = 'kb-dispatch-test-'): Promise<string> {
   return mkdtemp(join(tmpdir(), prefix));
 }
+
+/**
+ * Intercepts `execBash` (exec-direct.ts), recording every call's
+ * `timeoutMs` and, the first time a call's `scriptContent` matches
+ * `matchSubstring`, running a sleeping script through the real `execBash`
+ * under a short `testTimeoutMs` instead of the real script -- the delivery
+ * limit the pipeline computed (always `DELIVERY_STEP_TIMEOUT_SECS * 1000`
+ * here) is left untouched, so the message the pipeline builds still names
+ * the real 900 s limit. A later call matching the same substring (a
+ * salvage retry's own script) falls through to whatever `execBash`
+ * implementation was already installed, unmodified -- the same
+ * "first call fails, retry is real" shape tests (d)/(e) above already use
+ * via `buildStageScript`/`buildLandScript` overrides.
+ *
+ * Call this AFTER `stubToolchainProbes`, never before: that helper installs
+ * its own `execBash` spy and reuses it across calls in one test (its own
+ * doc comment warns that a second `vi.spyOn` on top would capture ITS spy
+ * as "real" and recurse forever once that spy's own implementation is
+ * reassigned). `vi.spyOn` on an already-spied property returns that SAME
+ * spy rather than nesting a new one, so this reads the spy's CURRENT
+ * implementation via `getMockImplementation()` -- a plain function
+ * reference, not the spy object itself -- as the fallback for every
+ * non-matching call, and re-stamps the one spy with a combined
+ * implementation. `REAL_EXEC_BASH` (captured at file-load time, before any
+ * spy exists) is used only for the substituted sleep call itself.
+ */
+function mockExecBashSlowOnce(
+  matchSubstring: string,
+  testTimeoutMs = 50,
+): { seenTimeoutMs: Array<number | undefined> } {
+  const spy = vi.spyOn(execDirectModule, 'execBash');
+  const previousImpl = spy.getMockImplementation() ?? REAL_EXEC_BASH;
+  const seenTimeoutMs: Array<number | undefined> = [];
+  let applied = false;
+  spy.mockImplementation(async (bashOpts) => {
+    seenTimeoutMs.push(bashOpts.timeoutMs);
+    if (!applied && bashOpts.scriptContent.includes(matchSubstring)) {
+      applied = true;
+      return REAL_EXEC_BASH({ ...bashOpts, scriptContent: '#!/bin/bash\nexec sleep 5\n', timeoutMs: testTimeoutMs });
+    }
+    return previousImpl(bashOpts);
+  });
+  return { seenTimeoutMs };
+}
+
+/**
+ * Records every `execBash` call's `timeoutMs` and `scriptContent` without
+ * altering behavior -- every call still runs through whatever implementation
+ * was already installed (`stubToolchainProbes`'s stub-or-real passthrough).
+ * Layered the same way `mockExecBashSlowOnce` is: never a second nested
+ * `vi.spyOn`, reused via `getMockImplementation()`.
+ */
+function recordExecBashCalls(): { calls: Array<{ scriptContent: string; timeoutMs: number | undefined }> } {
+  const spy = vi.spyOn(execDirectModule, 'execBash');
+  const previousImpl = spy.getMockImplementation() ?? REAL_EXEC_BASH;
+  const calls: Array<{ scriptContent: string; timeoutMs: number | undefined }> = [];
+  spy.mockImplementation(async (bashOpts) => {
+    calls.push({ scriptContent: bashOpts.scriptContent, timeoutMs: bashOpts.timeoutMs });
+    return previousImpl(bashOpts);
+  });
+  return { calls };
+}
+
 
 function quotePosixArg(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
@@ -797,6 +866,8 @@ interface TimeoutRepoOpts {
   writeScope?: string[];
   /** Which family's login-only backend to register (default `claude`). */
   family?: 'claude' | 'codex';
+  /** Handoff mode (default `implement`); a non-implement mode is advisory and should pair with `writeScope: []`. */
+  mode?: 'implement' | 'code_review' | 'redteam' | 'research' | 'explore_code';
 }
 
 /** A clean, committed temp repo with an implement-mode HO fixture + wiki/.dispatch/ tables (claude-saas or codex-saas backend — no credential profile needed). */
@@ -808,10 +879,11 @@ async function setupTimeoutRepo(opts: TimeoutRepoOpts = {}): Promise<string> {
 
   const timeoutLine = opts.timeoutSecsLine ? `\n${opts.timeoutSecsLine}` : '';
   const writeScopeJson = JSON.stringify(opts.writeScope ?? ['src/']);
+  const mode = opts.mode ?? 'implement';
   let hoContent = `---
 id: HO-TIMEOUT
 title: WK-0244 watchdog fixture
-mode: implement
+mode: ${mode}
 write_scope: ${writeScopeJson}
 base_ref: null
 web: false
@@ -1645,6 +1717,38 @@ describe('pipeline.ts — watchdog-kill salvage (mocked spawnIsolated, fixed run
     }
   });
 
+  it('a salvage land step stopped by its limit keeps the clone, naming it, with the "salvage land step timed out after <n> s" cause', async () => {
+    const repoRoot = await setupTimeoutRepo();
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    // `commit-tree` is the one line unique to the land script the salvage's
+    // own `buildLandScript` call also runs (delivery.ts).
+    const { seenTimeoutMs } = mockExecBashSlowOnce('commit-tree');
+    const { getClonePath } = mockSpawnIsolatedForWatchdogSalvage({ writeFiles: { 'src/partial.ts': 'export const partial = 1;\n' } });
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId: SALVAGE_RUN_ID,
+      });
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('PIPELINE_FAILED');
+      const clonePath = getClonePath();
+      expect(clonePath).toBeDefined();
+      expect(result.message).toContain(
+        `Work not saved: salvage land step timed out after ${DELIVERY_STEP_TIMEOUT_SECS} s; the clone is kept at ${clonePath}.`,
+      );
+      expect(result.detail).toMatchObject({ salvage_status: 'failed', kept_clone: clonePath });
+      expect(listSalvageBranches(repoRoot)).toEqual([]);
+      expect(seenTimeoutMs).toContain(DELIVERY_STEP_TIMEOUT_SECS * 1000);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
   it('ordering: the salvage attempt settles before clone removal starts, so the stage script sees an intact clone', async () => {
     const repoRoot = await setupTimeoutRepo();
     stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
@@ -2335,9 +2439,10 @@ describe('pipeline.ts — salvage on every failed run end (mocked spawnIsolated,
     }
   });
 
-  it('(j) a delivered run makes no salvage branch', async () => {
+  it('(j) a delivered run makes no salvage branch, and its stage and land calls run under DELIVERY_STEP_TIMEOUT_SECS', async () => {
     const repoRoot = await setupTimeoutRepo();
     stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    const { calls } = recordExecBashCalls();
     mockSpawnIsolatedForSalvageEnd({});
     try {
       const result = await runDispatch({
@@ -2352,6 +2457,38 @@ describe('pipeline.ts — salvage on every failed run end (mocked spawnIsolated,
       if (!result.ok) return;
       expect(result.data.delivery.status).toBe('delivered');
       expect(listSalvageBranches(repoRoot)).toEqual([]);
+
+      // Same unique substrings tests (q)/(p) use for the stage/land scripts.
+      const stageCall = calls.find((c) => c.scriptContent.includes('diff-tree -r -z --raw --no-renames'));
+      expect(stageCall?.timeoutMs).toBe(DELIVERY_STEP_TIMEOUT_SECS * 1000);
+      const landCall = calls.find((c) => c.scriptContent.includes('commit-tree'));
+      expect(landCall?.timeoutMs).toBe(DELIVERY_STEP_TIMEOUT_SECS * 1000);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('(j2) an advisory-mode run\'s mutation-check stage script also runs under DELIVERY_STEP_TIMEOUT_SECS', async () => {
+    const repoRoot = await setupTimeoutRepo({ mode: 'redteam', writeScope: [] });
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    const { calls } = recordExecBashCalls();
+    mockSpawnIsolatedForSalvageEnd({ writeFiles: { 'README.md': 'advisory worker mutated this file anyway\n' } });
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId: SALVAGE_RUN_ID,
+      });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.data.delivery.status).toBe('no_changes');
+      expect(listSalvageBranches(repoRoot)).toEqual([]);
+
+      const stageCall = calls.find((c) => c.scriptContent.includes('diff-tree -r -z --raw --no-renames'));
+      expect(stageCall?.timeoutMs).toBe(DELIVERY_STEP_TIMEOUT_SECS * 1000);
     } finally {
       await rm(repoRoot, { recursive: true, force: true });
     }
@@ -2479,6 +2616,107 @@ describe('pipeline.ts — salvage on every failed run end (mocked spawnIsolated,
       expect(runStageScriptSpy).not.toHaveBeenCalled();
       expect(removeCloneSpy).not.toHaveBeenCalledWith(clonePath);
       expect(listSalvageBranches(repoRoot)).toEqual([]);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('(o) a quarantine diff step stopped by its limit fails closed with "Quarantine diff step timed out after <n> s.", salvages the refusal, and runs under DELIVERY_STEP_TIMEOUT_SECS', async () => {
+    const repoRoot = await setupTimeoutRepo();
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    // `git diff --no-renames` is the one line unique to the quarantine
+    // script (buildQuarantineScript) among the stage/land/quarantine scripts.
+    const { seenTimeoutMs } = mockExecBashSlowOnce('diff --no-renames');
+    mockSpawnIsolatedForSalvageEnd({ writeFiles: { 'README.md': 'edited outside write_scope\n' } });
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId: SALVAGE_RUN_ID,
+      });
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('DELIVERY_FAILED');
+      expect(result.message).toContain(`Quarantine diff step timed out after ${DELIVERY_STEP_TIMEOUT_SECS} s.`);
+      expect(result.detail).toMatchObject({ salvage_status: 'refused_out_of_scope', salvage_branch: null });
+      expect(listSalvageBranches(repoRoot)).toEqual([]);
+      await stat(join(runDirPath(repoRoot, SALVAGE_RUN_ID), 'quarantine.diff'));
+      expect(seenTimeoutMs).toContain(DELIVERY_STEP_TIMEOUT_SECS * 1000);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('(p) a land step stopped by its limit fails closed with "Land step timed out after <n> s.", salvages, resumes on the next dispatch, and runs under DELIVERY_STEP_TIMEOUT_SECS', async () => {
+    const repoRoot = await setupTimeoutRepo();
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    const removeCloneSpy = vi.spyOn(cloneModule, 'removeClone');
+    // `commit-tree` is the one line unique to the land script (buildLandScript).
+    const { seenTimeoutMs } = mockExecBashSlowOnce('commit-tree');
+    const { getClonePath } = mockSpawnIsolatedForSalvageEnd({});
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId: SALVAGE_RUN_ID,
+      });
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('DELIVERY_FAILED');
+      expect(result.message).toContain(`Land step timed out after ${DELIVERY_STEP_TIMEOUT_SECS} s.`);
+      expect(result.detail).toMatchObject({ salvage_status: 'saved', salvage_branch: SALVAGE_BRANCH });
+      expect(result.message).toContain(SALVAGE_BRANCH);
+      expect(branchExists(repoRoot, SALVAGE_BRANCH)).toBe(true);
+      expect(seenTimeoutMs).toContain(DELIVERY_STEP_TIMEOUT_SECS * 1000);
+
+      const clonePath = getClonePath();
+      expect(removeCloneSpy).toHaveBeenCalledWith(clonePath);
+
+      await expectSalvageResumes(repoRoot, SALVAGE_BRANCH);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('(q) the delivery\'s own first stage attempt stopped by its limit salvages before removing the clone (the salvage reruns the stage script for real), and resumes on the next dispatch', async () => {
+    const repoRoot = await setupTimeoutRepo();
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    const removeCloneSpy = vi.spyOn(cloneModule, 'removeClone');
+    // `diff-tree -r -z --raw --no-renames` is the one line unique to the
+    // stage script (buildStageScript) among the stage/land/quarantine
+    // scripts, so only the delivery's own first stage call (not the salvage's
+    // land call) is replaced with a short sleep; the salvage's own stage call
+    // falls through to the real implementation.
+    const { seenTimeoutMs } = mockExecBashSlowOnce('diff-tree -r -z --raw --no-renames');
+    const { getClonePath } = mockSpawnIsolatedForSalvageEnd({});
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId: SALVAGE_RUN_ID,
+      });
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('DELIVERY_FAILED');
+      expect(result.message).toContain(`Stage step timed out after ${DELIVERY_STEP_TIMEOUT_SECS} s.`);
+      expect(result.detail).toMatchObject({ salvage_status: 'saved', salvage_branch: SALVAGE_BRANCH });
+      expect(result.message).toContain(SALVAGE_BRANCH);
+      expect(branchExists(repoRoot, SALVAGE_BRANCH)).toBe(true);
+      expect(seenTimeoutMs).toContain(DELIVERY_STEP_TIMEOUT_SECS * 1000);
+
+      const clonePath = getClonePath();
+      expect(removeCloneSpy).toHaveBeenCalledWith(clonePath);
+
+      await expectSalvageResumes(repoRoot, SALVAGE_BRANCH);
     } finally {
       await rm(repoRoot, { recursive: true, force: true });
     }

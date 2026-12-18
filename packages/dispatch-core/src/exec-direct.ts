@@ -54,6 +54,21 @@ export interface ExecBashResult {
   stdout: string;
   stderr: string;
   exitCode: number;
+  /**
+   * True only when Node stopped the child because `opts.timeoutMs` ran out.
+   * `exitCode` is unaffected by this field (still 15 for a timeout, via
+   * `SIGNAL_TO_NUMBER`), so no existing caller that branches on `exitCode`
+   * alone sees any change. A script a signal ends for any other reason
+   * (e.g. `kill -TERM $$` inside the script) is `false`, and so is a
+   * `maxBuffer` kill -- told apart by Node's own
+   * `ERR_CHILD_PROCESS_STDIO_MAXBUFFER` code, never by `killed` alone,
+   * since Node sets `killed` on both a timeout kill and a maxBuffer kill.
+   * Optional so that test fixtures which build a bare
+   * `{ exitCode, stdout, stderr }` result keep compiling; `execBash` itself
+   * always sets it, on every path, to a real `true`/`false`, never
+   * `undefined`.
+   */
+  timedOut?: boolean;
 }
 
 interface ExecFileFailure {
@@ -61,6 +76,7 @@ interface ExecFileFailure {
   signal?: string | null;
   stdout?: string;
   stderr?: string;
+  killed?: boolean;
 }
 
 /**
@@ -93,7 +109,7 @@ export async function execBash(opts: ExecBashOpts): Promise<DispatchResult<ExecB
       timeout: opts.timeoutMs ?? 0,
       maxBuffer: MAX_BUFFER_BYTES,
     });
-    return ok({ exitCode: 0, stdout, stderr });
+    return ok({ exitCode: 0, stdout, stderr, timedOut: false });
   } catch (err) {
     const e = err as ExecFileFailure;
 
@@ -103,6 +119,9 @@ export async function execBash(opts: ExecBashOpts): Promise<DispatchResult<ExecB
     }
 
     const exitCode = typeof e.code === 'number' ? e.code : (SIGNAL_TO_NUMBER[e.signal as string] ?? 1);
-    return ok({ exitCode, stdout: e.stdout ?? '', stderr: e.stderr ?? '' });
+    // Node sets `killed: true` for BOTH a timeout kill and a maxBuffer kill;
+    // the maxBuffer path is told apart by its own distinct `.code` string.
+    const timedOut = e.killed === true && e.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
+    return ok({ exitCode, stdout: e.stdout ?? '', stderr: e.stderr ?? '', timedOut });
   }
 }

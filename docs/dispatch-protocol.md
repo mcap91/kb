@@ -803,7 +803,12 @@ past `MAX_BUFFER_BYTES`. The stage result is judged in this fixed order, and the
 A hit on 2 or 3 is `refused_out_of_scope` for those paths; a hit on 4 is `secret_in_diff` — the verdict
 names the variables, never the value. The blob scan is capped at 256 MiB (`DELIVERY_SCAN_CAP_BYTES`) and
 fails closed (the run is `DELIVERY_FAILED`) if the cap, a missing object, or the wall-clock limit is hit
-— it never silently skips a blob.
+— it never silently skips a blob. Every delivery step — the stage script, the scan, the quarantine diff,
+and land — runs under the same 900 s limit (`DELIVERY_STEP_TIMEOUT_SECS`); the stage script and the scan
+share it, the scan getting whatever is left of the step's clock once the script's own output is parsed. A
+step the limit stops fails `DELIVERY_FAILED` with a message naming the step, for example `Stage step timed
+out after 900 s.` or, for the scan itself, `Stage step timed out after 900 s in the staged-tree scan.`
+There is no retry.
 
 Independently of the stage, once the worker and its forwarder exit the pipeline walks every
 `export_mount`, selects the entries this run wrote (by change time), streams each regular file and reads
@@ -817,7 +822,9 @@ the failure.
 (`kb-dispatch <dispatch@kb.local>`), then pushed with compare-and-swap semantics onto
 `refs/heads/dispatch/<handoff_id>`. The land script prints exactly one token — `DELIVERED:<sha>`,
 `IDEMPOTENT`, or `CONFLICT:<tree>`. The same tree from the same base is an idempotent no-op; a different
-tree from the same base is a structured `conflict`, never a clobber.
+tree from the same base is a structured `conflict`, never a clobber. Land runs under the same 900 s
+per-step limit as every other delivery step; a step the limit stops fails `DELIVERY_FAILED` with `Land
+step timed out after 900 s.`, with no retry.
 
 On any refusal the pipeline writes the enumerated diff to `quarantine.diff` in the run dir, through the
 value scrubber, so it holds no plaintext credential; a diff that exceeds `MAX_BUFFER_BYTES` fails the
@@ -966,8 +973,9 @@ What the controller's SIGTERM handler does depends on whether the worker had alr
   worker the same way a watchdog timeout does, salvages its uncommitted work with the same stage ->
   check -> land protocol a watchdog kill uses (see "Model and Backend Configuration" above), removes the
   clone (a failed salvage keeps it and names it in `kept_clone`), then writes `cancelled`. This can take up
-  to about seven minutes in the worst case (the same budget a watchdog-kill salvage uses), on top of the
-  plain cleanup bound below.
+  to about 31 minutes in the worst case (`SALVAGE_BUDGET_MS`, the same budget a watchdog-kill salvage
+  uses), when the stage and land steps each run to their own 900 s limit, on top of the plain cleanup bound
+  below.
 - **Worker already finished** (delivery, host validation, or capture is in flight, or already done): the
   handler keeps the simpler behavior it always had — it marks the state `cancelled` first, then stops the
   tunnel forwarder and scrubs the run dir's forwarder files, both bounded by a 15 s cleanup cap. Because
@@ -1519,9 +1527,10 @@ plus 360s headroom — never a fixed constant — re-read on every poll, so the 
 as the controller writes that field; an explicit `--timeout-seconds` (including `0`) always overrides it.
 Before that field exists — a v1 run, which records no worker limit at all, or a v2 run too early for the
 controller to have written it yet — the default falls back to the built-in `DEFAULT_WORKER_TIMEOUT_SECS`
-(3600s) plus the same 360s headroom, 3,960s total. The 360s covers clone, setup and delivery, and, after
-a watchdog kill, the salvage attempt too (worst case about 370s: worker teardown, stage, blob scan and
-land). While a run stays non-terminal, the watcher
+(3600s) plus the same 360s headroom, 3,960s total. The 360s covers clone, setup, delivery and a salvage
+attempt at their usual durations; a delivery step that runs toward its own 900 s limit
+(`DELIVERY_STEP_TIMEOUT_SECS`) can outlast this headroom, and the watch then exits 3 while the run goes on
+underneath it (re-run the watch). While a run stays non-terminal, the watcher
 prints a progress line to stderr every 15 minutes (`--progress-seconds` to change the cadence, `0` to turn
 it off) naming the run id, status, elapsed time, the worker limit (or `unknown` when the run records
 none), and the heartbeat age; stdout stays the single JSON document. Exit code 3 means the watch's own
