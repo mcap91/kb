@@ -808,17 +808,9 @@ async function setupTimeoutRepo(opts: TimeoutRepoOpts = {}): Promise<string> {
 
   const timeoutLine = opts.timeoutSecsLine ? `\n${opts.timeoutSecsLine}` : '';
   const writeScopeJson = JSON.stringify(opts.writeScope ?? ['src/']);
-  // The codex variant of this fixture (added for the codex describe) carries
-  // no real record id in its title or body; the claude variant (pre-existing)
-  // is unchanged.
-  const title = opts.family === 'codex' ? 'watchdog fixture (codex)' : 'WK-0244 watchdog fixture';
-  const bodySentence =
-    opts.family === 'codex'
-      ? 'Placeholder fixture for the watchdog test; spawnIsolated is mocked so this body is never read by a worker.'
-      : 'Placeholder fixture for the WK-0244 watchdog test; spawnIsolated is mocked so this body is never read by a worker.';
-  const hoContent = `---
+  let hoContent = `---
 id: HO-TIMEOUT
-title: ${title}
+title: WK-0244 watchdog fixture
 mode: implement
 write_scope: ${writeScopeJson}
 base_ref: null
@@ -835,8 +827,16 @@ status: draft
 ---
 
 ## Task
-${bodySentence}
+Placeholder fixture for the WK-0244 watchdog test; spawnIsolated is mocked so this body is never read by a worker.
 `;
+  if (opts.family === 'codex') {
+    hoContent = hoContent
+      .replace(/^title: .*$/m, 'title: watchdog fixture (codex)')
+      .replace(
+        /^Placeholder fixture .*$/m,
+        'Placeholder fixture for the watchdog test; spawnIsolated is mocked so this body is never read by a worker.',
+      );
+  }
 
   await mkdir(join(repoRoot, 'wiki', 'handoffs'), { recursive: true });
   await writeFile(join(repoRoot, 'wiki', 'handoffs', 'HO-TIMEOUT.md'), hoContent, 'utf8');
@@ -1267,6 +1267,19 @@ describe('pipeline.ts — a claude login\'s end does not refuse a run (stubbed-c
     }
   });
 
+  it('writes the claude watchdog fixture byte-identical to the one on main (no family override)', async () => {
+    const repoRoot = await setupTimeoutRepo();
+    try {
+      const hoContent = await readFile(join(repoRoot, 'wiki', 'handoffs', 'HO-TIMEOUT.md'), 'utf8');
+      expect(hoContent).toMatch(/^title: \S+ watchdog fixture$/m);
+      expect(hoContent).toMatch(
+        /^Placeholder fixture for the \S+ watchdog test; spawnIsolated is mocked so this body is never read by a worker\.$/m,
+      );
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
   it('reaches the mocked worker when the same login ends in 8 hours', async () => {
     await plantLogin(Date.now() + 8 * 60 * 60 * 1000);
     const repoRoot = await setupTimeoutRepo();
@@ -1456,6 +1469,20 @@ describe('pipeline.ts — a codex login\'s end does not refuse a run (stubbed-cl
       });
       expect(createCloneSpy).toHaveBeenCalled();
       expect(getTimeoutMs()).toBeDefined();
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('writes the codex watchdog fixture with no wiki record id outside the 9000 range', async () => {
+    const repoRoot = await setupTimeoutRepo({ family: 'codex' });
+    try {
+      const hoContent = await readFile(join(repoRoot, 'wiki', 'handoffs', 'HO-TIMEOUT.md'), 'utf8');
+      expect(hoContent.split('\n').find((line) => line.startsWith('title: '))).toBe('title: watchdog fixture (codex)');
+      expect(hoContent).toContain(
+        'Placeholder fixture for the watchdog test; spawnIsolated is mocked so this body is never read by a worker.',
+      );
+      expect(hoContent).not.toMatch(/\b(WK|HO|IN|DEC|SRC|PLN|VAL)-0[0-9]{3}\b/);
     } finally {
       await rm(repoRoot, { recursive: true, force: true });
     }
