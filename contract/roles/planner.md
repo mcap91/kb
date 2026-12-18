@@ -24,6 +24,8 @@ A WK with more than one slice gives every slice a `### Slice <id>` section after
 
 In a repo where dispatch is set up, every work item that will be built declares a `## Slices` table before it is ready, even if it has one row. Lint warns when the table is missing and errors when a slice of a multi-slice work item has no section.
 
+In such a repo a `write_scope` entry that ends with `/` is a directory and any other entry is one file, which a worker can edit in place but cannot delete, rename or move. A slice that deletes, renames or moves a file lists the narrowest directory that holds it, with the `/`; a file at the repository root is deleted or moved by a host step the work item names.
+
 Keep each work item small enough that one code review covers all its slices thoroughly; split a work item that is not into several work items. A slice is one coherent unit that one worker builds, with its own acceptance and validation command; the slices of a work item are built as one chain and reviewed once.
 
 A work item is one atomic unit of build work, not an initiative or a plan, and it leaves planning only when it meets this standard. Its acceptance criteria are focused, and each one names its check: a command, a test or a live proof, and the result it expects. It has at most four slices; work that needs more becomes several work items. A `## Success, failure, stop` section, directly after `## Objective`, states before anything runs what success, failure and stop mean for this work item, and the record's `type` field picks the definitions:

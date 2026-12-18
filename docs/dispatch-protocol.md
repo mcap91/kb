@@ -180,7 +180,7 @@ here is a persisted review state — it all re-runs, every time, against the liv
 | Handoff parses (required fields, valid `mode`) | `BAD_RECORD` |
 | `write_scope` empty outside `implement`, or `web: true` for `code_review`/`redteam` | `ENVELOPE_EXCEEDS_MODE` |
 | `implement` with empty `write_scope` | `MISSING_WRITE_SCOPE` |
-| Every `write_scope` entry is repo-relative and resolves inside the repo; no entry has a `.git` path segment or resolves (plain string form, `""`/`.`/`./`/`/`) to the repo root; resolving the entry through its nearest EXISTING ancestor's realpath (joined with the not-yet-existing remainder) must not land on the repo root or touch `.git` either — for every family, naming only the entry, and before anything is created from it | `STALE_WRITE_SCOPE` |
+| Every `write_scope` entry is repo-relative and resolves inside the repo; no entry has a `.git` path segment or resolves (plain string form, `""`/`.`/`./`/`/`) to the repo root; resolving the entry through its nearest EXISTING ancestor's realpath (joined with the not-yet-existing remainder) must not land on the repo root or touch `.git` either — for every family, naming only the entry, and before anything is created from it; an entry whose trailing slash disagrees with its existing path (a directory without `/`, a file with one) — checked on the clone before the skeleton is created, and at authoring and admission for a handoff with no `base_ref` | `STALE_WRITE_SCOPE` |
 | No `write_scope` entry is at or under a path the jail masks (`.env` or `.claude` at the repo root), as written or through a symlinked ancestor: a worker's write there lands in the mask and never reaches delivery. Checked with the entry-shape rule, at authoring and again at dispatch. Make such a change as a host step in the work item, outside dispatch. No entry is gitignored either: delivery's `git add -A` never stages it (checked at dispatch). | `WRITE_SCOPE_UNCAPTURABLE` |
 | Every `read_first` entry exists — in the `base_ref` tree for a chained HO's entries (wiki entries too when `wiki/` is tracked by the repo), else in the working tree | `MISSING_READ_FIRST` |
 | Repo is clean (`git status --porcelain` over `write_scope` paths only; with an empty `write_scope` — every advisory mode — the scan is skipped and declared-path staleness is covered by the base-drift gate) | `DIRTY_REPO` |
@@ -284,6 +284,18 @@ any), and the HO's declared `data_mounts`/`export_mounts`. There is no whole-roo
   `Write`/`NotebookEdit` tools denied: those tools save by renaming a temp sibling file into place,
   which needs write+execute on the containing directory — an exact-file bind, by design, refuses that
   rename (`EROFS`), so Bash is Claude's only write path inside a jail.
+  The rename refusal above is for an exact-file entry. An entry that ends with `/` is a
+  directory: the worker may create, edit, delete, rename and move files under it. Any other entry
+  is one file, edited in place only: it is bound as one file under a read-only parent, so the
+  worker cannot delete, rename or move it. A directory written without `/`, or a file written
+  with one, refuses `STALE_WRITE_SCOPE`. A slice that deletes, renames or moves a file lists the
+  narrowest directory that holds it, with the `/`, and does not list the file again as an entry
+  of its own (that binds the file alone again); both ends of a rename or move sit under directory
+  entries. A directory entry widens what the worker may change, what delivery accepts, and what
+  the dirty-repo and base-drift checks cover. A file at the repo root cannot be covered, because
+  the root cannot be an entry: delete or move it as a host step in the work item, outside
+  dispatch. A directory a slice empties still exists in the jail as an empty mount point, so a
+  validation command checks tracked files (`git ls-files`), never that a directory is gone.
 - **Entries are resolved and refused before anything is created** — the admission-gate entry-shape
   rule above, and the clone-side write_scope skeleton step that pre-creates each declared path, both
   resolve every entry through its nearest existing ancestor before creating anything for ANY entry in
@@ -806,7 +818,7 @@ past `MAX_BUFFER_BYTES`. The stage result is judged in this fixed order, and the
 1. `no_delta` — `TREE` equals `base_sha^{tree}`.
 2. a gitlink (mode `160000`) anywhere — an embedded repo is not a change to commit.
 3. every changed path against the *unwidened* `write_scope` (directory-prefix or exact match; both ends
-   of a rename).
+   of a rename; an entry that ends with `/` is a directory prefix, any other entry matches one path).
 4. every launch value, in every match form, against the content of every staged blob (each blob read in
    TypeScript host-side via `git cat-file --batch`, never `git diff --text`) and every change-named path.
 

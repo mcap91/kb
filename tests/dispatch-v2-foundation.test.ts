@@ -483,6 +483,14 @@ describe('assemble.ts — mechanical prompt assembly', () => {
     expect(text).toContain('NO unratified decisions to make outside the decision space granted');
     expect(text).toContain('## Task: Add a slugify utility with node:test coverage');
     expect(text).toContain('### Write Scope');
+    expect(text).toContain('You may ONLY create, modify or delete files under these paths:');
+    expect(text).toContain(
+      'An entry that ends with `/` is a directory: under it you may create, edit, delete, rename and ' +
+        'move files. Delete and move with plain `rm` and `mv`, never `git rm` or `git mv` (`.git` is ' +
+        'read-only). Any other entry is one file: edit it in place; you cannot delete, rename or move it. ' +
+        'If your task needs a file deleted, renamed or moved that no directory entry covers, stop at once, ' +
+        'change nothing more, and report `scope_insufficient`, naming the file.',
+    );
     expect(text).toContain('- src/');
     expect(text).toContain('- test/');
     expect(text).toContain("- AC-1: slugify('Hello, World!') returns 'hello-world'");
@@ -604,6 +612,20 @@ describe('assemble.ts — mechanical prompt assembly', () => {
     if (!result.ok) return;
     expect(result.data.text).not.toContain('line above');
     expect(result.data.text).toContain("Objective's `Range under review:` line");
+  });
+
+  // Why: code_review mode excludes the Write Scope section entirely, so its delete/move guidance never appears.
+  it('code_review prompt does not contain the write-scope delete/move guidance', async () => {
+    const content = HO_0002_CONTENT.replace('mode: implement', 'mode: code_review');
+    await writeFile(join(repoRoot, 'wiki', 'handoffs', 'HO-0002.md'), content, 'utf8');
+    const parsed = parseHandoffContent(content, 'HO-0002.md');
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+
+    const result = await assemblePrompt(parsed.data, repoRoot);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data.text).not.toContain('never `git rm` or `git mv`');
   });
 });
 

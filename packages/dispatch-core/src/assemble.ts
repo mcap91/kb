@@ -400,7 +400,12 @@ export async function assemblePrompt(
 
   if (modeParts.includeWriteScope) {
     sections.push(
-      `### Write Scope\nYou may ONLY create or modify files under these paths:\n${bulletList(handoff.write_scope)}`,
+      `### Write Scope\nYou may ONLY create, modify or delete files under these paths:\n${bulletList(handoff.write_scope)}\n\n` +
+        'An entry that ends with `/` is a directory: under it you may create, edit, delete, rename and ' +
+        'move files. Delete and move with plain `rm` and `mv`, never `git rm` or `git mv` (`.git` is ' +
+        'read-only). Any other entry is one file: edit it in place; you cannot delete, rename or move it. ' +
+        'If your task needs a file deleted, renamed or moved that no directory entry covers, stop at once, ' +
+        'change nothing more, and report `scope_insufficient`, naming the file.',
     );
   }
 

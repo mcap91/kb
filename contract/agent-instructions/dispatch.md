@@ -19,6 +19,9 @@
   the repo root) refuses `WRITE_SCOPE_UNCAPTURABLE`, at authoring and again at dispatch: a worker's
   write there never reaches delivery. Make such a change as a host step in the work item, outside
   dispatch.
+  An entry that ends with `/` is a directory; any other entry is one file, which a worker can edit
+  in place but cannot delete, rename or move. To delete, rename or move a file, list the narrowest
+  directory that holds it, with the `/`; a file at the repo root is a host step.
 - Merges go through `merge-delivery` only — never by hand. After a merge, run this repo's validation command
   on the host and record the result in the WK.
 - The suite runs in parallel from one setting in the repo's own test config, never from a handoff, the
