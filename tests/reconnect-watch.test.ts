@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { reconnected, step, type Watch } from '../scripts/reconnect-watch.js';
+import { pickPane, reconnected, step, type PaneRow, type Watch } from '../scripts/reconnect-watch.js';
 
 const fresh: Watch = { baseline: 'aaa', seen: 'aaa', changedAt: null };
 const GRACE = 90;
@@ -35,5 +35,24 @@ describe('reconnect-watch', () => {
     const after = reconnected(changed);
     expect(after).toEqual({ baseline: 'bbb', seen: 'bbb', changedAt: null });
     expect(step(after, 'bbb', 5_000, GRACE).due).toBe(false);
+  });
+
+  const shell: PaneRow = { id: '%0', command: 'bash', where: '0:1.1' };
+  const app: PaneRow = { id: '%3', command: 'claude', where: 'kb:1.1' };
+
+  it('picks the only pane that runs Claude Code when none is named', () => {
+    expect(pickPane([shell, app], null)).toEqual({ id: '%3' });
+  });
+
+  it('refuses when no pane runs Claude Code, or when several do and none is named', () => {
+    expect(pickPane([shell], null)).toHaveProperty('error');
+    expect(pickPane([], null)).toHaveProperty('error');
+    expect(pickPane([app, { ...app, id: '%4', where: 'kb:2.1' }], null)).toHaveProperty('error');
+  });
+
+  it('never picks a named pane that runs another program, or one that does not exist', () => {
+    expect(pickPane([shell, app], '%0')).toHaveProperty('error');
+    expect(pickPane([shell, app], '')).toHaveProperty('error');
+    expect(pickPane([shell, app], '%3')).toEqual({ id: '%3' });
   });
 });

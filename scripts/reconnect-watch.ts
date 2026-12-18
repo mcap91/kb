@@ -8,11 +8,12 @@
  * one wake line.
  *
  * Usage: npm run reconnect-watch -- [--pane <tmux target>] [--server <name>] [--grace <secs>] [--now]
- *   --pane    the tmux target of the Claude Code session (default: kb)
+ *   --pane    the tmux target of the Claude Code session (default: the one pane that runs `claude`)
  *   --server  the MCP server to reconnect (default: kb-dispatch)
  *   --grace   seconds the trees must stay unchanged before the reconnect (default: 90)
  *   --now     reconnect once at the start, for a server that is already stale
  * Run it from the kb checkout, in its own tmux window. Stop it with Ctrl-c. Exit 2: usage error.
+ * It types only into a pane whose foreground program is `claude`, and checks that before every line.
  */
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, mkdirSync } from 'node:fs';
@@ -40,6 +41,31 @@ export function step(watch: Watch, fingerprint: string, nowSecs: number, graceSe
 /** After a reconnect the server runs the code last seen. */
 export const reconnected = (watch: Watch): Watch => ({ baseline: watch.seen, seen: watch.seen, changedAt: null });
 
+export interface PaneRow {
+  id: string;
+  /** The pane's foreground program, as tmux names it. */
+  command: string;
+  /** session:window.pane, for messages. */
+  where: string;
+}
+
+export const APP_COMMAND = 'claude';
+
+/** The pane to type into: the one asked for, or the only pane that runs Claude Code. Never a pane that runs another program. */
+export function pickPane(panes: PaneRow[], askedId: string | null): { id: string } | { error: string } {
+  if (askedId !== null) {
+    const asked = panes.find((p) => p.id === askedId);
+    if (!asked) return { error: 'that tmux target does not exist' };
+    return asked.command === APP_COMMAND ? { id: asked.id } : { error: `pane ${asked.where} runs \`${asked.command}\`, not Claude Code` };
+  }
+  const apps = panes.filter((p) => p.command === APP_COMMAND);
+  if (apps.length === 1) return { id: apps[0].id };
+  if (apps.length === 0) {
+    return { error: 'no tmux pane runs Claude Code. The session must run inside tmux: `tmux new -A -s kb`, then `claude`. A session in a plain terminal window cannot be typed into' };
+  }
+  return { error: `${apps.length} panes run Claude Code (${apps.map((p) => p.where).join(', ')}); name one with --pane` };
+}
+
 const POLL_MS = 10_000;
 const CONFIRM_SECS = 60;
 const MAX_ATTEMPTS = 3;
@@ -56,6 +82,17 @@ function paneText(pane: string): string | null {
   const r = tmux('capture-pane', '-p', '-t', pane, '-S', '-40');
   return r.ok ? r.out : null;
 }
+
+function listPanes(): PaneRow[] {
+  const r = tmux('list-panes', '-a', '-F', '#{pane_id}\t#{pane_current_command}\t#{session_name}:#{window_index}.#{pane_index}');
+  if (!r.ok) return [];
+  return r.out.split('\n').filter(Boolean).map((line) => {
+    const [id, command, where] = line.split('\t');
+    return { id, command, where };
+  });
+}
+
+const runsApp = (pane: string): boolean => listPanes().some((p) => p.id === pane && p.command === APP_COMMAND);
 
 function typeLine(pane: string, line: string): void {
   tmux('send-keys', '-t', pane, '-l', line);
@@ -81,6 +118,10 @@ async function reconnect(pane: string, server: string, say: (line: string) => vo
       say(`the session is in a turn; waiting`);
       await sleep(POLL_MS * 3);
     }
+    if (!runsApp(pane)) {
+      say(`pane ${pane} no longer runs Claude Code; nothing typed`);
+      return false;
+    }
     say(`typing /mcp reconnect ${server} (attempt ${attempt})`);
     typeLine(pane, `/mcp reconnect ${server}`);
     const deadline = Date.now() / 1000 + CONFIRM_SECS;
@@ -89,7 +130,7 @@ async function reconnect(pane: string, server: string, say: (line: string) => vo
       if ((paneText(pane) ?? '').toLowerCase().includes(`reconnected to ${server}`.toLowerCase())) {
         say(`the pane shows the reconnect`);
         await sleep(3000);
-        typeLine(pane, `Automated line from the operator's reconnect watcher: ${server} was reconnected. Call its status tool, then continue.`);
+        if (runsApp(pane)) typeLine(pane, `Automated line from the operator's reconnect watcher: ${server} was reconnected. Call its status tool, then continue.`);
         return true;
       }
     }
@@ -100,14 +141,18 @@ async function reconnect(pane: string, server: string, say: (line: string) => vo
 
 async function main(argv: string[]): Promise<number> {
   const valueOf = (flag: string, fallback: string): string => (argv.includes(flag) ? argv[argv.indexOf(flag) + 1] ?? '' : fallback);
-  const pane = valueOf('--pane', 'kb');
+  const asked = argv.includes('--pane') ? valueOf('--pane', '') : null;
   const server = valueOf('--server', 'kb-dispatch');
   const graceSecs = Number(valueOf('--grace', '90'));
-  if (!pane || !/^[\w-]+$/.test(server) || !(graceSecs >= 0) || paneText(pane) === null) {
+  // `capture-pane` rejects a missing target; `display-message` falls back to another pane.
+  const askedId = asked === null ? null : paneText(asked) === null ? '' : tmux('display-message', '-p', '-t', asked, '#{pane_id}').out.trim();
+  const picked = pickPane(listPanes(), askedId);
+  if ('error' in picked || !/^[\w-]+$/.test(server) || !(graceSecs >= 0)) {
     console.error('Usage: npm run reconnect-watch -- [--pane <tmux target>] [--server <name>] [--grace <secs>] [--now]');
-    console.error(`The tmux target "${pane}" must exist: start the session with \`tmux new -A -s kb\`.`);
+    if ('error' in picked) console.error(`Not armed: ${picked.error}.`);
     return 2;
   }
+  const pane = picked.id;
   const logFile = join(resolve(process.cwd()), '.agent-runs', 'context', 'reconnect-watch.log');
   mkdirSync(dirname(logFile), { recursive: true });
   const say = (line: string): void => {
