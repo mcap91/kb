@@ -608,7 +608,7 @@ describe('deriveTerminalFields', () => {
     expect(terminal.reason).toBe('delivery_conflict');
   });
 
-  // HO-0459: deriveVerdict's advisory-mode fault — the response doc's outcome
+  // deriveVerdict's advisory-mode fault — the response doc's outcome
   // (process_error/empty_transcript) must reach state.json's status/outcome,
   // not just delivery_status (every advisory run's delivery is no_changes).
   it('a no_changes delivery with outcome failed/process_error reports failed, not delivered', () => {

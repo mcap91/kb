@@ -1388,13 +1388,13 @@ describe('dispatch v2 e2e (fake-tier) — HO-0069: pipeline.ts threads stopReaso
 });
 
 // ---------------------------------------------------------------------------
-// HO-0459: one run outcome, decided once at capture, must reach state.json,
+// one run outcome, decided once at capture, must reach state.json,
 // DispatchResult2 and the artifact commit subject — not just delivery_status
 // (every advisory run's delivery_status is `no_changes`, so a worker process
 // crash must not read back as "delivered" on any of those three surfaces).
 // ---------------------------------------------------------------------------
 
-describe('dispatch v2 e2e (fake-tier) — HO-0459: one run outcome reaches state.json, DispatchResult2 and the commit subject (real runDispatch(), mocked spawnIsolated)', () => {
+describe('dispatch v2 e2e (fake-tier) — one run outcome reaches state.json, DispatchResult2 and the commit subject (real runDispatch(), mocked spawnIsolated)', () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
