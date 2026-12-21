@@ -86,13 +86,13 @@ describe('dispatch MCP tool', () => {
     const shape = (dispatchTool?.inputSchema as unknown as { shape: Record<string, unknown> }).shape;
     expect(Object.keys(shape).sort()).toEqual(
       [
-        'backend', 'credentials', 'data_mounts', 'dir', 'effort', 'export_mounts', 'handoff',
-        'model', 'preflight', 'runtime_envs', 'slice', 'timeout_secs', 'verbose', 'web', 'wk',
+        'backend', 'credentials', 'data_mounts', 'dir', 'effort', 'export_mounts', 'fixup_context',
+        'handoff', 'model', 'preflight', 'runtime_envs', 'slice', 'timeout_secs', 'verbose', 'web', 'wk',
       ].sort(),
     );
   });
 
-  it('accepts the required fields; rejects a call missing them; model/backend are optional (WK-0070 mode-based resolution)', () => {
+  it('requires dir; every other field is optional at the schema level — the schema checks types only, and dispatch() itself picks the form and refuses a mix', () => {
     const dispatchTool = tools.find((t) => t.name === 'dispatch')!;
 
     const valid = dispatchTool.inputSchema.safeParse({
@@ -112,13 +112,6 @@ describe('dispatch MCP tool', () => {
     });
     expect(omittedModelAndBackend.success).toBe(true);
 
-    const missingHandoff = dispatchTool.inputSchema.safeParse({
-      dir: repoRoot,
-      model: 'deepseek',
-      backend: 'openrouter',
-    });
-    expect(missingHandoff.success).toBe(false);
-
     const missingDir = dispatchTool.inputSchema.safeParse({
       handoff: 'wiki/handoffs/HO-0004.md',
       model: 'deepseek',
@@ -127,9 +120,12 @@ describe('dispatch MCP tool', () => {
     expect(missingDir.success).toBe(false);
   });
 
-  // dispatch takes wk (writing the handoff from a work item's row) in place
-  // of handoff; exactly one of the two is given.
-  it('accepts wk in place of handoff; refuses a call with neither or with both', () => {
+  // dispatch takes wk (writing the handoff from a work item's row, or, with fixup_context, a
+  // fix-up of its last unmerged delivery) in place of handoff. The schema itself no longer
+  // enforces "exactly one of handoff and wk" or any other cross-field combination — that moved
+  // to dispatch() itself (tests/dispatch-from-work-item.test.ts covers its refusals: neither
+  // handoff nor wk, handoff with another field, fixup_context without wk).
+  it('accepts wk (with slice or fixup_context) in place of handoff at the schema level', () => {
     const dispatchTool = tools.find((t) => t.name === 'dispatch')!;
 
     const byWk = dispatchTool.inputSchema.safeParse({
@@ -146,15 +142,28 @@ describe('dispatch MCP tool', () => {
     });
     expect(withSlice.success).toBe(true);
 
-    const neither = dispatchTool.inputSchema.safeParse({ dir: repoRoot });
-    expect(neither.success).toBe(false);
-
-    const both = dispatchTool.inputSchema.safeParse({
+    const withFixupContext = dispatchTool.inputSchema.safeParse({
       dir: repoRoot,
-      handoff: 'wiki/handoffs/HO-0004.md',
       wk: 'WK-0001',
+      fixup_context: 'F1: fix it',
     });
-    expect(both.success).toBe(false);
+    expect(withFixupContext.success).toBe(true);
+  });
+
+  it('the CLI help shows --fixup-context under the dispatch command', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    try {
+      const runDispatchCli = await loadDispatchCliRun();
+      await runDispatchCli(['--help']);
+      const helpText = logSpy.mock.calls.map((call) => String(call[0])).join('\n');
+      const dispatchStart = helpText.indexOf('  dispatch                   Run the v2 dispatch pipeline (always backgrounds)');
+      const dispatchSection = helpText.slice(dispatchStart, helpText.indexOf('  wait-for-run', dispatchStart));
+      expect(dispatchSection).toContain('--fixup-context');
+    } finally {
+      errorSpy.mockRestore();
+      logSpy.mockRestore();
+    }
   });
 });
 

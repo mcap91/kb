@@ -1,7 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { fail, V2_REFUSAL_CODES } from '@kb/dispatch-core';
+import { fail, V2_REFUSAL_CODES, type DispatchBackgroundOpts, type DispatchBackgroundResult, type DispatchResult } from '@kb/dispatch-core';
 import { DEFAULT_SRC_DIRS, fingerprintSources, scopeOverlapWarnings, type SourceFingerprint } from './code-freshness.js';
-import { HEADLESS_WATCH, tools } from './tools.js';
+import { HEADLESS_WATCH, buildTools } from './tools.js';
 
 /**
  * Shape an unexpected handler throw into a parseable error envelope.
@@ -182,9 +182,14 @@ function staleMessage(
   return `This kb-dispatch MCP server's code is older than the checkout (started ${startedAt}; loaded ${loadedPrefix}; current ${currentPrefix}). ${fix}`;
 }
 
-export function createServer(options: { srcDirs?: string[] } = {}): McpServer {
+export function createServer(options: {
+  srcDirs?: string[];
+  /** Test seam: replaces the real background launcher the dispatch tool uses. */
+  launch?: (opts: DispatchBackgroundOpts) => Promise<DispatchResult<DispatchBackgroundResult>>;
+} = {}): McpServer {
   const srcDirs = options.srcDirs ?? DEFAULT_SRC_DIRS;
   const startedAt = new Date().toISOString();
+  const tools = buildTools({ launch: options.launch });
 
   // Record what this server loaded once, at start, beside the start time.
   let loaded: SourceFingerprint | null = null;
@@ -276,13 +281,18 @@ export function createServer(options: { srcDirs?: string[] } = {}): McpServer {
 
           // create-handoff's write scope can overlap the trees this server fingerprinted;
           // warn now, from the same srcDirs the staleness guard above already used, rather
-          // than fingerprinting a second time.
-          if (tool.name === 'create-handoff' && (resultObj as { ok?: boolean }).ok === true) {
+          // than fingerprinting a second time. dispatch's wk-driven (slice or fix-up) form
+          // writes a handoff the same way and carries the same writeScope field; a
+          // caller-supplied handoff (and a review HO, which writes no code) carries none,
+          // so neither gets a warning here.
+          if ((tool.name === 'create-handoff' || tool.name === 'dispatch') && (resultObj as { ok?: boolean }).ok === true) {
             const data = (resultObj as { data?: { writeScope?: string[] } }).data;
-            const dir = (args as Record<string, unknown> | undefined)?.dir;
-            const warnings = scopeOverlapWarnings(typeof dir === 'string' ? dir : '', data?.writeScope ?? [], srcDirs);
-            if (warnings.length > 0) {
-              payload.warnings = warnings;
+            if (data?.writeScope !== undefined) {
+              const dir = (args as Record<string, unknown> | undefined)?.dir;
+              const warnings = scopeOverlapWarnings(typeof dir === 'string' ? dir : '', data.writeScope, srcDirs);
+              if (warnings.length > 0) {
+                payload.warnings = warnings;
+              }
             }
           }
 

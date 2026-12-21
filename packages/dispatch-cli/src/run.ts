@@ -6,9 +6,8 @@ import {
   checkEnvironment,
   cleanup,
   createHandoff,
-  dispatchFromWorkItem,
+  dispatch as runDispatch,
   initDispatch,
-  launchDispatchBackground,
   restamp,
   status,
   waitForRun,
@@ -142,11 +141,20 @@ Command Options:
 
   dispatch                   Run the v2 dispatch pipeline (always backgrounds)
     --dir <path>             Repository root directory (required)
-    --handoff <rel-path>     Relative path to handoff file (exactly one of --handoff and --wk is given)
+    --handoff <rel-path>     Relative path to handoff file (exactly one of --handoff and --wk is given).
+                             Takes no other input than --model, --backend, --effort, --no-preflight and
+                             --verbose; any other flag given with it (a grant included) is refused
     --wk <WK-id>             Work item id in place of --handoff: writes the handoff from its "## Slices"
-                             row, then starts the run (exactly one of --handoff and --wk is given)
+                             row, then starts the run (exactly one of --handoff and --wk is given). With
+                             --fixup-context, a fix-up of its last unmerged delivery instead of a new build
     --slice <id>             Slice row id (e.g. s1), with --wk; required when the table has several
                              rows, else the table's one row is used
+    --fixup-context <text>   With --wk: the findings (or red-test failure) a fix-up of the work item's
+                             last unmerged delivery repairs, any length; needs --wk. The base it repairs
+                             is found automatically (the work item's chain end); a work item with no
+                             unmerged delivery is refused. On the fix-up's implement handoff they are the
+                             task of the fix-up; they grant no write scope or other authority.
+                             ${FIXUP_AUTHORING_RULES}
     --model <alias>          Model alias from registry (optional — resolved by HO mode when omitted).
                              With --wk, also names the written handoff's allowed_agents ('*' when omitted)
     --backend <name>         Backend name from registry, e.g. openrouter, ollama (optional — resolved by HO mode when omitted)
@@ -155,12 +163,12 @@ Command Options:
     --wait                   Block until the run reaches terminal status
     --json                   Print machine-readable output
     --verbose                Verbose stderr progress
-    --credentials <csv>      With --wk: credential names granted to the written handoff, comma-separated (empty when omitted)
-    --web                    With --wk: flag, the written handoff's worker needs web access
-    --runtime-envs <csv>     With --wk: runtime env root paths granted to the written handoff, comma-separated (empty when omitted)
-    --data-mounts <csv>      With --wk: data mount paths granted to the written handoff, comma-separated (empty when omitted)
-    --export-mounts <csv>    With --wk: export mount paths granted to the written handoff, comma-separated (empty when omitted)
-    --timeout-secs <n>       With --wk: worker watchdog override in seconds for the written handoff
+    --credentials <csv>      With --wk: credential names granted to the written handoff, comma-separated (empty when omitted; a fix-up copies it from the handoff it repairs instead)
+    --web                    With --wk: flag, the written handoff's worker needs web access (a fix-up copies it from the handoff it repairs instead)
+    --runtime-envs <csv>     With --wk: runtime env root paths granted to the written handoff, comma-separated (empty when omitted; a fix-up copies it from the handoff it repairs instead)
+    --data-mounts <csv>      With --wk: data mount paths granted to the written handoff, comma-separated (empty when omitted; a fix-up copies it from the handoff it repairs instead)
+    --export-mounts <csv>    With --wk: export mount paths granted to the written handoff, comma-separated (empty when omitted; a fix-up copies it from the handoff it repairs instead)
+    --timeout-secs <n>       With --wk: worker watchdog override in seconds for the written handoff (a fix-up copies it from the handoff it repairs instead)
 
   wait-for-run
     --dir <path>             Repository root directory (required)
@@ -416,6 +424,7 @@ async function cmdDispatch(args: string[]): Promise<number> {
   const handoff = getFlagValue(args, '--handoff');
   const wk = getFlagValue(args, '--wk');
   const slice = getFlagValue(args, '--slice');
+  const fixupContext = getFlagValue(args, '--fixup-context');
   const model = getFlagValue(args, '--model') || undefined;
   const backend = getFlagValue(args, '--backend') || undefined;
   const effort = getFlagValue(args, '--effort');
@@ -425,27 +434,22 @@ async function cmdDispatch(args: string[]): Promise<number> {
   const wait = getFlag(args, '--wait');
   const timeoutSecs = getFlagValue(args, '--timeout-secs');
 
-  if (!dir || (!handoff && !wk) || (handoff && wk)) {
-    console.error('Error: --dir is required, and exactly one of --handoff and --wk');
+  if (!dir) {
+    console.error('Error: --dir is required');
     return 1;
   }
 
-  const result = wk !== undefined
-    ? await dispatchFromWorkItem({
-      dir, wk, slice, model, backend, effort,
-      preflight: !noPreflight, verbose,
-      credentials: parseCsvFlag(args, '--credentials'),
-      web: getFlagOrUndefined(args, '--web'),
-      runtime_envs: parseCsvFlag(args, '--runtime-envs'),
-      data_mounts: parseCsvFlag(args, '--data-mounts'),
-      export_mounts: parseCsvFlag(args, '--export-mounts'),
-      timeout_secs: timeoutSecs === undefined ? undefined : Number(timeoutSecs),
-    })
-    : await launchDispatchBackground({
-      dir, handoff: handoff!, model, backend, effort,
-      preflight: !noPreflight, verbose,
-    });
-
+  const result = await runDispatch({
+    dir, handoff, wk, slice, fixup_context: fixupContext,
+    model, backend, effort,
+    preflight: !noPreflight, verbose,
+    credentials: parseCsvFlag(args, '--credentials'),
+    web: getFlagOrUndefined(args, '--web'),
+    runtime_envs: parseCsvFlag(args, '--runtime-envs'),
+    data_mounts: parseCsvFlag(args, '--data-mounts'),
+    export_mounts: parseCsvFlag(args, '--export-mounts'),
+    timeout_secs: timeoutSecs === undefined ? undefined : Number(timeoutSecs),
+  });
   if (!result.ok) {
     if (json) {
       console.log(JSON.stringify({ ok: false, error: result.error, message: result.message }, null, 2));

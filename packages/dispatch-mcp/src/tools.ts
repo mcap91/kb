@@ -8,13 +8,15 @@ import {
   commitWorkItemRecord,
   createHandoff,
   deriveReview,
-  dispatchFromWorkItem,
+  dispatch as runDispatch,
   initDispatch,
-  launchDispatchBackground,
   mergeDelivery,
   restamp,
   status,
   stopRun,
+  type DispatchBackgroundOpts,
+  type DispatchBackgroundResult,
+  type DispatchResult,
   type MergeJudgment,
 } from '@kb/dispatch-core';
 
@@ -34,7 +36,14 @@ const dirSchema = z.object({
 export const HEADLESS_WATCH =
   'A headless seat (a subagent, or any session whose run ends when it ends its turn, so no background notification can wake it) runs `watch` in the foreground instead: one Bash call with the longest timeout the tool allows (600000 ms in Claude Code). It returns at terminal status. On a Bash timeout or exit 3, the seat runs the same command again; it never waits with `sleep`.';
 
-export const tools: ToolDef[] = [
+export interface BuildToolsOpts {
+  /** Test seam: replaces the real background launcher the dispatch tool uses. Defaults to launchDispatchBackground inside dispatch-core's own dispatch(). */
+  launch?: (opts: DispatchBackgroundOpts) => Promise<DispatchResult<DispatchBackgroundResult>>;
+}
+
+export function buildTools(opts: BuildToolsOpts = {}): ToolDef[] {
+  const { launch } = opts;
+  return [
   {
     name: 'check-environment',
     description: 'Probe host bwrap/container/writability facts, including per-backend×model endpoint-eligibility (OpenRouter provider/ZDR constraints) and host-local host.json coverage (which backends/profiles this host does not yet configure) (stateless — no persisted record)',
@@ -99,52 +108,47 @@ export const tools: ToolDef[] = [
     description: 'Run the v2 dispatch pipeline: gate → clone → jail → worker → delivery → capture. Always runs in background; returns runId immediately plus a `watch` command — run it as a background Bash command (run_in_background: true) to be notified when the run reaches terminal status. '
       + HEADLESS_WATCH
       + ' Use status for a point-in-time check. Refuses SLICE_NOT_READY when an implement handoff\'s base is no longer the end of its work item\'s chain, SLICE_NOT_READY (detail.reason conflicts_with_head) when a handoff\'s base_ref and work_item are both set and the base no longer merges with HEAD, and ACTIVE_RUN_EXISTS while another implement handoff of the same work item is running.'
-      + ' Exactly one of handoff and wk is given. wk writes the handoff from the work item\'s `## Slices` row first (subject the row\'s title, allowed_agents the named model, or [\'*\'] with none named), then starts the run the same way; every refusal create-handoff gives for that row is given here too, and a refusal after the write (an unknown model, an active run, admission) removes the file.',
+      + ' Exactly one of handoff and wk is given. handoff takes no other input than model, backend, effort, preflight and verbose; any other field given with it (a grant included) is refused INVALID_HANDOFF, naming it.'
+      + ' wk writes the handoff from the work item\'s `## Slices` row first (subject the row\'s title, allowed_agents the named model, or [\'*\'] with none named), then starts the run the same way; every refusal create-handoff gives for that row is given here too, and a refusal after the write (an unknown model, an active run, admission) removes the file.'
+      + ' wk with fixup_context is a fix-up of the work item\'s last unmerged delivery instead of a new slice build: the base_ref it repairs is found automatically (the work item\'s chain end), never passed; a work item with no unmerged delivery is refused INVALID_HANDOFF, and fixup_context without wk is refused INVALID_HANDOFF naming both. Every other fix-up refusal create-handoff gives (FIXUP_LIMIT; SLICE_NOT_READY, including conflicts_with_head and two_chain_heads) is given here too, with the same code.'
+      + ' A successful result carries handoffRelativePath, the handoff this run uses; a call that wrote the handoff (the wk form) also carries writeScope, the write scope written into it — when that scope overlaps a source directory this server loaded, the result also carries a warnings array, the same way create-handoff\'s does.',
     inputSchema: z.object({
       dir: z.string().describe('Target repo directory'),
-      handoff: z.string().optional().describe('Repo-relative path to the HO file, e.g. wiki/handoffs/HO-0004.md. Exactly one of handoff and wk is given'),
-      wk: z.string().optional().describe('Work item id (WK-NNNN) in place of handoff: writes the handoff from its ## Slices row, then starts the run. Exactly one of handoff and wk is given'),
+      handoff: z.string().optional().describe('Repo-relative path to the HO file, e.g. wiki/handoffs/HO-0004.md. Exactly one of handoff and wk is given; handoff takes no other input than model, backend, effort, preflight and verbose'),
+      wk: z.string().optional().describe('Work item id (WK-NNNN) in place of handoff: writes the handoff from its ## Slices row, then starts the run. Exactly one of handoff and wk is given. With fixup_context, a fix-up of its last unmerged delivery instead'),
       slice: z.string().optional().describe('Slice row id (e.g. s1), with wk; required when the table has several rows, else the table\'s one row is used'),
+      fixup_context: z.string().optional().describe('With wk: the findings (or red-test failure) a fix-up of the work item\'s last unmerged delivery repairs; needs wk. On the fix-up\'s implement handoff they are rendered verbatim as the task of the fix-up; they grant no write scope or other authority. ' + FIXUP_AUTHORING_RULES),
       model: z.string().optional().describe('Model alias from the registry, e.g. deepseek. Optional — resolved by HO mode from models.json use_for defaults when omitted. With wk, also names the written handoff\'s allowed_agents ([\'*\'] when omitted)'),
       backend: z.string().optional().describe('Backend name from the registry, e.g. openrouter. Optional — resolved by HO mode from models.json use_for defaults when omitted'),
       effort: z.string().optional().describe('Effort/reasoning level (refused with EFFORT_UNSUPPORTED when the model cannot carry it)'),
       preflight: z.boolean().optional().describe('Run bwrap preflight check (default: true)'),
       verbose: z.boolean().optional(),
-      credentials: z.array(z.string()).optional().describe('With wk: credential names granted to the written handoff; empty when omitted'),
-      web: z.boolean().optional().describe('With wk: whether the written handoff\'s worker needs web access; false when omitted'),
-      runtime_envs: z.array(z.string()).optional().describe('With wk: runtime env root paths granted to the written handoff; empty when omitted'),
-      data_mounts: z.array(z.string()).optional().describe('With wk: data mount paths granted to the written handoff; empty when omitted'),
-      export_mounts: z.array(z.string()).optional().describe('With wk: export mount paths granted to the written handoff; empty when omitted'),
-      timeout_secs: z.number().optional().describe('With wk: worker watchdog override in seconds for the written handoff; refused above the operator cap at dispatch'),
-    }).refine((value) => (value.handoff !== undefined) !== (value.wk !== undefined), {
-      message: 'Exactly one of handoff and wk must be given.',
+      credentials: z.array(z.string()).optional().describe('With wk: credential names granted to the written handoff; empty when omitted (a fix-up copies it from the handoff it repairs instead)'),
+      web: z.boolean().optional().describe('With wk: whether the written handoff\'s worker needs web access; false when omitted (a fix-up copies it from the handoff it repairs instead)'),
+      runtime_envs: z.array(z.string()).optional().describe('With wk: runtime env root paths granted to the written handoff; empty when omitted (a fix-up copies it from the handoff it repairs instead)'),
+      data_mounts: z.array(z.string()).optional().describe('With wk: data mount paths granted to the written handoff; empty when omitted (a fix-up copies it from the handoff it repairs instead)'),
+      export_mounts: z.array(z.string()).optional().describe('With wk: export mount paths granted to the written handoff; empty when omitted (a fix-up copies it from the handoff it repairs instead)'),
+      timeout_secs: z.number().optional().describe('With wk: worker watchdog override in seconds for the written handoff; refused above the operator cap at dispatch (a fix-up copies it from the handoff it repairs instead)'),
     }),
-    handler: async (input) => (input.wk !== undefined
-      ? dispatchFromWorkItem({
-        dir: input.dir as string,
-        wk: input.wk as string,
-        slice: input.slice as string | undefined,
-        model: input.model as string | undefined,
-        backend: input.backend as string | undefined,
-        effort: input.effort as string | undefined,
-        preflight: input.preflight as boolean | undefined,
-        verbose: input.verbose as boolean | undefined,
-        credentials: input.credentials as string[] | undefined,
-        web: input.web as boolean | undefined,
-        runtime_envs: input.runtime_envs as string[] | undefined,
-        data_mounts: input.data_mounts as string[] | undefined,
-        export_mounts: input.export_mounts as string[] | undefined,
-        timeout_secs: input.timeout_secs as number | undefined,
-      })
-      : launchDispatchBackground({
-        dir: input.dir as string,
-        handoff: input.handoff as string,
-        model: input.model as string | undefined,
-        backend: input.backend as string | undefined,
-        effort: input.effort as string | undefined,
-        preflight: input.preflight as boolean | undefined,
-        verbose: input.verbose as boolean | undefined,
-      })),
+    handler: async (input) => runDispatch({
+      dir: input.dir as string,
+      handoff: input.handoff as string | undefined,
+      wk: input.wk as string | undefined,
+      slice: input.slice as string | undefined,
+      fixup_context: input.fixup_context as string | undefined,
+      model: input.model as string | undefined,
+      backend: input.backend as string | undefined,
+      effort: input.effort as string | undefined,
+      preflight: input.preflight as boolean | undefined,
+      verbose: input.verbose as boolean | undefined,
+      credentials: input.credentials as string[] | undefined,
+      web: input.web as boolean | undefined,
+      runtime_envs: input.runtime_envs as string[] | undefined,
+      data_mounts: input.data_mounts as string[] | undefined,
+      export_mounts: input.export_mounts as string[] | undefined,
+      timeout_secs: input.timeout_secs as number | undefined,
+      ...(launch ? { launch } : {}),
+    }),
   },
   {
     name: 'derive-review',
@@ -248,4 +252,7 @@ export const tools: ToolDef[] = [
     }),
     handler: async (input) => stopRun(input.dir as string, input.run_id as string),
   },
-];
+  ];
+}
+
+export const tools: ToolDef[] = buildTools();

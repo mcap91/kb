@@ -234,8 +234,8 @@ export { runDispatch } from './pipeline.js';
 // V2 background dispatch (S1)
 // ---------------------------------------------------------------------------
 
-export type { DispatchBackgroundOpts, DispatchBackgroundResult, DispatchFromWorkItemOpts } from './dispatch-background.js';
-export { launchDispatchBackground, dispatchFromWorkItem } from './dispatch-background.js';
+export type { DispatchBackgroundOpts, DispatchBackgroundResult, DispatchCallOpts, DispatchOutcome } from './dispatch-background.js';
+export { launchDispatchBackground, dispatch } from './dispatch-background.js';
 
 // ---------------------------------------------------------------------------
 // V2 repo-local dispatch config (S3) — wiki/.dispatch/ models.json, backends.json,

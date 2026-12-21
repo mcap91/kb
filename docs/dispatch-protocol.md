@@ -94,7 +94,27 @@ a judgment per finding, the fix-up count, `merge-delivery`. `subject` is the row
 that row is given here too, with the same code — `MISSING_FIELD` when the table has several rows and no
 `slice` is given, listing the row ids; `SLICE_NOT_READY` when the row is already delivered. A refusal
 after the handoff is written (an unknown model, `ACTIVE_RUN_EXISTS`, an admission refusal) removes the
-file; the handoff id it used is not reused.
+file; the handoff id it used is not reused. `handoff` takes no other input than `model`, `backend`,
+`effort`, `preflight` and `verbose`; any other field given with it (a grant included) is refused
+`INVALID_HANDOFF`, naming it.
+
+`wk` with `fixup_context` is a fix-up of the work item's last unmerged delivery instead of a new slice
+build: `dispatch` finds the `base_ref` it repairs itself (the work item's chain end, `findWorkItemChainHead`)
+and never takes it as an input; a work item with no unmerged delivery is refused `INVALID_HANDOFF`, the
+message saying it has no unmerged delivery to fix, the same way `create-handoff` says it today. This one
+check is `dispatch`'s own; every other fix-up refusal comes from `create-handoff` itself, with the same
+code — `FIXUP_LIMIT`; `SLICE_NOT_READY`, including `conflicts_with_head` and `two_chain_heads`;
+`MISSING_FIELD` when the table has several rows and no `slice` is given. `fixup_context` without `wk` is
+refused `INVALID_HANDOFF`, naming both; a blank `fixup_context` is refused `MISSING_FIELD`, naming it.
+Grants (`credentials`, `web`, `runtime_envs`, `data_mounts`, `export_mounts`, `timeout_secs`) follow the
+fix-up rule `create-handoff` already follows: one given here, even empty or false, replaces the copied
+value whole; one omitted is copied from the handoff the fix-up repairs.
+
+Every successful `dispatch` result carries `handoffRelativePath`, the repository-relative path of the
+handoff the run uses. A call that wrote the handoff (the `wk` form, slice or fix-up) also carries
+`writeScope`, the write scope written into it — the MCP server adds its scope-overlap warnings to that
+result the same way it does to `create-handoff`'s, under the same `warnings` key, from the same
+`writeScope` field.
 
 `--timeout-secs <n>` (MCP: `timeout_secs`) writes the `timeout_secs` field on either path; it must be
 a positive integer, and `create-handoff` refuses anything else.

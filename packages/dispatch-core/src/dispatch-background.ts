@@ -29,6 +29,7 @@ import { resolveModelFromConfig, resolveModelByMode, resolveModelInferBackend } 
 import { getRunDir } from './paths.js';
 import { isAlive, isRunActive } from './run-state.js';
 import { acquireLock, releaseLockIfOwned } from './file-lock.js';
+import { findWorkItemChainHead } from './work-item-chain.js';
 
 // Re-exported: pipeline.ts imports isRunActive from this module.
 export { isRunActive };
@@ -423,23 +424,37 @@ export async function launchDispatchBackground(
 
 
 // ---------------------------------------------------------------------------
-// One call starts a build from a work item's row
+// One call starts a build from a work item's row, or a fix-up of its last
+// unmerged delivery
 // ---------------------------------------------------------------------------
 
-export interface DispatchFromWorkItemOpts {
+/** Inputs allowed alongside `handoff`: every other field is wk/fix-up/grant territory. */
+const HANDOFF_FORM_FIELDS = ['model', 'backend', 'effort', 'preflight', 'verbose'] as const;
+
+/** Inputs that belong to the `wk` form only — refused together with `handoff`. */
+const WK_FORM_FIELDS = [
+  'wk', 'slice', 'fixup_context', 'credentials', 'web',
+  'runtime_envs', 'data_mounts', 'export_mounts', 'timeout_secs',
+] as const;
+
+export interface DispatchCallOpts {
   dir: string;
-  /** Work item id (e.g. `WK-0123`) whose `## Slices` table holds the row to build. */
-  wk: string;
+  /** Repo-relative path to an existing HO file. Exactly one of handoff and wk is given. */
+  handoff?: string;
+  /** Work item id (e.g. `WK-0123`) whose `## Slices` table holds the row to build or fix up. */
+  wk?: string;
   /** Slice row id (e.g. `s1`); required when the table has several rows, else the table's one row is used. */
   slice?: string;
-  /** Model alias from the registry. Also names the handoff's `allowed_agents` (`['*']` when omitted). */
+  /** The findings (or red-test failure) a fix-up of wk's last unmerged delivery repairs. With wk and no fixup_context, wk builds the slice form instead. */
+  fixup_context?: string;
+  /** Model alias from the registry. With wk, also names the written handoff's `allowed_agents` (`['*']` when omitted). */
   model?: string;
   backend?: string;
   effort?: string;
   preflight?: boolean;
   verbose?: boolean;
   startupTimeoutMs?: number;
-  /** Grants the build may need; each starts empty when omitted. */
+  /** Grants the build may need, with wk; each starts empty when omitted (a fix-up copies it from the handoff it repairs instead). */
   credentials?: string[];
   web?: boolean;
   runtime_envs?: string[];
@@ -450,8 +465,15 @@ export interface DispatchFromWorkItemOpts {
   launch?: (opts: DispatchBackgroundOpts) => Promise<DispatchResult<DispatchBackgroundResult>>;
 }
 
+export interface DispatchOutcome extends DispatchBackgroundResult {
+  /** Repo-relative path of the handoff this run uses. */
+  handoffRelativePath: string;
+  /** The write scope written into the handoff; present only when this call wrote it (the wk-driven slice or fix-up form) — a caller-supplied handoff (or, later, a review) carries none. */
+  writeScope?: string[];
+}
+
 /**
- * Resolves the row `dispatchFromWorkItem` builds, and its title (`createHandoff`
+ * Resolves the row the `wk` form builds or fixes up, and its title (`createHandoff`
  * needs it for `subject`, which it does not derive on its own). Mirrors
  * `create-handoff.ts`'s own `wiki/issues/<wk>.md` read and `readSlices` call so
  * a missing file or a missing table refuses the same way `createHandoff` does.
@@ -498,23 +520,94 @@ async function resolveWorkItemSliceRow(
 }
 
 /**
- * One call starts a build from a work item's row: writes the handoff
- * `createHandoff` would write for that row (`subject` the row's title,
- * `allowed_agents` the named model, or `['*']` when none is named), then
- * starts the run exactly as `launchDispatchBackground` does for a
- * caller-supplied handoff path. Every refusal `createHandoff` gives for the
- * row is given here too, with the same code. No refused call leaves a
- * handoff file behind: a refusal from the launch step (an unknown model, an
- * active run, admission) removes the file the earlier `createHandoff` call
- * wrote; the handoff id it used is not reused, which is acceptable.
+ * The one function that picks what a `dispatch` call means and runs it: `handoff` runs
+ * that file; `wk` writes the handoff `createHandoff` would write for the work item's row
+ * (the slice form, as `dispatchFromWorkItem` did before this), or, with `fixup_context`
+ * also given, a fix-up of the work item's last unmerged delivery — then starts the run
+ * exactly as it does for a caller-supplied `handoff` path.
+ *
+ * `handoff` accepts no other input than `model`, `backend`, `effort`, `preflight` and
+ * `verbose`: it is refused `INVALID_HANDOFF`, naming every other field given, because
+ * those fields belong to the `wk` form. `fixup_context` given without `wk` is refused
+ * `INVALID_HANDOFF`, naming both — a fix-up names the work item it repairs, regardless of
+ * whether `handoff` is also given. Neither `handoff` nor `wk` is refused `MISSING_FIELD`.
+ *
+ * For the `wk` form, every refusal `createHandoff` gives for the row (or, for a fix-up,
+ * for the fix-up) is given here too, with the same code. The fix-up form finds the work
+ * item's chain end itself (`findWorkItemChainHead`) and passes it to `createHandoff` as
+ * `base_ref` — the one fix-up check this function owns, because there is no chain end to
+ * pass when there is none: that case is refused `INVALID_HANDOFF` here, the same message
+ * `createHandoff` gives for it. A blank `fixup_context` is refused `MISSING_FIELD`, naming
+ * the input, before any chain lookup. Every other fix-up refusal (`FIXUP_LIMIT`,
+ * `SLICE_NOT_READY` — `conflicts_with_head`, `two_chain_heads` — and the rest) comes from
+ * `createHandoff` itself, reached with `base_ref` already set.
+ *
+ * No refused call leaves a handoff file behind: a refusal from the launch step (an unknown
+ * model, an active run, admission) removes the file the earlier `createHandoff` call wrote;
+ * the handoff id it used is not reused, which is acceptable.
  */
-export async function dispatchFromWorkItem(
-  opts: DispatchFromWorkItemOpts,
-): Promise<DispatchResult<DispatchBackgroundResult>> {
+export async function dispatch(opts: DispatchCallOpts): Promise<DispatchResult<DispatchOutcome>> {
+  const fixupGiven = opts.fixup_context !== undefined;
+
+  if (fixupGiven && opts.wk === undefined) {
+    return fail(
+      'INVALID_HANDOFF',
+      'fixup_context needs wk: a fix-up names the work item whose last unmerged delivery it repairs. ' +
+        'Got fixup_context without wk.',
+    );
+  }
+
+  if (opts.handoff !== undefined) {
+    const extra = WK_FORM_FIELDS.filter((field) => opts[field] !== undefined);
+    if (extra.length > 0) {
+      return fail(
+        'INVALID_HANDOFF',
+        `handoff runs that file; its only other inputs are ${HANDOFF_FORM_FIELDS.join(', ')}. ` +
+          `Got also: ${extra.join(', ')}.`,
+      );
+    }
+
+    const launch = opts.launch ?? launchDispatchBackground;
+    const launched = await launch({
+      dir: opts.dir,
+      handoff: opts.handoff,
+      model: opts.model,
+      backend: opts.backend,
+      effort: opts.effort,
+      preflight: opts.preflight,
+      verbose: opts.verbose,
+      startupTimeoutMs: opts.startupTimeoutMs,
+    });
+    if (!launched.ok) return launched;
+    return ok({ ...launched.data, handoffRelativePath: opts.handoff });
+  }
+
+  if (opts.wk === undefined) {
+    return fail('MISSING_FIELD', 'Exactly one of handoff and wk must be given.');
+  }
+
   const targetDir = resolve(opts.dir);
 
   const row = await resolveWorkItemSliceRow(targetDir, opts.wk, opts.slice);
   if (!row.ok) return row;
+
+  if (fixupGiven && opts.fixup_context!.trim() === '') {
+    return fail('MISSING_FIELD', 'fixup_context must not be blank.');
+  }
+
+  let baseRef: string | undefined;
+  if (fixupGiven) {
+    const head = await findWorkItemChainHead(targetDir, opts.wk);
+    if (!head.ok) return head;
+    if (head.data === null) {
+      return fail(
+        'INVALID_HANDOFF',
+        `A fix-up repairs the last unmerged delivery of ${opts.wk}, and it has none. Next step: stop and report ` +
+          '(a change to merged work is an operator decision).',
+      );
+    }
+    baseRef = `dispatch/${head.data.hoId}`;
+  }
 
   const allowedAgents = opts.model ? [opts.model] : ['*'];
 
@@ -524,6 +617,8 @@ export async function dispatchFromWorkItem(
     slice: row.data.slice,
     subject: row.data.title,
     allowed_agents: allowedAgents,
+    base_ref: baseRef,
+    fixup_context: opts.fixup_context,
     credentials: opts.credentials,
     web: opts.web,
     runtime_envs: opts.runtime_envs,
@@ -550,5 +645,5 @@ export async function dispatchFromWorkItem(
     return launched;
   }
 
-  return launched;
+  return ok({ ...launched.data, handoffRelativePath: created.data.handoffRelativePath, writeScope: created.data.writeScope });
 }

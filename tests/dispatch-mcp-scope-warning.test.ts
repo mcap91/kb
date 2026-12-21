@@ -17,6 +17,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 
 import { bootstrap } from '@kb/wiki-core';
+import type { DispatchBackgroundOpts, DispatchBackgroundResult, DispatchResult } from '@kb/dispatch-core';
 
 import { createServer } from '../packages/dispatch-mcp/src/create-server.js';
 import { scopeOverlapWarnings } from '../packages/dispatch-mcp/src/code-freshness.js';
@@ -72,12 +73,34 @@ async function setupRepo(opts: { writeScope: string[]; srcDirsRoot?: string }): 
   return { dir, srcDirs };
 }
 
-async function connect(srcDirs: string[]): Promise<{ server: ReturnType<typeof createServer>; client: Client }> {
-  const server = createServer({ srcDirs });
+async function connect(
+  srcDirs: string[],
+  launch?: (opts: DispatchBackgroundOpts) => Promise<DispatchResult<DispatchBackgroundResult>>,
+): Promise<{ server: ReturnType<typeof createServer>; client: Client }> {
+  const server = createServer({ srcDirs, launch });
   const client = new Client({ name: 'kb-scope-warning-test', version: '0.0.1' }, { capabilities: {} });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
   return { server, client };
+}
+
+/** A launch stub that never spawns a real controller: returns a fixed running result. */
+function mockLaunch(): (opts: DispatchBackgroundOpts) => Promise<DispatchResult<DispatchBackgroundResult>> {
+  return async (opts) => ({
+    ok: true,
+    data: {
+      runId: 'RUN-mock',
+      handoffId: 'HO-mock',
+      model: opts.model ?? 'deepseek',
+      status: 'running',
+      runDir: '/mock/run-dir',
+      statePath: '/mock/run-dir/state.json',
+      logPath: '/mock/run-dir/worker-output.log',
+      responsePath: '/mock/HO-mock.response.md',
+      pid: 4242,
+      watch: 'npx tsx mock-watch --run-id RUN-mock',
+    },
+  });
 }
 
 function parseBody(result: unknown): Record<string, unknown> {
@@ -228,6 +251,51 @@ describe('create-handoff write-scope overlap warnings', () => {
       expect(warnings[0]).toContain('SERVER_STALE');
       expect(warnings[0]).toContain('reconnect');
       expect(warnings[0]).not.toContain('docs/note.md');
+    } finally {
+      await Promise.all([client.close(), server.close()]);
+    }
+  });
+});
+
+describe('dispatch write-scope overlap warnings', () => {
+  // The MCP dispatch tool's wk-driven form writes a handoff the same way create-handoff does
+  // and carries the same writeScope field; the server warns on it the same way, under the same
+  // key. The real background launcher is replaced with a mock (connect's launch seam) so no
+  // controller process is spawned.
+  it('a successful dispatch with wk whose row write scope overlaps returns warnings', async () => {
+    const { dir, srcDirs } = await setupRepo({ writeScope: OVERLAPPING_SCOPE });
+    const { server, client } = await connect(srcDirs, mockLaunch());
+    try {
+      const body = parseBody(await client.callTool({ name: 'dispatch', arguments: { dir, wk: WK_ID, slice: SLICE_ID } }));
+      expect(body.ok).toBe(true);
+      const warnings = body.warnings as string[];
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain('packages/dispatch-core/src/feature.ts');
+      expect(warnings[0]).not.toContain('docs/note.md');
+    } finally {
+      await Promise.all([client.close(), server.close()]);
+    }
+  });
+
+  it('a successful dispatch with no overlap carries no warnings key', async () => {
+    const { dir, srcDirs } = await setupRepo({ writeScope: ['docs/note.md'] });
+    const { server, client } = await connect(srcDirs, mockLaunch());
+    try {
+      const body = parseBody(await client.callTool({ name: 'dispatch', arguments: { dir, wk: WK_ID, slice: SLICE_ID } }));
+      expect(body.ok).toBe(true);
+      expect(body.warnings).toBeUndefined();
+    } finally {
+      await Promise.all([client.close(), server.close()]);
+    }
+  });
+
+  it('a refused dispatch carries no warnings key', async () => {
+    const { dir, srcDirs } = await setupRepo({ writeScope: OVERLAPPING_SCOPE });
+    const { server, client } = await connect(srcDirs, mockLaunch());
+    try {
+      const body = parseBody(await client.callTool({ name: 'dispatch', arguments: { dir, wk: 'WK-0000' } }));
+      expect(body.ok).toBe(false);
+      expect(body.warnings).toBeUndefined();
     } finally {
       await Promise.all([client.close(), server.close()]);
     }
