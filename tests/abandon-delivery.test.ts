@@ -91,6 +91,22 @@ describe('abandonDelivery', () => {
     expect(branchSha(repo, `abandoned/HO-0001/${head.sha}`)).toBe(head.sha);
   });
 
+  it('accepts a five-digit handoff id (past HO-9999) and its branch; a three-digit id is still refused', async () => {
+    const head = await makeDeliveredHead({ dir: repo, hoId: 'HO-10006', workItem: WK, slice: SLICE_ID });
+
+    const tooShort = await abandonDelivery({ dir: repo, handoff_id: 'HO-006' });
+    expect(tooShort.ok).toBe(false);
+    if (tooShort.ok) return;
+    expect(tooShort.error).toBe('MISSING_FIELD');
+
+    const result = await abandonDelivery({ dir: repo, handoff_id: 'HO-10006' });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data).toEqual({ handoff_id: 'HO-10006', from: head.branch, to: `abandoned/HO-10006/${head.sha}`, sha: head.sha });
+    expect(branchSha(repo, head.branch)).toBeNull();
+    expect(branchSha(repo, `abandoned/HO-10006/${head.sha}`)).toBe(head.sha);
+  });
+
   it('refuses a branch already merged into HEAD: nothing to abandon', async () => {
     const head = await makeDeliveredHead({ dir: repo, hoId: 'HO-0001', workItem: WK, slice: SLICE_ID });
     git(repo, 'merge', '--ff-only', head.branch);

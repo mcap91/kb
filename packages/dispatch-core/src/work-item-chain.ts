@@ -22,7 +22,7 @@ import { isRunActive } from './run-state.js';
 const execFile = promisify(execFileCb);
 
 /** The only commit subject a chain member may carry. */
-export const DISPATCH_COMMIT_SUBJECT = /^dispatch: (HO-\d{4})$/;
+export const DISPATCH_COMMIT_SUBJECT = /^dispatch: (HO-\d{4,})$/;
 
 /** A `git merge-tree --write-tree` tree id: SHA-1 (40 hex) or SHA-256 (64 hex), lowercase. */
 const TREE_ID = /^[0-9a-f]{40}$|^[0-9a-f]{64}$/;
@@ -240,7 +240,7 @@ export async function latestDeliveredRun(targetDir: string, handoffId: string): 
 }
 
 /** A branch name a chain head may carry: `dispatch/HO-NNNN`. */
-const DISPATCH_BRANCH = /^dispatch\/(HO-\d{4})$/;
+const DISPATCH_BRANCH = /^dispatch\/(HO-\d{4,})$/;
 
 /** The work item's chain head: the unmerged `dispatch/` branch that contains every other one. */
 export interface WorkItemChainHead {

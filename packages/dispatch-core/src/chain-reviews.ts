@@ -90,7 +90,7 @@ async function readCodeReviews(dir: string, chainBranches: ReadonlySet<string>):
   }
 
   const reviews: Handoff[] = [];
-  for (const file of files.filter((f) => /^HO-\d{4}\.md$/.test(f))) {
+  for (const file of files.filter((f) => /^HO-\d{4,}\.md$/.test(f))) {
     let content: string;
     try {
       content = await readFile(join(handoffsDir, file), 'utf8');

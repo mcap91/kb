@@ -721,6 +721,27 @@ describe('createHandoff from a slice row — fix-up and drift', () => {
     });
   });
 
+  it('accepts a five-digit base_ref (past HO-9999); a three-digit one is still refused', async () => {
+    const head = await makeDeliveredHead({ dir: repo, hoId: 'HO-10006', workItem: WK_ID, slice: 's1' });
+
+    const tooShort = await createHandoff({
+      dir: repo, subject: 'kb:dispatch', allowed_agents: ['claude'], wk: WK_ID, slice: 's1',
+      base_ref: 'dispatch/HO-006', fixup_context: 'Finding 1:\n- "x" fails',
+    });
+    expect(tooShort.ok).toBe(false);
+    if (tooShort.ok) return;
+    expect(tooShort.error).toBe('INVALID_HANDOFF');
+
+    const created = await createHandoff({
+      dir: repo, subject: 'kb:dispatch', allowed_agents: ['claude'], wk: WK_ID, slice: 's1',
+      base_ref: head.branch, fixup_context: 'Finding 1:\n- "x" fails',
+    });
+    if (!created.ok) throw new Error(created.message);
+    const parsed = await parseHandoff(created.data.handoffPath);
+    if (!parsed.ok) throw new Error(parsed.message);
+    expect(parsed.data.base_ref).toBe(head.branch);
+  });
+
   // Why: a fix-up told "Build this slice only" under a findings section labelled context delivered nothing.
   it('writes a fix-up objective whose task is the findings, with the slice text as the standing spec', async () => {
     await authorOriginalHandoff();

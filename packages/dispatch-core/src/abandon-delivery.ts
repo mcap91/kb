@@ -17,8 +17,8 @@ import { findActiveWorkItemRun } from './work-item-chain.js';
 
 const execFile = promisify(execFileCb);
 
-const HANDOFF_ID = /^HO-\d{4}$/;
-const DISPATCH_BRANCH = /^dispatch\/(HO-\d{4})$/;
+const HANDOFF_ID = /^HO-\d{4,}$/;
+const DISPATCH_BRANCH = /^dispatch\/(HO-\d{4,})$/;
 
 export interface AbandonDeliveryOpts {
   dir: string;
@@ -127,7 +127,7 @@ export async function abandonDelivery(opts: AbandonDeliveryOpts): Promise<Dispat
   const dir = resolve(opts.dir);
 
   if (!HANDOFF_ID.test(handoff_id)) {
-    return fail('MISSING_FIELD', `handoff_id must match /^HO-\\d{4}$/; got: ${handoff_id}`);
+    return fail('MISSING_FIELD', `handoff_id must match /^HO-\\d{4,}$/; got: ${handoff_id}`);
   }
 
   const handoffPath = join(dir, 'wiki', 'handoffs', `${handoff_id}.md`);

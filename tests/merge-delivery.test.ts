@@ -576,6 +576,35 @@ describe('mergeDelivery (WK-0132 Slice 3)', () => {
     expect(await branchExists(repoDir, 'dispatch/HO-0001')).toBe(false);
   });
 
+  it('merges a delivery and finds its review when both handoff ids are five digits (past HO-9999)', async () => {
+    await writeAndCommit(
+      repoDir,
+      {
+        'wiki/handoffs/HO-10006.md': makeImplementHO('HO-10006', 'Implement thing', 'WK-0001'),
+        'wiki/handoffs/HO-10007.md': makeReviewHO('HO-10007', 'Code review: Implement thing', 'dispatch/HO-10006', 'WK-0001'),
+        'wiki/handoffs/HO-10007.response.md': makeReviewResponse('no_findings', 'HO-10006', false),
+      },
+      'add implement + review HOs',
+    );
+    await createDeliveryBranch(repoDir, 'HO-10006');
+
+    const beforeHead = await headSha(repoDir);
+    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-10006' });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
+    expect(result.data.mergedBranch).toBe('dispatch/HO-10006');
+    expect(result.data.reviewId).toBe('HO-10007');
+    expect(result.data.reviewOutcome).toBe('no_findings');
+
+    const afterHead = await headSha(repoDir);
+    expect(afterHead).not.toBe(beforeHead);
+    expect(result.data.mergeSha).toBe(afterHead);
+
+    await execFile('git', ['cat-file', '-e', 'HEAD:delivered-file.ts'], { cwd: repoDir });
+    expect(await branchExists(repoDir, 'dispatch/HO-10006')).toBe(false);
+  });
+
   // The derived review's stamps live in the wiki repo, so the code repo's base is still an ancestor of the delivery.
   it('fast-forwards a delivery in the nested-private wiki shape', async () => {
     await writeFile(join(repoDir, '.gitignore'), '.agent-runs/\nwiki/\n');

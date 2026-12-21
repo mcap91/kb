@@ -488,6 +488,25 @@ describe('findWorkItemChainHead', () => {
       await teardown();
     }
   });
+
+  it('a branch whose handoff id has five digits (past HO-9999) is found as the chain head; a three-digit id is skipped', async () => {
+    await setup();
+    try {
+      cutDeliveryBranch(repo, 'HO-006', 'HEAD');
+
+      await writeHandoff(repo, 'HO-10006', { workItem: WK });
+      git(repo, 'add', '-A');
+      git(repo, 'commit', '-q', '-m', 'author HO-10006');
+      const sha = cutDeliveryBranch(repo, 'HO-10006', 'HEAD');
+
+      const result = await findWorkItemChainHead(repo, WK);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.data).toEqual({ hoId: 'HO-10006', branch: 'dispatch/HO-10006', sha });
+    } finally {
+      await teardown();
+    }
+  });
 });
 
 /** Writes `.agent-runs/runs/<hoId>/<runId>/state.json` for `findActiveWorkItemRun` fixtures. */

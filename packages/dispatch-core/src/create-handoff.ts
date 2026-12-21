@@ -29,7 +29,7 @@ export const FIXUP_AUTHORING_RULES =
   'Each fix adds a test that fails before the fix and passes after it.';
 
 /** A fix-up's `base_ref` must name the handoff it repairs: `dispatch/<HO-id>`. */
-export const FIXUP_BASE_REF = /^dispatch\/(HO-\d{4})$/;
+export const FIXUP_BASE_REF = /^dispatch\/(HO-\d{4,})$/;
 
 /** The seven fields a fix-up copies from the handoff `base_ref` names, when the caller omits them. */
 type GrantField = 'runtime_envs' | 'vars' | 'data_mounts' | 'export_mounts' | 'credentials' | 'web' | 'timeout_secs';

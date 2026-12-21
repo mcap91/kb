@@ -305,10 +305,10 @@ function parseLegacyFindings(content: string, outcome: string | undefined, revie
 /**
  * Numeric id parsed from a handoff id like `HO-0142` — the ordering key
  * `selectLatestReview` uses. Returns `null` when the id doesn't match the
- * 4-digit `HO-(\d{4})` shape.
+ * `HO-(\d{4,})` shape (four or more digits).
  */
 function parseHandoffNumericId(id: string): number | null {
-  const match = id.match(/^HO-(\d{4})$/);
+  const match = id.match(/^HO-(\d{4,})$/);
   if (!match) return null;
   return Number.parseInt(match[1]!, 10);
 }
