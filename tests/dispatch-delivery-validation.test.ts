@@ -415,7 +415,7 @@ describe('host validation at delivery (mocked spawnIsolated)', () => {
     expect(spawns.callsFor(SUITE_COMMAND)).toBe(0);
     expect(spawns.callsFor(SETUP_TIMEOUT_COMMAND)).toBe(1);
     const doc = await readFile(result.data.responsePath, 'utf8');
-    expect(doc).toContain('Host validation: fail (setup: timed out at 5 s).');
+    expect(doc).toContain('Host validation: fail (setup timed out at 5 s, so no registered command ran).');
     expect(doc).not.toContain('on the base commit');
   });
 });

@@ -840,6 +840,22 @@ describe.skipIf(!BWRAP_FUNCTIONAL)('runHostValidation (WK-0294) — real bwrap',
       expect(rendered).not.toContain('Setup failed, so no registered command ran.');
       expect(rendered).not.toContain(JAIL_HERMETICITY_TEACHING_SENTENCE);
     }, 30_000);
+
+    // A registered command can itself be named "setup"; only the real setup
+    // step (evidence.setup) is marked, never a step found by its name.
+    it('does not mark a registered command named "setup" as the setup step', async () => {
+      deliverySha = await deliver({ 'noop.txt': 'noop\n' });
+      const namedSetup = registry({ commands: [{ name: 'setup', argv: ['bash', '-c', 'sleep 5'], timeout_ms: 1_000 }] });
+      const result = await run(namedSetup);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.data.outcome).toBe('fail');
+      expect(result.data.setup).toBeNull();
+      expect(summarizeValidation(result.data)).toMatchObject({
+        status: 'fail',
+        timedOutCommands: [{ name: 'setup', isSetup: false }],
+      });
+    }, 30_000);
   });
 
   // Why: HO validation text is never executed — with no registry the host runs nothing and clones nothing.

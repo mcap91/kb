@@ -1034,6 +1034,12 @@ function describeHostValidation(v: HostValidationSummary): string {
         : 'Host validation: pass.';
     case 'fail': {
       const timedOut = v.timedOutCommands ?? [];
+      // The setup step is told apart by its own marked field, never by its name
+      // (a registered command can itself be named "setup").
+      const setupTimedOut = timedOut.find((t) => t.isSetup);
+      if (setupTimedOut !== undefined) {
+        return `Host validation: fail (setup timed out at ${setupTimedOut.limitSeconds} s, so no registered command ran). ${describeTimedOutStep(setupTimedOut)} A timeout is not a test failure and needs no fix-up. The next derive-review or merge-delivery call, and create-handoff for the next slice, run the validation again. The limit is timeout_ms in wiki/.dispatch/validation.json.${describeBaseline(v.baseline)}`;
+      }
       // Point 1: a timed-out step is named apart from a failed one, with its limit in seconds.
       const failedPart = v.failedCommands.join(', ');
       const timedOutPart = timedOut.map((t) => `${t.name}: timed out at ${t.limitSeconds} s`).join(', ');

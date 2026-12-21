@@ -453,7 +453,7 @@ describe('recovery-block.ts — validateRecoveryPayload (S6a.1, ruling 1)', () =
       expect(codes).toContain('invalid_affected_path');
     });
 
-    it('still invalidates the block when the same block has a dropped entry and an unrelated defect (missing title)', () => {
+    it('still invalidates the block when the same block has a dropped entry and an unrelated defect (missing title), and reports both', () => {
       const payload = {
         ...VALID_REVIEWER_PAYLOAD,
         findings: [
@@ -472,6 +472,10 @@ describe('recovery-block.ts — validateRecoveryPayload (S6a.1, ruling 1)', () =
       const evidence = validateRecoveryPayload(payload);
       expect(evidence.valid).toBe(false);
       expect(evidence.diagnostics.map((d) => d.code)).toContain('missing_required_field');
+      const dropped = evidence.diagnostics.find((d) => d.code === 'affected_path_dropped');
+      expect(dropped).toBeDefined();
+      expect(dropped?.detail).toEqual({ findingId: 'F1', position: 0 });
+      expect(dropped?.message).not.toContain('/etc/passwd');
     });
   });
 });
@@ -1889,6 +1893,12 @@ describe('docs/dispatch-protocol.md — the dropped affected-path rule', () => {
   it('states that the dropped entry is named outside the Findings table and never prints the path value', () => {
     expect(collapsedDoc()).toContain(
       "outside the `### Findings` table and never printing the dropped path value",
+    );
+  });
+
+  it('states that a block invalid for another defect also lists the dropped entry', () => {
+    expect(collapsedDoc()).toContain(
+      'A block invalid for some other defect lists the dropped entry too',
     );
   });
 });

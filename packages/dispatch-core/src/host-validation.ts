@@ -721,6 +721,8 @@ export type HostValidationBaselineSummary = { status: 'ran'; alsoFailing: string
 /** A timed-out step's facts for the response line and the merge refusals. */
 export interface TimedOutStepSummary {
   name: string;
+  /** True for the registry's setup step itself, identified by `evidence.setup`, never by `name`. */
+  isSetup: boolean;
   limitSeconds: number;
   loadAvg1m: number;
   cpuCount: number;
@@ -738,9 +740,10 @@ function baselineStep(b: Extract<ValidationBaseline, { status: 'ran' }>): (name:
   return (name) => steps.find((s) => s.name === name);
 }
 
-function summarizeTimedOutStep(step: ValidationStepResult): TimedOutStepSummary {
+function summarizeTimedOutStep(step: ValidationStepResult, isSetup: boolean): TimedOutStepSummary {
   return {
     name: step.name,
+    isSetup,
     limitSeconds: Math.round((step.timeout_ms ?? 0) / 1000),
     loadAvg1m: step.load_avg_1m ?? 0,
     cpuCount: step.cpu_count ?? 0,
@@ -751,9 +754,9 @@ export function summarizeValidation(evidence: ValidationEvidence): HostValidatio
   if (evidence.outcome === 'pass') return { status: 'pass', commandCount: evidence.commands.length };
   const steps = [...(evidence.setup === null ? [] : [evidence.setup]), ...evidence.commands];
   const failed = steps.filter((s) => s.result === 'fail');
-  // Point 1: a timed-out step is named apart from a failed one, never folded into the same list.
+  // A timed-out step is named apart from a failed one, never folded into the same list.
   const failedCommands = failed.filter((s) => !s.timed_out).map((s) => s.name);
-  const timedOutCommands = failed.filter((s) => s.timed_out).map(summarizeTimedOutStep);
+  const timedOutCommands = failed.filter((s) => s.timed_out).map((s) => summarizeTimedOutStep(s, s === evidence.setup));
   const base: Extract<HostValidationSummary, { status: 'fail' }> = {
     status: 'fail',
     failedCommands,

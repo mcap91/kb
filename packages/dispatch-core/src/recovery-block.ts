@@ -961,7 +961,18 @@ export function validateRecoveryPayload(payload: unknown): RecoveryBlockEvidence
 
   validateRecoveryKind(payload, isWorker, add);
 
+  // A block invalid for some other defect still names every dropped
+  // affected_paths entry, by finding id and position, never the value —
+  // the same facts a valid block's result.droppedAffectedPaths carries.
   if (diagnostics.length > 0) {
+    for (const dropped of droppedAffectedPaths) {
+      add(
+        'affected_path_dropped',
+        `affected_paths entry dropped (not repo-relative): finding ${dropped.findingId}, position ${dropped.position}`,
+        undefined,
+        { findingId: dropped.findingId, position: dropped.position },
+      );
+    }
     return closedEvidence(diagnostics);
   }
 
