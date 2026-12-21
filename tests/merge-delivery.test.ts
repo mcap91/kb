@@ -15,7 +15,7 @@
  */
 import { describe, expect, it, beforeEach, afterEach } from 'vitest';
 import { execFile as execFileCallback } from 'node:child_process';
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -28,6 +28,7 @@ import { validateRecoveryPayload, type RecoveryBlockEvidence } from '../packages
 import type { Handoff } from '../packages/dispatch-core/src/ho.js';
 import { loadValidationRegistry, validationRegistryFingerprint } from '../packages/dispatch-core/src/repo-config.js';
 import { JAIL_HERMETICITY_TEACHING_SENTENCE } from '../packages/dispatch-core/src/host-validation.js';
+import { CANONICAL_CLONE_ROOT } from '../packages/dispatch-core/src/clone.js';
 
 const execFile = promisify(execFileCallback);
 
@@ -2928,6 +2929,101 @@ describe('mergeDelivery: the merge-result gate', () => {
     );
   }
 
+  /**
+   * Registers a handshake command as the sole validation command: it touches a marker file in its
+   * own validation clone's writable cwd, then waits (bound 30 s) for a release file beside it, then
+   * exits 0. Lets a test commit to main deterministically inside the window a merge-result run
+   * occupies (merge-delivery's header, point 1: between reading H and reading H1).
+   */
+  async function registerHandshakeCommand(dir: string, markerName: string): Promise<void> {
+    const script = [
+      `touch "$PWD/${markerName}"`,
+      'i=0',
+      `while [ ! -f "$PWD/${markerName}.release" ] && [ "$i" -lt 300 ]; do`,
+      '  sleep 0.1',
+      '  i=$((i+1))',
+      'done',
+      'exit 0',
+    ].join('\n');
+    await writeAndCommit(
+      dir,
+      {
+        'wiki/.dispatch/validation.json': JSON.stringify({
+          schema_version: 1,
+          commands: [{ name: 'test', argv: ['bash', '-c', script], timeout_ms: 45_000 }],
+        }),
+      },
+      'register a handshake command',
+    );
+  }
+
+  /**
+   * Polls `CANONICAL_CLONE_ROOT` for the one validation clone directory holding `markerName` — the
+   * directory the handshake command above is waiting in. Tolerates `ENOENT` from another test's
+   * clone vanishing mid-read (`removeClone` can run concurrently with this poll).
+   */
+  async function waitForHandshakeClone(markerName: string, boundMs = 20_000): Promise<string> {
+    const deadline = Date.now() + boundMs;
+    for (;;) {
+      let entries: string[] = [];
+      try {
+        entries = await readdir(CANONICAL_CLONE_ROOT);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+      }
+      for (const entry of entries) {
+        const clonePath = join(CANONICAL_CLONE_ROOT, entry);
+        try {
+          await access(join(clonePath, markerName));
+          return clonePath;
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+        }
+      }
+      if (Date.now() > deadline) {
+        throw new Error(`Timed out waiting for handshake marker ${markerName} under ${CANONICAL_CLONE_ROOT}`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
+
+  /** Releases the handshake command waiting in `clonePath` for `markerName`. */
+  async function releaseHandshake(clonePath: string, markerName: string): Promise<void> {
+    await writeFile(join(clonePath, `${markerName}.release`), '');
+  }
+
+  /** `true` when `sha` is an ancestor of (or equal to) the current HEAD. */
+  async function isAncestorOfHead(dir: string, sha: string): Promise<boolean> {
+    try {
+      await execFile('git', ['merge-base', '--is-ancestor', sha, 'HEAD'], { cwd: dir });
+      return true;
+    } catch (err) {
+      if ((err as { code?: unknown }).code === 1) return false;
+      throw err;
+    }
+  }
+
+  /**
+   * Common setup for the window-refusal tests below: a real merge whose merge-result run is due
+   * (an unrelated commit on main after the branch is cut) gated by a handshake command, so the
+   * merge-result validation pauses mid-run — right after H is read and before any record is
+   * committed — until the test releases it.
+   */
+  async function setupMergeResultWindow(
+    handoffId: string,
+    reviewId: string,
+    workItem: string,
+    markerName: string,
+    outcome: 'no_findings' | 'changes_requested' = 'no_findings',
+  ): Promise<{ branchSha: string }> {
+    await addImplementAndReview(handoffId, reviewId, workItem, outcome);
+    await registerHandshakeCommand(repoDir, markerName);
+    await createDeliveryBranch(repoDir, handoffId);
+    const branchSha = (await execFile('git', ['rev-parse', `dispatch/${handoffId}`], { cwd: repoDir })).stdout.trim();
+    await writeAndCommit(repoDir, { 'unrelated.ts': 'export const u = 1;\n' }, 'unrelated code change on main');
+    return { branchSha };
+  }
+
   it.skipIf(!BWRAP_FUNCTIONAL)(
     'refuses a real merge whose combination fails even though each branch and main pass alone, naming main as passing on its own',
     async () => {
@@ -3221,4 +3317,122 @@ describe('mergeDelivery: the merge-result gate', () => {
     },
     60_000,
   );
+
+  describe('the window between reading H and moving main', () => {
+    it.skipIf(!BWRAP_FUNCTIONAL)(
+      'a commit outside wiki/ that lands on main while the merge result is validated refuses, naming the record already committed',
+      async () => {
+        const marker = 'window-outside-wiki.marker';
+        const { branchSha } = await setupMergeResultWindow('HO-0001', 'HO-0002', 'WK-0001', marker, 'changes_requested');
+
+        const mergePromise = mergeDelivery({
+          dir: repoDir,
+          handoff_id: 'HO-0001',
+          judgments: [{ finding: 'F1', judgment: 'dismiss', reason: 'tracked separately' }],
+        });
+        const clonePath = await waitForHandshakeClone(marker);
+        await writeAndCommit(repoDir, { 'window-outside-wiki.ts': 'export const w = 1;\n' }, 'window: commit outside wiki/');
+        const windowHead = await headSha(repoDir);
+        await releaseHandshake(clonePath, marker);
+
+        const result = await mergePromise;
+        expect(result.ok).toBe(false);
+        if (result.ok) throw new Error('expected refusal, got ok');
+        expect(result.error).toBe('ADMISSION_FAILED');
+        expect(result.message).toContain('Main moved from');
+        expect(result.message).toContain('with changes outside the wiki records');
+        expect(result.message).toContain('window-outside-wiki.ts');
+        expect(result.message).toContain('wiki/handoffs/HO-0001.judgments.json');
+
+        // Main's head is the window commit plus this call's own judgments-record commit — no merge
+        // commit of S (the branch was never merged).
+        const headNow = await headSha(repoDir);
+        expect(headNow).not.toBe(windowHead);
+        const parent = (await execFile('git', ['log', '-1', '--format=%P', headNow], { cwd: repoDir })).stdout.trim();
+        expect(parent).toBe(windowHead);
+        expect(await branchExists(repoDir, 'dispatch/HO-0001')).toBe(true);
+        expect(await isAncestorOfHead(repoDir, branchSha)).toBe(false);
+      },
+      60_000,
+    );
+
+    it.skipIf(!BWRAP_FUNCTIONAL)(
+      'a commit that changes only a record path in the window lets the merge through, validated tree differing only by it',
+      async () => {
+        const marker = 'window-record-path.marker';
+        const { branchSha } = await setupMergeResultWindow('HO-0001', 'HO-0002', 'WK-0001', marker);
+
+        const mergePromise = mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+        const clonePath = await waitForHandshakeClone(marker);
+        await writeAndCommit(repoDir, { 'wiki/handoffs/window-note.md': '# a note\n' }, 'window: record-path-only commit');
+        const windowHead = await headSha(repoDir);
+        await releaseHandshake(clonePath, marker);
+
+        const result = await mergePromise;
+        expect(result.ok).toBe(true);
+        if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
+        expect(result.data.mergeTreeValidation).toBe('merge_evidence');
+
+        const parents = (await execFile('git', ['log', '-1', '--format=%P', 'HEAD'], { cwd: repoDir })).stdout.trim().split(/\s+/);
+        expect(parents).toEqual([windowHead, branchSha]);
+
+        const diffOut = (
+          await execFile('git', ['diff-tree', '-r', '--name-only', '--no-renames', 'HEAD', result.data.validatedTree!], { cwd: repoDir })
+        ).stdout
+          .split('\n')
+          .filter((p) => p.length > 0);
+        for (const p of diffOut) {
+          expect(p.startsWith('wiki/') && !p.startsWith('wiki/.dispatch/')).toBe(true);
+        }
+        expect(diffOut).toContain('wiki/handoffs/window-note.md');
+      },
+      60_000,
+    );
+
+    it.skipIf(!BWRAP_FUNCTIONAL)(
+      'a commit that changes the validation registry in the window refuses, naming the registry change',
+      async () => {
+        const marker = 'window-registry-changed.marker';
+        const { branchSha } = await setupMergeResultWindow('HO-0001', 'HO-0002', 'WK-0001', marker);
+
+        const mergePromise = mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+        const clonePath = await waitForHandshakeClone(marker);
+        const registry = JSON.parse(await readFile(join(repoDir, 'wiki', '.dispatch', 'validation.json'), 'utf8'));
+        registry.commands.push({ name: 'harmless', argv: ['true'], timeout_ms: 1_000 });
+        await writeAndCommit(repoDir, { 'wiki/.dispatch/validation.json': JSON.stringify(registry) }, 'window: change the validation registry');
+        await releaseHandshake(clonePath, marker);
+
+        const result = await mergePromise;
+        expect(result.ok).toBe(false);
+        if (result.ok) throw new Error('expected refusal, got ok');
+        expect(result.error).toBe('ADMISSION_FAILED');
+        expect(result.message).toContain('validation registry changed');
+        expect(result.message).toContain('Nothing was merged');
+        expect(await isAncestorOfHead(repoDir, branchSha)).toBe(false);
+      },
+      60_000,
+    );
+
+    it.skipIf(!BWRAP_FUNCTIONAL)(
+      'a hand merge of the branch into main in the window refuses as already merged',
+      async () => {
+        const marker = 'window-hand-merge.marker';
+        const { branchSha } = await setupMergeResultWindow('HO-0001', 'HO-0002', 'WK-0001', marker);
+
+        const mergePromise = mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+        const clonePath = await waitForHandshakeClone(marker);
+        await execFile('git', ['merge', '--no-ff', '-m', 'hand merge of the branch', 'dispatch/HO-0001'], { cwd: repoDir });
+        await releaseHandshake(clonePath, marker);
+
+        const result = await mergePromise;
+        expect(result.ok).toBe(false);
+        if (result.ok) throw new Error('expected refusal, got ok');
+        expect(result.error).toBe('ADMISSION_FAILED');
+        expect(result.message).toContain('is already merged into');
+        expect(result.message).toContain('nothing was merged');
+        expect(await isAncestorOfHead(repoDir, branchSha)).toBe(true);
+      },
+      60_000,
+    );
+  });
 });
