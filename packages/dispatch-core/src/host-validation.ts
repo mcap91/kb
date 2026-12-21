@@ -33,8 +33,10 @@
  * source of host-run commands.
  */
 import { randomUUID } from 'node:crypto';
+import { execFile as execFileCb } from 'node:child_process';
 import { readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { promisify } from 'node:util';
 
 import { CANONICAL_CLONE_ROOT, createClone, removeClone } from './clone.js';
 import type { DispatchResult } from './errors.js';
@@ -48,23 +50,35 @@ import { writeJsonAtomic } from './run-state.js';
 import { loadKnownSecretValues, type SecretValue } from './secret-scrub.js';
 import { spawnIsolated } from './spawn-isolated.js';
 
+const execFile = promisify(execFileCb);
+
 /** File name of the authoritative evidence JSON inside a run dir. */
 export const VALIDATION_EVIDENCE_FILE = 'validation-evidence.json';
+/** File name of the merge-result evidence JSON inside a run dir. */
+export const MERGE_VALIDATION_EVIDENCE_FILE = 'merge-validation-evidence.json';
 
 /**
  * Host-original evidence path for a run (WK-0294, HO-0220 F1). Every reader
  * and writer builds the path here, and each refuses unless the handoff id is
  * one path component and the run id is a dispatch-minted run id, so a forged
  * stamp can never point the gate at another run's (worker-writable) dir.
+ * `fileName` defaults to the delivery evidence's own name; `evidenceForMergeResult`
+ * passes `MERGE_VALIDATION_EVIDENCE_FILE` to get the same guards for its own file,
+ * under a name that never collides with the delivery evidence's.
  */
-export function validationEvidencePath(dir: string, handoffId: string, runId: string): DispatchResult<string> {
+export function validationEvidencePath(
+  dir: string,
+  handoffId: string,
+  runId: string,
+  fileName: string = VALIDATION_EVIDENCE_FILE,
+): DispatchResult<string> {
   if (handoffId === '' || handoffId === '.' || handoffId === '..' || /[/\\]/.test(handoffId)) {
     return fail('BAD_RECORD', `Refusing evidence path for handoff id ${JSON.stringify(handoffId)}: not a single path component.`);
   }
   if (!isRunId(runId)) {
     return fail('BAD_RECORD', `Refusing evidence path for run id ${JSON.stringify(runId)}: not a dispatch run id (RUN-<uuid>).`);
   }
-  return ok(join(getRunDir(dir, handoffId, runId), VALIDATION_EVIDENCE_FILE));
+  return ok(join(getRunDir(dir, handoffId, runId), fileName));
 }
 
 /** Per-stream output tail kept in the evidence (bytes). */
@@ -123,6 +137,46 @@ export interface RunHostValidationOpts {
   deliverySha: string;
   /** Loaded registry; null = none configured (zero commands). */
   registry: ValidationRegistry | null;
+}
+
+/**
+ * Evidence for the merge result of a delivery branch into main:
+ * the registry run on `merge_sha` (M, the unreferenced merge commit built with
+ * `commit-tree`), keyed by `tree` (T, M's own tree) for reuse rather than by
+ * `merge_sha` itself, since `merge_sha` is rebuilt on every call while `tree`
+ * only changes when a code path actually differs. `target_sha` (H) and
+ * `delivery_sha` (S) are facts carried for the record and the refusal text,
+ * never part of the reuse key.
+ */
+export interface MergeValidationEvidence {
+  schema_version: 1;
+  handoff_id: string;
+  run_id: string;
+  target_sha: string;
+  delivery_sha: string;
+  merge_sha: string;
+  tree: string;
+  registry_fingerprint: string;
+  started_at: string;
+  completed_at: string;
+  setup: ValidationStepResult | null;
+  commands: ValidationStepResult[];
+  outcome: 'pass' | 'fail';
+  /** Present only when the merge result run failed: the same steps run on `target_sha`. Never changes `outcome`. */
+  baseline?: ValidationBaseline;
+}
+
+export interface RunMergeResultValidationOpts {
+  /** Mother repo root. */
+  dir: string;
+  handoffId: string;
+  /** The chain head's latest delivered run — never null here (point 5 of merge-delivery's header). */
+  runId: string;
+  targetSha: string;
+  deliverySha: string;
+  mergeSha: string;
+  tree: string;
+  registry: ValidationRegistry;
 }
 
 /** Canonicalize registry runtime roots the same way admission does for runtime_envs (WK-0201). */
@@ -316,6 +370,36 @@ function stepsFailed(steps: RegistrySteps): boolean {
   return (steps.setup !== null && steps.setup.result === 'fail') || steps.commands.some((c) => c.result === 'fail');
 }
 
+/** `path` starts with `wiki/` and does not start with `wiki/.dispatch/` (the "record path" of merge-delivery's header). */
+function isRecordPath(path: string): boolean {
+  return path.startsWith('wiki/') && !path.startsWith('wiki/.dispatch/');
+}
+
+/**
+ * The paths that differ between two trees (or commits) and are not record
+ * paths — `git diff-tree -r --name-only --no-renames -z <a> <b>`, filtered to
+ * drop every path under `wiki/` except `wiki/.dispatch/`. A git failure is a
+ * failure, never "no difference" (merge-delivery's point 4, point 8).
+ *
+ * shortcut: a change in a record path counts as covered by a passing run on a
+ * tree without it, because registered commands must not read files under
+ * wiki/; upgrade when main turns red from a cause under wiki/.
+ */
+export async function codePathsBetween(dir: string, a: string, b: string): Promise<DispatchResult<string[]>> {
+  let stdout: string;
+  try {
+    const result = await execFile('git', ['diff-tree', '-r', '--name-only', '--no-renames', '-z', a, b], {
+      cwd: dir,
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    stdout = result.stdout;
+  } catch (err) {
+    return fail('LOOKUP_FAILED', `Failed to diff ${a} and ${b} in ${dir}.`, err);
+  }
+  const paths = stdout.split('\0').filter((p) => p.length > 0);
+  return ok(paths.filter((p) => !isRecordPath(p)));
+}
+
 /**
  * The same registered steps on the merge-base of the delivery and the mother
  * repo's HEAD (the merge target). Facts only: it never touches the outcome,
@@ -429,6 +513,36 @@ export async function readValidationEvidence(path: string): Promise<DispatchResu
 }
 
 /**
+ * Shared reuse rule for `evidenceForDelivery` and `evidenceForMergeResult`: read the stored record
+ * at `path` with `read`; an unreadable or malformed one is stale, logged to stderr, and `run`
+ * produces and writes a fresh one. A readable stored record is kept only when `reusable` says so;
+ * `reusable` may itself fail (it can compare trees with git), which counts as stale too, logged the
+ * same way. Written once so the reuse rule and the stale handling are not duplicated between the two
+ * callers (point 5 of merge-delivery's header).
+ */
+async function reuseStoredEvidenceOrRun<E>(opts: {
+  path: string;
+  read: (path: string) => Promise<DispatchResult<E | null>>;
+  reusable: (stored: E) => Promise<DispatchResult<boolean>>;
+  run: () => Promise<DispatchResult<E>>;
+}): Promise<DispatchResult<E>> {
+  const existing = await opts.read(opts.path);
+  if (!existing.ok) {
+    process.stderr.write(`[host-validation] warning: stored evidence is stale, running the validation again: ${existing.message}\n`);
+  }
+  const stored = existing.ok ? existing.data : null;
+  if (stored !== null) {
+    const reusable = await opts.reusable(stored);
+    if (!reusable.ok) {
+      process.stderr.write(`[host-validation] warning: stored evidence is stale, running the validation again: ${reusable.message}\n`);
+    } else if (reusable.data) {
+      return ok(stored);
+    }
+  }
+  return opts.run();
+}
+
+/**
  * The one way to get host validation evidence for a delivery. Reuses the
  * evidence already in the run dir when it is for the same delivery sha AND
  * the current registry fingerprint AND it passed; otherwise runs
@@ -441,13 +555,133 @@ export async function readValidationEvidence(path: string): Promise<DispatchResu
 export async function evidenceForDelivery(opts: RunHostValidationOpts): Promise<DispatchResult<ValidationEvidence>> {
   const pathCheck = validationEvidencePath(opts.dir, opts.handoffId, opts.runId);
   if (!pathCheck.ok) return pathCheck;
-  const existing = await readValidationEvidence(pathCheck.data);
-  if (!existing.ok) process.stderr.write(`[host-validation] warning: stored evidence is stale, running the validation again: ${existing.message}\n`);
-  const e = existing.ok ? existing.data : null;
-  if (e !== null && e.outcome === 'pass' && e.delivery_sha === opts.deliverySha && e.registry_fingerprint === validationRegistryFingerprint(opts.registry)) {
-    return ok(e);
+  return reuseStoredEvidenceOrRun<ValidationEvidence>({
+    path: pathCheck.data,
+    read: readValidationEvidence,
+    reusable: (e) =>
+      Promise.resolve(
+        ok(e.outcome === 'pass' && e.delivery_sha === opts.deliverySha && e.registry_fingerprint === validationRegistryFingerprint(opts.registry)),
+      ),
+    run: () => runHostValidation(opts),
+  });
+}
+
+function isValidMergeEvidence(b: unknown): b is MergeValidationEvidence {
+  if (b === null || typeof b !== 'object') return false;
+  const e = b as Partial<MergeValidationEvidence>;
+  return (
+    e.schema_version === 1 &&
+    typeof e.run_id === 'string' &&
+    typeof e.target_sha === 'string' &&
+    typeof e.delivery_sha === 'string' &&
+    typeof e.merge_sha === 'string' &&
+    typeof e.tree === 'string' &&
+    typeof e.registry_fingerprint === 'string' &&
+    (e.outcome === 'pass' || e.outcome === 'fail') &&
+    Array.isArray(e.commands) &&
+    (e.baseline === undefined || isValidBaseline(e.baseline))
+  );
+}
+
+/**
+ * Read a merge-result evidence JSON back. `null` data = no evidence file. A file that exists but does
+ * not parse into the expected shape is a failure, never silently treated as absent (mirrors
+ * `readValidationEvidence`, kept separate since the two shapes differ).
+ */
+export async function readMergeValidationEvidence(path: string): Promise<DispatchResult<MergeValidationEvidence | null>> {
+  let text: string;
+  try {
+    text = await readFile(path, 'utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return ok(null);
+    return fail('FILE_NOT_FOUND', `Failed to read merge-result validation evidence ${path}.`, err);
   }
-  return runHostValidation(opts);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (err) {
+    return fail('BAD_RECORD', `Malformed merge-result validation evidence JSON at ${path}.`, err);
+  }
+  if (!isValidMergeEvidence(parsed)) {
+    return fail('BAD_RECORD', `Merge-result validation evidence at ${path} does not match schema_version 1.`);
+  }
+  return ok(parsed);
+}
+
+/**
+ * Run the registry against `opts.mergeSha` (M) and write the evidence JSON into the chain head's
+ * run dir. A failing command is evidence, not an error: the result is `ok` with `outcome: 'fail'`,
+ * and the same steps then also run on `opts.targetSha` (H) as `baseline` — `runRegistrySteps`
+ * directly, never `runBaseline` (which runs on a merge-base, not H). Only a run that could not be
+ * carried out at all is a `DispatchResult` failure, and then no evidence file is written.
+ */
+async function runMergeResultValidation(opts: RunMergeResultValidationOpts): Promise<DispatchResult<MergeValidationEvidence>> {
+  const secretValueList = await loadKnownSecretValues(opts.dir);
+  if (!secretValueList.ok) return secretValueList;
+  const startedAt = new Date().toISOString();
+  const ran = await runRegistrySteps({ dir: opts.dir, sha: opts.mergeSha, registry: opts.registry, secretValues: secretValueList.data });
+  if (!ran.ok) return ran;
+  const { setup, commands } = ran.data;
+  const failed = stepsFailed(ran.data);
+  let baseline: ValidationBaseline | undefined;
+  if (failed) {
+    const baseRan = await runRegistrySteps({ dir: opts.dir, sha: opts.targetSha, registry: opts.registry, secretValues: secretValueList.data });
+    baseline = baseRan.ok ? { status: 'ran', base_sha: opts.targetSha, ...baseRan.data } : { status: 'not_run', reason: baseRan.message };
+  }
+  const evidence: MergeValidationEvidence = {
+    schema_version: 1,
+    handoff_id: opts.handoffId,
+    run_id: opts.runId,
+    target_sha: opts.targetSha,
+    delivery_sha: opts.deliverySha,
+    merge_sha: opts.mergeSha,
+    tree: opts.tree,
+    registry_fingerprint: validationRegistryFingerprint(opts.registry),
+    started_at: startedAt,
+    completed_at: new Date().toISOString(),
+    setup,
+    commands,
+    outcome: failed ? 'fail' : 'pass',
+    ...(baseline === undefined ? {} : { baseline }),
+  };
+
+  const pathCheck = validationEvidencePath(opts.dir, opts.handoffId, opts.runId, MERGE_VALIDATION_EVIDENCE_FILE);
+  if (!pathCheck.ok) return pathCheck;
+  try {
+    await writeJsonAtomic(pathCheck.data, evidence);
+  } catch (err) {
+    return fail('FILE_WRITE_ERROR', `Failed to write merge-result validation evidence to ${pathCheck.data}.`, err);
+  }
+  return ok(evidence);
+}
+
+/**
+ * The one way to get host validation evidence for a merge result (merge-delivery's point 5): evidence
+ * for `opts.mergeSha`, keyed by `opts.tree` for reuse since `opts.mergeSha` is rebuilt on every call
+ * while the tree only changes when a real code path differs. Reuses a stored record with
+ * `outcome: 'pass'`, the same registry fingerprint, and a tree record-equal to `opts.tree`
+ * (`codePathsBetween`) without running anything; any other stored record (red, another registry, a
+ * genuinely different tree) is run again and rewritten; one that cannot be read or parsed, or whose
+ * tree git cannot compare, is stale too and is run again, its cause logged to stderr. Only a run that
+ * cannot be carried out at all returns a failure, and then no file is written.
+ */
+export async function evidenceForMergeResult(opts: RunMergeResultValidationOpts): Promise<DispatchResult<MergeValidationEvidence>> {
+  const pathCheck = validationEvidencePath(opts.dir, opts.handoffId, opts.runId, MERGE_VALIDATION_EVIDENCE_FILE);
+  if (!pathCheck.ok) return pathCheck;
+  return reuseStoredEvidenceOrRun<MergeValidationEvidence>({
+    path: pathCheck.data,
+    read: readMergeValidationEvidence,
+    reusable: async (stored) => {
+      if (stored.outcome !== 'pass' || stored.registry_fingerprint !== validationRegistryFingerprint(opts.registry)) {
+        return ok(false);
+      }
+      if (stored.tree === opts.tree) return ok(true);
+      const diff = await codePathsBetween(opts.dir, stored.tree, opts.tree);
+      if (!diff.ok) return diff;
+      return ok(diff.data.length === 0);
+    },
+    run: () => runMergeResultValidation(opts),
+  });
 }
 
 /** Facts from the base-commit run: which delivery-failed steps also fail there, or why it did not run. */
@@ -618,6 +852,53 @@ export function validationGateRefusal(branch: string, problems: string[], eviden
       : `The same commands did not run on the base commit (${baseline?.reason.replace(/\s+/g, ' ').trim() ?? 'no baseline recorded'}), so the failure is not known to be specific to this delivery.`;
   const teaching = evidence.commands.some((c) => c.result === 'fail') ? ` ${JAIL_HERMETICITY_TEACHING_SENTENCE}.` : '';
   return `${head} ${cause} Next step: fix the failing command's host dependency or the base commit, then call merge-delivery again; it runs the validation again when the stored result is red.${teaching} ${override}`;
+}
+
+/**
+ * The text of a refused merge-delivery gate for the merge result (point 6 of merge-delivery's header): what failed
+ * (or could not run), and the one next step. A red result whose target (`targetSha`, H) passes every
+ * step the merge result failed is specific to combining the branch with main; one H also fails is not
+ * specific to this branch; no baseline carries neither claim. The override is never offered as a
+ * choice. `mergeBaseSha` is `null` only when `git merge-base` itself failed, in which case the
+ * combining sentence names no sha.
+ */
+export function mergeResultGateRefusal(opts: {
+  branch: string;
+  targetSha: string;
+  tree: string;
+  mergeBaseSha: string | null;
+  evidence: MergeValidationEvidence | null;
+  cause: string | null;
+}): string {
+  const { branch } = opts;
+  const h12 = opts.targetSha.slice(0, 12);
+  const t12 = opts.tree.slice(0, 12);
+  const override = 'An override needs an explicit operator instruction.';
+  if (opts.evidence === null) {
+    return `Host validation gate refused merge of ${branch}: host validation of the merge result of ${branch} into ${h12} could not be produced: ${opts.cause ?? 'unknown cause'}. Fix the cause and call merge-delivery again. ${override}`;
+  }
+  const evidence = opts.evidence;
+  const steps = [...(evidence.setup === null ? [] : [evidence.setup]), ...evidence.commands];
+  const failedNames = steps.filter((s) => s.result === 'fail').map((s) => s.name);
+  const head = `Host validation gate refused merge of ${branch}: the merge result of ${branch} into ${h12} (tree ${t12}) failed (${failedNames.join(', ')}); the branch head passed on its own.`;
+  const baseline = evidence.baseline;
+  if (baseline === undefined) {
+    return `${head} ${override}`;
+  }
+  if (baseline.status === 'not_run') {
+    return `${head} The same commands did not run on main's head (${baseline.reason.replace(/\s+/g, ' ').trim()}). Next step: call merge-delivery again; it runs the validation again when the stored result is red. Report to the operator if it stays red. ${override}`;
+  }
+  const onBase = [...(baseline.setup === null ? [] : [baseline.setup]), ...baseline.commands];
+  const alsoFailing = failedNames.filter((n) => onBase.find((s) => s.name === n)?.result === 'fail');
+  if (alsoFailing.length === 0) {
+    const sinceWhat = opts.mergeBaseSha === null ? "main's commits since the branch was cut" : `main's commits since ${opts.mergeBaseSha.slice(0, 12)}`;
+    return (
+      `${head} Main's head ${h12} passes the same commands, so the failure comes from combining this branch with ${sinceWhat}. ` +
+      `Next step: dispatch a fix-up handoff with base_ref: ${branch} whose fixup_context names the failing steps and those commits, ` +
+      `then call merge-delivery on the fix-up handoff; when the fix belongs on main, report to the operator. ${override}`
+    );
+  }
+  return `${head} Main's head ${h12} also fails ${alsoFailing.join(', ')}, so main is red without this branch. Next step: report to the operator, and call merge-delivery again once main is green. ${override}`;
 }
 
 /**

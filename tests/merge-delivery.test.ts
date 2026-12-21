@@ -2647,11 +2647,13 @@ describe('mergeDelivery when git cannot merge', () => {
     expect(result.ok).toBe(false);
     if (result.ok) throw new Error('expected failure, got ok');
     expect(result.error).toBe('ADMISSION_FAILED');
-    expect(result.message).toContain('git merge of dispatch/HO-0001 failed');
+    // The conflict is now found before any record is committed (merge-delivery's new
+    // gate, point 3), so the message carries the new prefix and says nothing was committed, rather
+    // than naming a `git merge` failure or an aborted merge.
+    expect(result.message).toContain('Merge result of dispatch/HO-0001 into');
     expect(result.message).toContain('CONFLICT');
     expect(result.message).toContain('dummy.txt');
-    expect(result.message).toContain('merge was aborted');
-    expect(result.message).toContain('already committed before the merge: wiki/handoffs/HO-0001.judgments.json');
+    expect(result.message).toContain('Nothing was committed');
     expect((await execFile('git', ['status', '--porcelain'], { cwd: repoDir })).stdout.trim()).toBe('');
     expect(await branchExists(repoDir, 'dispatch/HO-0001')).toBe(true);
   });
@@ -2858,4 +2860,365 @@ describe('merge-delivery MCP tool', () => {
     const record = JSON.parse((await execFile('git', ['show', 'HEAD:wiki/handoffs/HO-0001.merge-override.json'], { cwd: repoDir })).stdout);
     expect(record.surface).toBe('mcp');
   });
+});
+
+// ---------------------------------------------------------------------------
+// merge-delivery validates the merge result before main moves.
+// ---------------------------------------------------------------------------
+
+describe('mergeDelivery: the merge-result gate', () => {
+  /** Path of the merge-result evidence file a chain head's delivered run would hold. */
+  function mergeEvidencePath(dir: string, handoffId: string, runId = REVIEWED_RUN): string {
+    return join(dir, '.agent-runs', 'runs', handoffId, runId, 'merge-validation-evidence.json');
+  }
+
+  async function registerCommand(dir: string, argv: string[]): Promise<void> {
+    await writeAndCommit(
+      dir,
+      { 'wiki/.dispatch/validation.json': JSON.stringify({ schema_version: 1, commands: [{ name: 'test', argv, timeout_ms: 30_000 }] }) },
+      'register a command',
+    );
+  }
+
+  /**
+   * Stores a passing `merge-validation-evidence.json` for the merge the *next* `mergeDelivery` call
+   * will build: the tree `git merge-tree --write-tree HEAD dispatch/<id>` reports right now, the
+   * current registry fingerprint, and the head's delivered run. Lets a reuse test prove "nothing
+   * runs" without a real jail.
+   */
+  async function writeMergeEvidence(dir: string, handoffId: string, overrides: Record<string, unknown> = {}, runId = REVIEWED_RUN): Promise<void> {
+    const head = (await execFile('git', ['rev-parse', 'HEAD'], { cwd: dir })).stdout.trim();
+    const branch = (await execFile('git', ['rev-parse', `dispatch/${handoffId}`], { cwd: dir })).stdout.trim();
+    const treeOut = (await execFile('git', ['merge-tree', '--write-tree', 'HEAD', `dispatch/${handoffId}`], { cwd: dir })).stdout;
+    const tree = treeOut.split('\n')[0]!.trim();
+    const path = mergeEvidencePath(dir, handoffId, runId);
+    await mkdir(join(path, '..'), { recursive: true });
+    const loaded = await loadValidationRegistry(dir);
+    const registryFingerprint = validationRegistryFingerprint(loaded.ok ? loaded.data : null);
+    await writeFile(
+      path,
+      JSON.stringify({
+        schema_version: 1,
+        handoff_id: handoffId,
+        run_id: runId,
+        target_sha: head,
+        delivery_sha: branch,
+        merge_sha: 'deadbeef'.repeat(5),
+        tree,
+        registry_fingerprint: registryFingerprint,
+        started_at: '2026-11-09T00:00:00.000Z',
+        completed_at: '2026-11-09T00:00:01.000Z',
+        setup: null,
+        commands: [passingTestStepResult()],
+        outcome: 'pass',
+        ...overrides,
+      }),
+    );
+  }
+
+  async function addImplementAndReview(id: string, reviewId: string, workItem: string, outcome: 'no_findings' | 'changes_requested' = 'no_findings'): Promise<void> {
+    await writeAndCommit(
+      repoDir,
+      {
+        [`wiki/handoffs/${id}.md`]: makeImplementHO(id, `Implement ${id}`, workItem),
+        [`wiki/handoffs/${reviewId}.md`]: makeReviewHO(reviewId, `Code review: ${id}`, `dispatch/${id}`, workItem),
+        [`wiki/handoffs/${reviewId}.response.md`]: makeReviewResponse(outcome, id, outcome === 'changes_requested'),
+      },
+      `add ${id} + ${reviewId}`,
+    );
+  }
+
+  it.skipIf(!BWRAP_FUNCTIONAL)(
+    'refuses a real merge whose combination fails even though each branch and main pass alone, naming main as passing on its own',
+    async () => {
+      await addImplementAndReview('HO-0001', 'HO-0002', 'WK-0001');
+      await addImplementAndReview('HO-0011', 'HO-0012', 'WK-0002');
+      await registerCommand(repoDir, ['bash', '-c', '! { [ -e one.txt ] && [ -e two.txt ]; }']);
+      const base = await headSha(repoDir);
+
+      await createDeliveryBranch(repoDir, 'HO-0001', { 'one.txt': 'one\n' });
+      const merged1 = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+      if (!merged1.ok) throw new Error(`expected ok, got: ${merged1.error}: ${merged1.message}`);
+
+      await createDeliveryBranch(repoDir, 'HO-0011', { 'two.txt': 'two\n' }, base);
+      const headBefore = await headSha(repoDir);
+
+      const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0011' });
+
+      expect(result.ok).toBe(false);
+      if (result.ok) throw new Error('expected refusal, got ok');
+      expect(result.error).toBe('ADMISSION_FAILED');
+      expect(result.message).toContain('failed (test)');
+      expect(result.message).toContain('passes the same commands, so the failure comes from combining this branch with');
+      expect(result.message).toContain('dispatch a fix-up handoff with base_ref: dispatch/HO-0011');
+      expect(result.message).toContain('An override needs an explicit operator instruction.');
+      expect(await headSha(repoDir)).toBe(headBefore);
+      expect(await branchExists(repoDir, 'dispatch/HO-0011')).toBe(true);
+      expect(
+        (await execFile('git', ['log', '--format=%H', '--', 'wiki/handoffs/HO-0011.judgments.json'], { cwd: repoDir })).stdout.trim(),
+      ).toBe('');
+
+      const evidence = JSON.parse(await readFile(mergeEvidencePath(repoDir, 'HO-0011'), 'utf8'));
+      expect(evidence.outcome).toBe('fail');
+      expect(typeof evidence.tree).toBe('string');
+      expect(evidence.baseline).toMatchObject({ status: 'ran', base_sha: headBefore });
+    },
+    60_000,
+  );
+
+  it.skipIf(!BWRAP_FUNCTIONAL)(
+    "says main is red without the branch when main's own head also fails the same command",
+    async () => {
+      await addImplementAndReview('HO-0001', 'HO-0002', 'WK-0001');
+      await addImplementAndReview('HO-0011', 'HO-0012', 'WK-0002');
+      await registerCommand(repoDir, ['bash', '-c', '! { [ -e one.txt ] && [ -e two.txt ]; }']);
+      const base = await headSha(repoDir);
+
+      await createDeliveryBranch(repoDir, 'HO-0001', { 'one.txt': 'one\n' });
+      const merged1 = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+      if (!merged1.ok) throw new Error(`expected ok, got: ${merged1.error}: ${merged1.message}`);
+      // Main gains the second file independently of the next delivery, so main's own head already fails.
+      await writeAndCommit(repoDir, { 'two.txt': 'two\n' }, 'add two.txt directly to main');
+
+      await createDeliveryBranch(repoDir, 'HO-0011', { 'three.txt': 'three\n' }, base);
+      const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0011' });
+
+      expect(result.ok).toBe(false);
+      if (result.ok) throw new Error('expected refusal, got ok');
+      expect(result.message).toContain('also fails');
+      expect(result.message).toContain('so main is red without this branch');
+      expect(result.message).toContain('call merge-delivery again once main is green');
+    },
+    60_000,
+  );
+
+  it('fast-forward merge fills mergeTree, validatedTree and mergeTreeValidation, with no merge-result evidence written', async () => {
+    await writeFile(join(repoDir, '.gitignore'), '.agent-runs/\nwiki/\n');
+    await execFile('git', ['rm', '--cached', '-q', 'wiki/.dispatch/validation.json'], { cwd: repoDir });
+    await execFile('git', ['commit', '-q', '-a', '-m', 'ignore nested wiki'], { cwd: repoDir });
+    const wikiDir = join(repoDir, 'wiki');
+    await execFile('git', ['init', '-q', wikiDir]);
+    await execFile('git', ['config', 'user.email', 'test@test.com'], { cwd: wikiDir });
+    await execFile('git', ['config', 'user.name', 'Test'], { cwd: wikiDir });
+    await writeAndCommit(
+      wikiDir,
+      {
+        'handoffs/HO-0001.md': makeImplementHO('HO-0001', 'Implement thing', 'WK-0001'),
+        'handoffs/HO-0002.md': makeReviewHO('HO-0002', 'Code review: Implement thing', 'dispatch/HO-0001', 'WK-0001'),
+        'handoffs/HO-0002.response.md': makeReviewResponse('no_findings', 'HO-0001', false),
+      },
+      'add implement + review HOs',
+    );
+    const branchName = 'dispatch/HO-0001';
+    const base = (await execFile('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: repoDir })).stdout.trim();
+    await execFile('git', ['checkout', '-q', '-b', branchName], { cwd: repoDir });
+    await writeAndCommit(repoDir, { 'delivered-file.ts': 'export const x = 1;\n' }, 'dispatch: HO-0001');
+    const deliverySha = await headSha(repoDir);
+    await execFile('git', ['checkout', '-q', base], { cwd: repoDir });
+    const reviewPath = join(repoDir, 'wiki', 'handoffs', 'HO-0002.md');
+    await writeFile(reviewPath, (await readFile(reviewPath, 'utf8')).replace(REVIEWED_SHA_STAMP, deliverySha));
+    await execFile('git', ['commit', '-q', '-a', '-m', 'stamp'], { cwd: wikiDir });
+    await writeDeliveredRun(repoDir, 'HO-0001');
+    await writeEvidence(repoDir, 'HO-0001', {});
+
+    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
+    const deliveryTree = (await execFile('git', ['rev-parse', `${deliverySha}^{tree}`], { cwd: repoDir })).stdout.trim();
+    expect(result.data.mergeSha).toBe(deliverySha);
+    expect(result.data.mergeTree).toBe(deliveryTree);
+    expect(result.data.validatedTree).toBe(deliveryTree);
+    expect(result.data.mergeTreeValidation).toBe('branch_evidence');
+    await expect(readFile(mergeEvidencePath(repoDir, 'HO-0001'), 'utf8')).rejects.toThrow();
+  });
+
+  it('a record-path-only change on main after the branch is cut runs no merge-result validation (no bwrap)', async () => {
+    await addImplementAndReview('HO-0001', 'HO-0002', 'WK-0001');
+    // Registered before the branch is cut: a command that would always fail, were it ever run.
+    await registerCommand(repoDir, ['bash', '-c', 'exit 1']);
+    await createDeliveryBranch(repoDir, 'HO-0001'); // stamps the review on the base: a wiki/handoffs/ (record-path) commit only.
+    const head = await headSha(repoDir);
+    const branchSha = (await execFile('git', ['rev-parse', 'dispatch/HO-0001'], { cwd: repoDir })).stdout.trim();
+    const deliveryTree = (await execFile('git', ['rev-parse', `${branchSha}^{tree}`], { cwd: repoDir })).stdout.trim();
+
+    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
+    expect(result.data.mergeTreeValidation).toBe('branch_evidence');
+    expect(result.data.validatedTree).toBe(deliveryTree);
+    await expect(readFile(mergeEvidencePath(repoDir, 'HO-0001'), 'utf8')).rejects.toThrow();
+    const parents = (await execFile('git', ['log', '-1', '--format=%P', 'HEAD'], { cwd: repoDir })).stdout.trim().split(/\s+/);
+    expect(parents).toEqual([head, branchSha]);
+    const message = (await execFile('git', ['log', '-1', '--format=%B', 'HEAD'], { cwd: repoDir })).stdout;
+    expect(message).toContain(`Validated tree: ${deliveryTree}`);
+    const diffOut = (await execFile('git', ['diff-tree', '-r', '--name-only', '--no-renames', 'HEAD', deliveryTree], { cwd: repoDir })).stdout
+      .split('\n')
+      .filter((p) => p.length > 0);
+    for (const p of diffOut) {
+      expect(p.startsWith('wiki/') && !p.startsWith('wiki/.dispatch/')).toBe(true);
+    }
+  });
+
+  it.skipIf(!BWRAP_FUNCTIONAL)(
+    'a real merge after an unrelated code change on main runs the merge-result validation and passes',
+    async () => {
+      await addImplementAndReview('HO-0001', 'HO-0002', 'WK-0001');
+      await createDeliveryBranch(repoDir, 'HO-0001');
+      const branchSha = (await execFile('git', ['rev-parse', 'dispatch/HO-0001'], { cwd: repoDir })).stdout.trim();
+      await writeAndCommit(repoDir, { 'unrelated.ts': 'export const u = 1;\n' }, 'unrelated code change on main');
+      const head = await headSha(repoDir);
+
+      const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+      expect(result.ok).toBe(true);
+      if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
+      expect(result.data.mergeTreeValidation).toBe('merge_evidence');
+      expect(result.data.validatedTree).toBe(result.data.mergeTree);
+      const parents = (await execFile('git', ['log', '-1', '--format=%P', 'HEAD'], { cwd: repoDir })).stdout.trim().split(/\s+/);
+      expect(parents).toEqual([head, branchSha]);
+      const message = (await execFile('git', ['log', '-1', '--format=%B', 'HEAD'], { cwd: repoDir })).stdout;
+      expect(message).toContain(`Validated tree: ${result.data.mergeTree}`);
+      const evidence = JSON.parse(await readFile(mergeEvidencePath(repoDir, 'HO-0001'), 'utf8'));
+      expect(evidence.outcome).toBe('pass');
+    },
+    60_000,
+  );
+
+  it.skipIf(!BWRAP_FUNCTIONAL)(
+    'a commit on main under wiki/.dispatch/ other than validation.json also runs the merge-result validation',
+    async () => {
+      await addImplementAndReview('HO-0001', 'HO-0002', 'WK-0001');
+      await createDeliveryBranch(repoDir, 'HO-0001');
+      await writeAndCommit(repoDir, { 'wiki/.dispatch/other.json': JSON.stringify({ note: 'not a record path' }) }, 'add a non-validation dispatch file');
+
+      const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+      expect(result.ok).toBe(true);
+      if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
+      expect(result.data.mergeTreeValidation).toBe('merge_evidence');
+    },
+    60_000,
+  );
+
+  it.skipIf(!BWRAP_FUNCTIONAL)(
+    "a real merge with a judged finding: main's tree differs from the validated tree only by the judgments record",
+    async () => {
+      await addImplementAndReview('HO-0001', 'HO-0002', 'WK-0001', 'changes_requested');
+      await createDeliveryBranch(repoDir, 'HO-0001');
+      await writeAndCommit(repoDir, { 'unrelated.ts': 'export const u = 1;\n' }, 'unrelated code change on main');
+
+      const result = await mergeDelivery({
+        dir: repoDir,
+        handoff_id: 'HO-0001',
+        judgments: [{ finding: 'F1', judgment: 'dismiss', reason: 'not a defect' }],
+      });
+      expect(result.ok).toBe(true);
+      if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
+      expect(result.data.mergeTreeValidation).toBe('merge_evidence');
+      const diffOut = (
+        await execFile('git', ['diff-tree', '-r', '--name-only', '--no-renames', 'HEAD', result.data.validatedTree!], { cwd: repoDir })
+      ).stdout
+        .split('\n')
+        .filter((p) => p.length > 0);
+      expect(diffOut).toEqual(['wiki/handoffs/HO-0001.judgments.json']);
+    },
+    60_000,
+  );
+
+  it("reuses a stored passing merge-result record and the branch head's own evidence: nothing runs", async () => {
+    await addImplementAndReview('HO-0001', 'HO-0002', 'WK-0001');
+    await registerCommand(repoDir, ['bash', '-c', 'exit 1']);
+    await createDeliveryBranch(repoDir, 'HO-0001');
+    await writeAndCommit(repoDir, { 'unrelated.ts': 'export const u = 1;\n' }, 'unrelated code change on main');
+    await writeMergeEvidence(repoDir, 'HO-0001');
+
+    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
+    expect(result.data.mergeTreeValidation).toBe('merge_evidence');
+  });
+
+  it('reuses a stored passing merge-result record whose tree differs from the new one only by a record path', async () => {
+    await addImplementAndReview('HO-0001', 'HO-0002', 'WK-0001');
+    await registerCommand(repoDir, ['bash', '-c', 'exit 1']);
+    await createDeliveryBranch(repoDir, 'HO-0001');
+    await writeAndCommit(repoDir, { 'unrelated.ts': 'export const u = 1;\n' }, 'unrelated code change on main');
+    await writeMergeEvidence(repoDir, 'HO-0001');
+    const stored = JSON.parse(await readFile(mergeEvidencePath(repoDir, 'HO-0001'), 'utf8'));
+    await writeAndCommit(repoDir, { 'wiki/handoffs/unrelated-note.md': '# note\n' }, 'add an unrelated record file after the merge-result record was stored');
+
+    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
+    expect(result.data.mergeTreeValidation).toBe('merge_evidence');
+    expect(result.data.validatedTree).toBe(stored.tree);
+  });
+
+  it.skipIf(!BWRAP_FUNCTIONAL)('runs the merge-result validation again when the stored record is red', async () => {
+    await addImplementAndReview('HO-0001', 'HO-0002', 'WK-0001');
+    await createDeliveryBranch(repoDir, 'HO-0001');
+    await writeAndCommit(repoDir, { 'unrelated.ts': 'export const u = 1;\n' }, 'unrelated code change on main');
+    await writeMergeEvidence(repoDir, 'HO-0001', { outcome: 'fail' });
+
+    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
+    const evidence = JSON.parse(await readFile(mergeEvidencePath(repoDir, 'HO-0001'), 'utf8'));
+    expect(evidence.outcome).toBe('pass');
+  }, 60_000);
+
+  it('refuses a text conflict before the branch-head gate runs, even with no stored evidence and an always-failing registered command', async () => {
+    await addImplementAndReview('HO-0001', 'HO-0002', 'WK-0001');
+    await createDeliveryBranch(repoDir, 'HO-0001', { 'dummy.txt': 'from the branch\n' });
+    await rm(evidencePath(repoDir, 'HO-0001'), { force: true });
+    await writeAndCommit(repoDir, { 'dummy.txt': 'from the base\n' }, 'edit the same file on the base');
+    await registerCommand(repoDir, ['bash', '-c', 'exit 1']);
+
+    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error('expected refusal, got ok');
+    expect(result.message).toContain('Merge result of dispatch/HO-0001 into');
+    expect(result.message).toContain('CONFLICT in dummy.txt');
+    expect(result.message).toContain('Nothing was committed');
+  });
+
+  it.skipIf(!BWRAP_FUNCTIONAL)('an override over a red branch head with code on main records merge_validation: null', async () => {
+    await addImplementAndReview('HO-0001', 'HO-0002', 'WK-0001');
+    await createDeliveryBranch(repoDir, 'HO-0001');
+    await registerFailingCommand(repoDir); // a code-path change (wiki/.dispatch/validation.json) after the branch is cut.
+
+    const result = await mergeDelivery({
+      dir: repoDir,
+      handoff_id: 'HO-0001',
+      override: { reason: 'known failure, fix tracked separately', actor: 'operator', surface: 'api' },
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
+    expect(result.data.gate).toBe('override');
+    const record = JSON.parse((await execFile('git', ['show', 'HEAD:wiki/handoffs/HO-0001.merge-override.json'], { cwd: repoDir })).stdout);
+    expect(record.merge_validation).toBeNull();
+  }, 60_000);
+
+  it.skipIf(!BWRAP_FUNCTIONAL)(
+    'an override over a red merge result merges with gate: override, mergeTreeValidation: override, and records the failing merge_validation',
+    async () => {
+      await addImplementAndReview('HO-0001', 'HO-0002', 'WK-0001');
+      await registerCommand(repoDir, ['bash', '-c', '! { [ -e marker-on-main.txt ] && [ -e delivered-file.ts ]; }']);
+      await createDeliveryBranch(repoDir, 'HO-0001'); // adds delivered-file.ts; the branch head's own evidence passes.
+      await writeAndCommit(repoDir, { 'marker-on-main.txt': 'x\n' }, 'add a marker file to main');
+
+      const result = await mergeDelivery({
+        dir: repoDir,
+        handoff_id: 'HO-0001',
+        override: { reason: 'known combination failure, tracked separately', actor: 'operator', surface: 'api' },
+      });
+      expect(result.ok).toBe(true);
+      if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
+      expect(result.data).toMatchObject({ gate: 'override', mergeTreeValidation: 'override', validatedTree: null });
+      const message = (await execFile('git', ['log', '-1', '--format=%B', 'HEAD'], { cwd: repoDir })).stdout;
+      expect(message).toContain('Validated tree: none (override)');
+      const record = JSON.parse((await execFile('git', ['show', 'HEAD:wiki/handoffs/HO-0001.merge-override.json'], { cwd: repoDir })).stdout);
+      expect(record.merge_validation.outcome).toBe('fail');
+      expect(record.merge_validation.tree).toBe(result.data.mergeTree);
+    },
+    60_000,
+  );
 });

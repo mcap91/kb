@@ -86,13 +86,28 @@
  *      from a gated one in history. The result reports `validationSteps`, the
  *      number of steps the evidence holds (0 when no command is registered, which
  *      only happens under an override).
+ *      Right after this branch-head gate, and only when it found no problem: build the merge
+ *      result of the gated sha into main's current head without touching main.
+ *      A fast-forward needs none of this — the delivery's own tree already covers it. Otherwise,
+ *      when the merge result's tree differs from the branch head's own tree in a path outside the
+ *      wiki records, run the same registry against an unreferenced merge commit of that result
+ *      (`evidenceForMergeResult`), reusing a stored pass under the same registry for a
+ *      record-equal tree, never running a registered command twice for one merge. A red or
+ *      unproducible result is an overridable problem exactly like the branch-head's own, joining
+ *      the same list; this gate never fires when the registry is empty (`NO_VALIDATION_REGISTRY`
+ *      stays the branch-head gate's own code) or when a real text conflict already refused the
+ *      merge result before any validation ran.
  *   8. Records: the override record and the judgments record are committed; the judgments
  *      record is also committed — carrying `slices_not_required`, even with no review
  *      findings — whenever the merge leaves a row out (`slicesNotRequired` not empty).
- *   9. The merge succeeds (fast-forward or a real merge) with no conflict —
- *      a failing merge is aborted and surfaced to the operator with git's
- *      output and the record files already committed. The merge names the
- *      gated sha, never the branch name.
+ *   9. The merge succeeds — a fast-forward, or `git merge --ff-only` to a commit built with
+ *      `commit-tree` on the merge result validated above — with no conflict; a conflict between
+ *      the branch and main is caught earlier, before any record is committed, never here. Right
+ *      before main moves, the code paths between the validated tree and the commit main would
+ *      move to must be empty: a change outside the wiki records that landed on main while the
+ *      merge was checked refuses instead of moving main to an unvalidated tree. A failing merge
+ *      is refused and surfaced to the operator with git's output and the record files already
+ *      committed. The merge names the gated sha, never the branch name.
  *  10. After the merge succeeds and the merged branches are deleted: each work item with a
  *      `statusWrites` row is re-checked for uncommitted edits, then has `done` written into
  *      each such row's cell (`setSliceStatus`) and committed in one commit. A failure here
@@ -100,12 +115,12 @@
  *      a failure — the merge already happened — and is reported in the result's
  *      `sliceStatus.error`; no dispatch gate reads `done` from these cells either way.
  *
- * Only after step 9 passes is the delivery branch deleted. Git behavior
- * relied on here (plain non-fast-forward `git merge <branch>` with no `-m`
- * completes without invoking an interactive editor when spawned with no TTY;
- * `git branch -d` succeeds immediately after the branch that authored it has
- * just been merged) was captured against a real repo via `execFile`, not
- * assumed.
+ * Only after step 9 passes is the delivery branch deleted. Git behavior relied on here (a
+ * fast-forward, or `git merge --ff-only` to a commit built with `commit-tree`, lands cleanly with
+ * no interactive editor invoked when spawned with no TTY, and refuses outright — no `MERGE_HEAD`,
+ * working tree unchanged — the instant main is no longer a descendant of that commit's own first
+ * parent; `git branch -d` succeeds immediately after the branch that authored it has just been
+ * merged) was captured against a real repo via `execFile`, not assumed.
  */
 import { execFile as execFileCb } from 'node:child_process';
 import { readFile, rename, rm, writeFile } from 'node:fs/promises';
@@ -119,6 +134,7 @@ import { commitPaths, hostPathRoots, redactHostPaths } from './commit-artifacts.
 import {
   DISPATCH_COMMIT_SUBJECT,
   latestDeliveredRun,
+  trialMerge,
   undeliveredSlices,
   walkChain,
   type ChainMember,
@@ -128,8 +144,17 @@ import { type Handoff } from './ho.js';
 import { commitExists, parseResponseDocFrontmatter, readChainReviews } from './chain-reviews.js';
 import type { DispatchResult } from './errors.js';
 import { ok, fail } from './errors.js';
-import { evidenceForDelivery, validationGateRefusal, type ValidationEvidence } from './host-validation.js';
-import { loadValidationRegistry } from './repo-config.js';
+import {
+  codePathsBetween,
+  evidenceForDelivery,
+  evidenceForMergeResult,
+  mergeResultGateRefusal,
+  validationGateRefusal,
+  type MergeValidationEvidence,
+  type ValidationEvidence,
+  type ValidationStepResult,
+} from './host-validation.js';
+import { loadValidationRegistry, validationRegistryFingerprint } from './repo-config.js';
 import { FINDING_SEVERITIES } from './recovery-block.js';
 
 const execFile = promisify(execFileCb);
@@ -181,6 +206,12 @@ export interface MergeDeliveryResult {
   gate: 'evidence' | 'override';
   /** The sha that was merged — the evidence sha (or the branch head under an override with no evidence). */
   mergedSha: string;
+  /** The merge result's own tree (T) — the delivery's own tree for a fast-forward. */
+  mergeTree: string;
+  /** The tree a passing run actually covers (V); `null` when an override record was committed. */
+  validatedTree: string | null;
+  /** Which evidence covers `mergeTree`: the branch head's own (fast-forward or a record-equal merge), a merge-result run, or an override. */
+  mergeTreeValidation: 'branch_evidence' | 'merge_evidence' | 'override';
   /** Repo-relative path of the committed override provenance record; set only when `gate` is `override`. */
   overrideRecord?: string;
   /** Judgments recorded for the chain's review findings; all zero when no review has findings. */
@@ -603,6 +634,266 @@ async function checkValidationEvidence(
   return ok({ sha: evidence.delivery_sha, evidence, reviewedRun: runId, problems, code: 'ADMISSION_FAILED' });
 }
 
+/** `true` when `a` is an ancestor of (or equal to) `b`; a `merge-base --is-ancestor` exit other than 0 or 1 is a failure, never read as "not an ancestor". */
+async function isAncestorOf(dir: string, a: string, b: string): Promise<DispatchResult<boolean>> {
+  try {
+    await execFile('git', ['merge-base', '--is-ancestor', a, b], { cwd: dir });
+    return ok(true);
+  } catch (err) {
+    if ((err as { code?: unknown }).code === 1) return ok(false);
+    return fail('ADMISSION_FAILED', `Failed to compare ${a} and ${b} in ${dir}: ${gitOutput(err)}`, err);
+  }
+}
+
+/**
+ * Trial-merges `branchSha` into `head` (`trialMerge`, never a second runner of `git merge-tree`) and
+ * refuses exactly as point 3 of `mergeDelivery`'s header says on a conflict or a `trialMerge`
+ * failure — the same text whether `head` is the pre-gate probe's own head or H itself, so a branch
+ * that cannot merge with main is refused identically wherever this runs. No override applies to
+ * either refusal, and nothing is committed by the time either can fire.
+ */
+async function trialMergeResultOrRefuse(dir: string, branchName: string, head: string, branchSha: string): Promise<DispatchResult<{ tree: string }>> {
+  const head12 = head.slice(0, 12);
+  const trial = await trialMerge(dir, head, branchSha);
+  if (!trial.ok) {
+    return fail(
+      'ADMISSION_FAILED',
+      `Merge result of ${branchName} into ${head12} could not be built: ${trial.message} Nothing was committed and the working tree is unchanged. Surface to the operator.`,
+      trial,
+    );
+  }
+  if (trial.data.conflicts.length > 0) {
+    return fail(
+      'ADMISSION_FAILED',
+      `Merge result of ${branchName} into ${head12} could not be built: CONFLICT in ${trial.data.conflicts.join(', ')}. Nothing was committed and the working tree is unchanged. Surface to the operator.`,
+      { conflicts: trial.data.conflicts },
+    );
+  }
+  return ok({ tree: trial.data.tree });
+}
+
+/**
+ * Facts about the merge result of `branchSha` into main's current head (points 2-6 above):
+ * its tree (T), whether it is a fast-forward, what evidence covers it, and (when a run was due and
+ * ran) the evidence itself. `due` is true only when a merge-result run actually happened; `problems`
+ * joins `ValidationGate.problems` in `mergeDelivery` (the two are never both non-empty: this gate's
+ * own run is skipped whenever the branch-head gate already found a problem). `validatedTree` (V) is
+ * set here whenever it is known without an override; `mergeDelivery` sets `V = tree` itself when an
+ * override is used.
+ */
+interface MergeResultGate {
+  /** H, main's head read right after the branch-head gate. */
+  targetSha: string;
+  fastForward: boolean;
+  /** T. */
+  tree: string;
+  /** M, the unreferenced merge commit built to validate a real, non-record-equal merge; null otherwise. */
+  mergeSha: string | null;
+  validationType: 'branch_evidence' | 'merge_evidence';
+  /** True only when a merge-result validation run actually happened (whether reused or fresh). */
+  due: boolean;
+  evidence: MergeValidationEvidence | null;
+  /** V, when known without an override (fast-forward, record-equal, or a passing merge-result run). */
+  validatedTree: string | null;
+  /** 0 or 1 entries: a red or unproducible merge-result run. */
+  problems: string[];
+  /** Set when `problems` holds a "could not be produced" entry — the cause text alone, for `mergeResultGateRefusal`. */
+  cause: string | null;
+  /** merge-base of H and S; null when that command itself failed. */
+  mergeBaseSha: string | null;
+}
+
+/**
+ * Builds the merge-result gate (points 2-6 above). Returns a refusal directly for every
+ * unconditional problem points 2 and 3 describe (branch already merged, a merge-base lookup
+ * failure, a text conflict, or a `trialMerge`/`commit-tree` failure) — none of these take an
+ * override, and nothing is committed yet when they fire. `branchHeadClean` is `gate.problems.length
+ * === 0` from the branch-head gate; the merge-result run (point 6) happens only when it is true,
+ * the merge is real and not record-equal with the branch head's own tree, and the registry (reloaded
+ * here) still has at least one command.
+ */
+async function buildMergeResultGate(opts: {
+  dir: string;
+  handoffId: string;
+  branchName: string;
+  branchSha: string;
+  branchHeadClean: boolean;
+  reviewedRun: string | null;
+}): Promise<DispatchResult<MergeResultGate>> {
+  const { dir, handoffId, branchName, branchSha: S } = opts;
+
+  let H: string;
+  try {
+    H = (await execFile('git', ['rev-parse', 'HEAD'], { cwd: dir })).stdout.trim();
+  } catch (err) {
+    return fail('ADMISSION_FAILED', `Failed to read main's head in ${dir}.`, err);
+  }
+  const h12 = H.slice(0, 12);
+
+  // Point 2: shape.
+  const sAncestorOfH = await isAncestorOf(dir, S, H);
+  if (!sAncestorOfH.ok) return sAncestorOfH;
+  if (sAncestorOfH.data) {
+    return fail('ADMISSION_FAILED', `${branchName} is already merged into ${h12}; nothing was committed.`);
+  }
+  const hAncestorOfS = await isAncestorOf(dir, H, S);
+  if (!hAncestorOfS.ok) return hAncestorOfS;
+
+  const notDue = (tree: string, mergeSha: string | null, validationType: MergeResultGate['validationType'], validatedTree: string | null): MergeResultGate => ({
+    targetSha: H,
+    fastForward: validationType === 'branch_evidence' && mergeSha === null && validatedTree === tree,
+    tree,
+    mergeSha,
+    validationType,
+    due: false,
+    evidence: null,
+    validatedTree,
+    problems: [],
+    cause: null,
+    mergeBaseSha: null,
+  });
+
+  let tree: string;
+  if (hAncestorOfS.data) {
+    // Fast-forward: T is S's own tree.
+    try {
+      tree = (await execFile('git', ['rev-parse', `${S}^{tree}`], { cwd: dir })).stdout.trim();
+    } catch (err) {
+      return fail('ADMISSION_FAILED', `Failed to resolve the tree of ${S} in ${dir}.`, err);
+    }
+    return ok(notDue(tree, null, 'branch_evidence', tree));
+  }
+
+  // Point 3: the merge result. Point 3 also says "Point 3 still checks again on H, because main
+  // can move while the gate runs" — this is that second check (the first ran as the pre-gate probe,
+  // right before the branch-head gate, on main's head at that earlier moment).
+  const trial = await trialMergeResultOrRefuse(dir, branchName, H, S);
+  if (!trial.ok) return trial;
+  tree = trial.data.tree;
+
+  // Point 4: what covers T.
+  let sTree: string;
+  try {
+    sTree = (await execFile('git', ['rev-parse', `${S}^{tree}`], { cwd: dir })).stdout.trim();
+  } catch (err) {
+    return fail('ADMISSION_FAILED', `Failed to resolve the tree of ${S} in ${dir}.`, err);
+  }
+  const diffFromBranch = await codePathsBetween(dir, sTree, tree);
+  if (!diffFromBranch.ok) {
+    return fail(
+      'ADMISSION_FAILED',
+      `Failed to compare the merge result of ${branchName} into ${h12} with ${S}'s own tree: ${diffFromBranch.message}`,
+      diffFromBranch,
+    );
+  }
+  if (diffFromBranch.data.length === 0) {
+    // Record-equal: the branch head's own evidence covers T; nothing runs.
+    return ok(notDue(tree, null, 'branch_evidence', sTree));
+  }
+
+  // Real merge, not record-equal: build M (never set as a ref; validated below, point 6).
+  let mergeSha: string;
+  try {
+    const { stdout } = await execFile('git', ['commit-tree', tree, '-p', H, '-p', S, '-m', `Merge commit '${S}'`], { cwd: dir });
+    mergeSha = stdout.trim();
+  } catch (err) {
+    return fail(
+      'ADMISSION_FAILED',
+      `Merge result of ${branchName} into ${h12} could not be built: ${gitOutput(err)} Nothing was committed and the working tree is unchanged. Surface to the operator.`,
+      err,
+    );
+  }
+
+  // Point 6: the run happens only when the branch-head gate found no problem of its own.
+  if (!opts.branchHeadClean) {
+    return ok(notDue(tree, mergeSha, 'merge_evidence', null));
+  }
+
+  const registry = await loadValidationRegistry(dir);
+  if (!registry.ok) return registry;
+  if (registry.data === null || registry.data.commands.length === 0) {
+    // Only reachable in principle if the registry changed since the branch-head gate loaded it;
+    // the branch-head gate already refuses NO_VALIDATION_REGISTRY on an empty one.
+    return ok(notDue(tree, mergeSha, 'merge_evidence', null));
+  }
+  if (opts.reviewedRun === null) {
+    return fail('ADMISSION_FAILED', `${handoffId} has no delivered run to hold merge-result validation evidence.`);
+  }
+
+  let mergeBaseSha: string | null;
+  try {
+    const { stdout } = await execFile('git', ['merge-base', H, S], { cwd: dir });
+    mergeBaseSha = stdout.trim();
+  } catch {
+    mergeBaseSha = null;
+  }
+
+  const produced = await evidenceForMergeResult({
+    dir,
+    handoffId,
+    runId: opts.reviewedRun,
+    targetSha: H,
+    deliverySha: S,
+    mergeSha,
+    tree,
+    registry: registry.data,
+  });
+  if (!produced.ok) {
+    return ok({
+      targetSha: H,
+      fastForward: false,
+      tree,
+      mergeSha,
+      validationType: 'merge_evidence',
+      due: true,
+      evidence: null,
+      validatedTree: null,
+      problems: [`host validation of the merge result could not be produced: ${produced.message}`],
+      cause: produced.message,
+      mergeBaseSha,
+    });
+  }
+  const evidence = produced.data;
+  if (evidence.outcome !== 'pass') {
+    const steps = [...(evidence.setup === null ? [] : [evidence.setup]), ...evidence.commands];
+    const failed = steps.filter((s) => s.result === 'fail').map((s) => s.name);
+    return ok({
+      targetSha: H,
+      fastForward: false,
+      tree,
+      mergeSha,
+      validationType: 'merge_evidence',
+      due: true,
+      evidence,
+      validatedTree: null,
+      problems: [`host validation of the merge result failed (${failed.join(', ')})`],
+      cause: null,
+      mergeBaseSha,
+    });
+  }
+  return ok({
+    targetSha: H,
+    fastForward: false,
+    tree,
+    mergeSha,
+    validationType: 'merge_evidence',
+    due: true,
+    evidence,
+    validatedTree: evidence.tree,
+    problems: [],
+    cause: null,
+    mergeBaseSha,
+  });
+}
+
+/** The "record files already committed" clause shared by every refusal after a record has been committed. */
+function committedRecordsText(overrideRecord: string | undefined, judgmentsRecord: string | undefined): string {
+  const recorded = [overrideRecord, judgmentsRecord].filter((r): r is string => r !== undefined);
+  return recorded.length > 0
+    ? `Record files already committed: ${recorded.join(', ')}.`
+    : 'No record file was committed.';
+}
+
 /**
  * Write a JSON record under `wiki/handoffs/` and commit it (in whichever repo holds the wiki)
  * before the merge. Fail-closed: if the record cannot be committed, the file is removed and the
@@ -627,13 +918,26 @@ async function commitRecord(dir: string, relativePath: string, label: string, re
   return ok(relativePath);
 }
 
-/** The override provenance record (A2 R8), committed before the merge. */
+/** `[setup, ...commands]` rendered in the shape both the override record's `evidence` and `merge_validation` fields use. */
+function stepResultsForRecord(steps: readonly (ValidationStepResult | null)[]): { name: string | undefined; result: string | undefined; exit_code: number | null | undefined; timed_out: boolean | undefined }[] {
+  return steps
+    .filter((c): c is ValidationStepResult => c !== null)
+    .map((c) => ({ name: c.name, result: c.result, exit_code: c.exit_code, timed_out: c.timed_out }));
+}
+
+/**
+ * The override provenance record (A2 R8), committed before the merge. `problems` and `mergeGate`
+ * carry the combined branch-head + merge-result facts (point 10 above); `merge_validation` is
+ * `null` when no merge-result run was due.
+ */
 function commitOverrideRecord(
   dir: string,
   handoffId: string,
   reviewId: string,
   override: MergeOverride,
   gate: ValidationGate,
+  problems: readonly string[],
+  mergeGate: MergeResultGate,
 ): Promise<DispatchResult<string>> {
   const record = {
     schema_version: 1,
@@ -645,17 +949,28 @@ function commitOverrideRecord(
     actor: override.actor,
     actor_authenticated: false,
     surface: override.surface,
-    problems: gate.problems,
+    problems,
     evidence:
       gate.evidence === null
         ? null
         : {
             outcome: gate.evidence.outcome,
             registry_fingerprint: gate.evidence.registry_fingerprint,
-            results: [gate.evidence.setup, ...gate.evidence.commands]
-              .filter((c) => c !== null)
-              .map((c) => ({ name: c?.name, result: c?.result, exit_code: c?.exit_code, timed_out: c?.timed_out })),
+            results: stepResultsForRecord([gate.evidence.setup, ...gate.evidence.commands]),
           },
+    merge_validation: !mergeGate.due
+      ? null
+      : {
+          tree: mergeGate.tree,
+          target_sha: mergeGate.targetSha,
+          merge_sha: mergeGate.evidence?.merge_sha ?? mergeGate.mergeSha,
+          outcome: mergeGate.evidence === null ? 'not_run' : mergeGate.evidence.outcome,
+          results:
+            mergeGate.evidence === null
+              ? []
+              : stepResultsForRecord([mergeGate.evidence.setup, ...mergeGate.evidence.commands]),
+          ...(mergeGate.evidence === null ? { problem: mergeGate.cause ?? mergeGate.problems[0] } : {}),
+        },
     recorded_at: new Date().toISOString(),
   };
   return commitRecord(
@@ -1050,12 +1365,41 @@ export async function mergeDelivery(opts: MergeDeliveryOpts): Promise<DispatchRe
   const sliceRecordsCheck = await checkSliceRecordsClean(dir, undelivered.data);
   if (!sliceRecordsCheck.ok) return sliceRecordsCheck;
 
+  // Point 1 (new gate): a conflict probe, right before the branch-head gate can start a
+  // validation run — the probe's own head, read fresh here, is never H (H is read after the
+  // branch-head gate, below). A conflict or a `trialMerge` failure refuses unconditionally, before
+  // any validation step runs and before anything is committed.
+  let probeHead: string;
+  try {
+    probeHead = (await execFile('git', ['rev-parse', 'HEAD'], { cwd: dir })).stdout.trim();
+  } catch (err) {
+    return fail('ADMISSION_FAILED', `Failed to read main's head in ${dir}.`, err);
+  }
+  const probe = await trialMergeResultOrRefuse(dir, branchName, probeHead, branchSha);
+  if (!probe.ok) return probe;
+
   // 5b. Host validation evidence for the head — or an audited override.
   const gateCheck = await checkValidationEvidence(dir, handoff_id, { id: reviewId, run: reviewedRun, sha: reviewedSha }, branchSha);
   if (!gateCheck.ok) return gateCheck;
   const gate = gateCheck.data;
+
+  // The new gate (points 2-6 above): the merge result itself, built without touching main.
+  // H is read here, right after the branch-head gate; Point 3 checks again on H below, because
+  // main can move while the branch-head gate runs.
+  const mergeGateResult = await buildMergeResultGate({
+    dir,
+    handoffId: handoff_id,
+    branchName,
+    branchSha,
+    branchHeadClean: gate.problems.length === 0,
+    reviewedRun: gate.reviewedRun,
+  });
+  if (!mergeGateResult.ok) return mergeGateResult;
+  const mergeGate = mergeGateResult.data;
+  const combinedProblems = [...gate.problems, ...mergeGate.problems];
+
   let overrideRecord: string | undefined;
-  if (gate.problems.length > 0) {
+  if (combinedProblems.length > 0) {
     const override = opts.override;
     if (override === undefined) {
       if (gate.code === 'NO_VALIDATION_REGISTRY') {
@@ -1063,6 +1407,20 @@ export async function mergeDelivery(opts: MergeDeliveryOpts): Promise<DispatchRe
           'NO_VALIDATION_REGISTRY',
           `Host validation gate refused merge of ${branchName}: no validation command is registered in wiki/.dispatch/validation.json (the file is absent or its "commands" list is empty), so no test would run on this delivery. Next step: register a command in wiki/.dispatch/validation.json and call merge-delivery again, or merge with an override (override_reason and override_actor); the override record then shows that no validation step ran. An override needs an explicit operator instruction.`,
           { problems: gate.problems },
+        );
+      }
+      if (mergeGate.problems.length > 0) {
+        return fail(
+          'ADMISSION_FAILED',
+          mergeResultGateRefusal({
+            branch: branchName,
+            targetSha: mergeGate.targetSha,
+            tree: mergeGate.tree,
+            mergeBaseSha: mergeGate.mergeBaseSha,
+            evidence: mergeGate.evidence,
+            cause: mergeGate.cause,
+          }),
+          { problems: mergeGate.problems },
         );
       }
       return fail(
@@ -1074,10 +1432,11 @@ export async function mergeDelivery(opts: MergeDeliveryOpts): Promise<DispatchRe
     if (override.reason.trim() === '' || override.actor.trim() === '') {
       return fail('BAD_RECORD', 'A merge override requires a non-empty reason and actor.');
     }
-    const recorded = await commitOverrideRecord(dir, handoff_id, reviewId, override, gate);
+    const recorded = await commitOverrideRecord(dir, handoff_id, reviewId, override, gate, combinedProblems, mergeGate);
     if (!recorded.ok) return recorded;
     overrideRecord = recorded.data;
   }
+  const overrideUsed = overrideRecord !== undefined;
 
   // 5c. The judgments are on record before the merge, like an override — also committed, with
   // reviews: [], when the merge leaves a row out (slicesNotRequired not empty) but no review has findings.
@@ -1101,11 +1460,120 @@ export async function mergeDelivery(opts: MergeDeliveryOpts): Promise<DispatchRe
     judgmentsRecord = recorded.data;
   }
 
-  // 6. Merge the gated sha — fast-forward if possible, a real merge if needed, abort + refuse on failure.
+  // Point 7: unless an override record was committed, the registry must not have changed while
+  // the merge was checked, judged against whichever evidence covers the merge result.
+  if (!overrideUsed) {
+    const coveringFingerprint =
+      mergeGate.validationType === 'merge_evidence' ? mergeGate.evidence!.registry_fingerprint : gate.evidence!.registry_fingerprint;
+    const reloaded = await loadValidationRegistry(dir);
+    const committedNote = committedRecordsText(overrideRecord, judgmentsRecord);
+    if (!reloaded.ok) {
+      return fail(
+        'ADMISSION_FAILED',
+        `The validation registry could not be reloaded while the merge of ${branchName} was checked: ${reloaded.message} Nothing was merged. ${committedNote} Next step: call merge-delivery again, which validates under the new registry.`,
+        reloaded,
+      );
+    }
+    const newFingerprint = validationRegistryFingerprint(reloaded.data);
+    if (newFingerprint !== coveringFingerprint) {
+      return fail(
+        'ADMISSION_FAILED',
+        `The validation registry changed while the merge of ${branchName} was checked (it was ${coveringFingerprint}, is now ${newFingerprint}). Nothing was merged. ${committedNote} Next step: call merge-delivery again, which validates under the new registry.`,
+        { coveringFingerprint, newFingerprint },
+      );
+    }
+  }
+
+  // V, the validated tree: under an override, the tree the override was given for (T); otherwise
+  // the tree a passing run actually covers, already resolved by `buildMergeResultGate` (non-null
+  // here since `combinedProblems` was empty whenever no override was needed).
+  const validatedTreeInternal: string = overrideUsed ? mergeGate.tree : mergeGate.validatedTree!;
+
+  // Point 8: move main only to a commit whose tree a passing run covers, up to wiki record files.
+  let h1: string;
   try {
-    await execFile('git', ['merge', gate.sha], { cwd: dir });
+    h1 = (await execFile('git', ['rev-parse', 'HEAD'], { cwd: dir })).stdout.trim();
   } catch (err) {
-    // A merge that failed before it started leaves no MERGE_HEAD (exit 1) and nothing to abort.
+    return fail('ADMISSION_FAILED', `Failed to read main's head in ${dir} before moving it.`, err);
+  }
+  const h1_12 = h1.slice(0, 12);
+  const targetSha12 = mergeGate.targetSha.slice(0, 12);
+  const committedNote = committedRecordsText(overrideRecord, judgmentsRecord);
+
+  const branchAlreadyMerged = await isAncestorOf(dir, branchSha, h1);
+  if (!branchAlreadyMerged.ok) return branchAlreadyMerged;
+  if (branchAlreadyMerged.data) {
+    return fail('ADMISSION_FAILED', `${branchName} is already merged into ${h1_12}; nothing was merged. ${committedNote}`);
+  }
+
+  let targetToMerge: string;
+  if (h1 === mergeGate.targetSha && mergeGate.fastForward) {
+    targetToMerge = branchSha;
+  } else {
+    let fTree: string;
+    if (h1 === mergeGate.targetSha) {
+      fTree = mergeGate.tree;
+    } else {
+      const retrial = await trialMerge(dir, h1, branchSha);
+      if (!retrial.ok) {
+        return fail(
+          'ADMISSION_FAILED',
+          `Main moved from ${targetSha12} to ${h1_12} while the merge of ${branchName} was checked, and the merge on the new head could not be built: ${retrial.message} Nothing was merged. ${committedNote} Next step: call merge-delivery again.`,
+          retrial,
+        );
+      }
+      if (retrial.data.conflicts.length > 0) {
+        return fail(
+          'ADMISSION_FAILED',
+          `Main moved from ${targetSha12} to ${h1_12} while the merge of ${branchName} was checked, and the merge on the new head could not be built: CONFLICT in ${retrial.data.conflicts.join(', ')}. Nothing was merged. ${committedNote} Next step: call merge-delivery again.`,
+          { conflicts: retrial.data.conflicts },
+        );
+      }
+      fTree = retrial.data.tree;
+    }
+
+    let builtCommit: string;
+    try {
+      const message = overrideUsed
+        ? `Merge commit '${branchSha}'\n\nValidated tree: none (override)`
+        : `Merge commit '${branchSha}'\n\nValidated tree: ${validatedTreeInternal}`;
+      const { stdout } = await execFile('git', ['commit-tree', fTree, '-p', h1, '-p', branchSha, '-m', message], { cwd: dir });
+      builtCommit = stdout.trim();
+    } catch (err) {
+      return fail(
+        'ADMISSION_FAILED',
+        `Main moved from ${targetSha12} to ${h1_12} while the merge of ${branchName} was checked, and the merge on the new head could not be built: ${gitOutput(err)} Nothing was merged. ${committedNote} Next step: call merge-delivery again.`,
+        err,
+      );
+    }
+
+    const diff = await codePathsBetween(dir, validatedTreeInternal, fTree);
+    if (!diff.ok) {
+      return fail(
+        'ADMISSION_FAILED',
+        `Failed to compare the validated tree with the merge of ${branchName} onto ${h1_12}: ${diff.message} Nothing was merged. ${committedNote}`,
+        diff,
+      );
+    }
+    if (diff.data.length > 0) {
+      const listed = diff.data.slice(0, 10).join(', ');
+      const more = diff.data.length > 10 ? ` and ${diff.data.length - 10} more` : '';
+      return fail(
+        'ADMISSION_FAILED',
+        `Main moved from ${targetSha12} to ${h1_12} while the merge of ${branchName} was checked, with changes outside the wiki records: ${listed}${more}. Nothing was merged. ${committedNote} Next step: call merge-delivery again; it validates the new merge result.`,
+        { paths: diff.data },
+      );
+    }
+
+    targetToMerge = builtCommit;
+  }
+
+  // 6/9. The merge itself — a fast-forward, or `git merge --ff-only` to the commit built above —
+  // abort + refuse on failure.
+  try {
+    await execFile('git', ['merge', '--ff-only', targetToMerge], { cwd: dir });
+  } catch (err) {
+    // `git merge --ff-only` either succeeds or refuses outright; it never leaves a MERGE_HEAD to abort.
     let started = true;
     try {
       await execFile('git', ['rev-parse', '-q', '--verify', 'MERGE_HEAD'], { cwd: dir });
@@ -1123,9 +1591,16 @@ export async function mergeDelivery(opts: MergeDeliveryOpts): Promise<DispatchRe
     }
     const recorded = [overrideRecord, judgmentsRecord].filter((r) => r !== undefined);
     const committed = recorded.length > 0 ? `Record files already committed before the merge: ${recorded.join(', ')}.` : 'No record file was committed before the merge.';
+    let movedNote = '';
+    try {
+      const nowHead = (await execFile('git', ['rev-parse', 'HEAD'], { cwd: dir })).stdout.trim();
+      if (nowHead !== h1) movedNote = ' Main moved during the merge; call merge-delivery again.';
+    } catch {
+      // Best-effort note only; the refusal below still fires either way.
+    }
     return fail(
       'ADMISSION_FAILED',
-      `git merge of ${branchName} failed: ${gitOutput(err)}. ${aborted} ${committed} Surface to the operator.`,
+      `git merge of ${branchName} failed: ${gitOutput(err)}. ${aborted} ${committed} Surface to the operator.${movedNote}`,
       err,
     );
   }
@@ -1152,8 +1627,11 @@ export async function mergeDelivery(opts: MergeDeliveryOpts): Promise<DispatchRe
     reviewId,
     reviewOutcome: outcome,
     verdict,
-    gate: overrideRecord === undefined ? 'evidence' : 'override',
-    mergedSha: gate.sha,
+    gate: overrideUsed ? 'override' : 'evidence',
+    mergedSha: branchSha,
+    mergeTree: mergeGate.tree,
+    validatedTree: overrideUsed ? null : validatedTreeInternal,
+    mergeTreeValidation: overrideUsed ? 'override' : mergeGate.validationType,
     judgments: {
       total: allJudged.length,
       fix: allJudged.filter((f) => f.judgment === 'fix').length,

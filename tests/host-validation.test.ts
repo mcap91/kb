@@ -27,8 +27,12 @@ import { deriveReview } from '../packages/dispatch-core/src/derive-review.js';
 import { mergeDelivery } from '../packages/dispatch-core/src/merge-delivery.js';
 import {
   JAIL_HERMETICITY_TEACHING_SENTENCE,
+  MERGE_VALIDATION_EVIDENCE_FILE,
   VALIDATION_EVIDENCE_FILE,
+  codePathsBetween,
   evidenceForDelivery,
+  evidenceForMergeResult,
+  readMergeValidationEvidence,
   readValidationEvidence,
   renderValidationEvidence,
   runHostValidation,
@@ -460,6 +464,162 @@ describe.skipIf(!BWRAP_FUNCTIONAL)('runHostValidation (WK-0294) — real bwrap',
       if (!result.ok) return;
       expect(result.data).toMatchObject({ delivery_sha: deliverySha, outcome: 'pass' });
       expect(JSON.parse(await readFile(path, 'utf8'))).toEqual(result.data);
+    });
+  });
+
+  // Why: the merge-result gate runs the registry against an unreferenced merge commit,
+  // keyed by its tree for reuse, through the same stale-handling helper evidenceForDelivery uses.
+  describe('evidenceForMergeResult / codePathsBetween', () => {
+    /** A real merge of `theirsFiles` (committed on a side branch cut from the current HEAD) with
+     * `oursFiles` (committed on the current branch): the facts a merge-result run needs. */
+    async function buildMergeResult(
+      oursFiles: Record<string, string>,
+      theirsFiles: Record<string, string>,
+    ): Promise<{ targetSha: string; deliverySha: string; mergeSha: string; tree: string }> {
+      const initial = git(repo, 'rev-parse', 'HEAD');
+      git(repo, 'checkout', '-q', '-b', `side-${randomUUID()}`, initial);
+      for (const [path, content] of Object.entries(theirsFiles)) await writeFile(join(repo, path), content);
+      git(repo, 'add', '-A');
+      git(repo, 'commit', '-q', '-m', 'side delivery');
+      const deliverySha = git(repo, 'rev-parse', 'HEAD');
+      git(repo, 'checkout', '-q', '-');
+      for (const [path, content] of Object.entries(oursFiles)) await writeFile(join(repo, path), content);
+      git(repo, 'add', '-A');
+      git(repo, 'commit', '-q', '-m', 'main change');
+      const targetSha = git(repo, 'rev-parse', 'HEAD');
+      const tree = git(repo, 'merge-tree', '--write-tree', targetSha, deliverySha).split('\n')[0]!.trim();
+      const mergeSha = git(repo, 'commit-tree', tree, '-p', targetSha, '-p', deliverySha, '-m', `Merge commit '${deliverySha}'`);
+      return { targetSha, deliverySha, mergeSha, tree };
+    }
+
+    const mergeOpts = (facts: { targetSha: string; deliverySha: string; mergeSha: string; tree: string }, reg: ValidationRegistry) => ({
+      dir: repo,
+      handoffId: HANDOFF_ID,
+      runId: RUN_ID,
+      ...facts,
+      registry: reg,
+    });
+
+    it('runs the registry against the merge commit and writes merge-validation-evidence.json', async () => {
+      const facts = await buildMergeResult({ 'ours.txt': 'ours\n' }, { 'theirs.txt': 'theirs\n' });
+      const reg = registry({ commands: [{ name: 'both', argv: ['bash', '-c', 'test -f ours.txt && test -f theirs.txt'], timeout_ms: 30_000 }] });
+      const result = await evidenceForMergeResult(mergeOpts(facts, reg));
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.data).toMatchObject({
+        schema_version: 1,
+        handoff_id: HANDOFF_ID,
+        run_id: RUN_ID,
+        target_sha: facts.targetSha,
+        delivery_sha: facts.deliverySha,
+        merge_sha: facts.mergeSha,
+        tree: facts.tree,
+        outcome: 'pass',
+      });
+      const path = join(repo, '.agent-runs', 'runs', HANDOFF_ID, RUN_ID, MERGE_VALIDATION_EVIDENCE_FILE);
+      const read = await readMergeValidationEvidence(path);
+      expect(read).toEqual({ ok: true, data: result.data });
+    });
+
+    it('records a baseline on target_sha (never a merge-base) when the merge result is red', async () => {
+      const facts = await buildMergeResult({ 'ours.txt': 'ours\n' }, { 'theirs.txt': 'theirs\n' });
+      const reg = registry({ commands: [{ name: 'fails', argv: ['bash', '-c', 'exit 1'], timeout_ms: 30_000 }] });
+      const result = await evidenceForMergeResult(mergeOpts(facts, reg));
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.data.outcome).toBe('fail');
+      expect(result.data.baseline).toMatchObject({ status: 'ran', base_sha: facts.targetSha });
+    });
+
+    it('reuses a stored passing record for a record-equal tree without spawning the jail again', async () => {
+      const facts = await buildMergeResult({ 'ours.txt': 'ours\n' }, { 'theirs.txt': 'theirs\n' });
+      const reg = registry({ commands: [{ name: 'ok', argv: ['bash', '-c', 'exit 0'], timeout_ms: 30_000 }] });
+      const first = await evidenceForMergeResult(mergeOpts(facts, reg));
+      expect(first.ok).toBe(true);
+      const spy = vi.spyOn(spawnIsolatedModule, 'spawnIsolated');
+      try {
+        const second = await evidenceForMergeResult(mergeOpts(facts, reg));
+        expect(second.ok).toBe(true);
+        if (!first.ok || !second.ok) return;
+        expect(second.data.started_at).toBe(first.data.started_at);
+        expect(spy).not.toHaveBeenCalled();
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it('runs again when the stored record is red, and when the registry fingerprint differs', async () => {
+      const facts = await buildMergeResult({ 'ours.txt': 'ours\n' }, { 'theirs.txt': 'theirs\n' });
+      const red = registry({ commands: [{ name: 'fails', argv: ['bash', '-c', 'exit 1'], timeout_ms: 30_000 }] });
+      const first = await evidenceForMergeResult(mergeOpts(facts, red));
+      expect(first.ok).toBe(true);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      const second = await evidenceForMergeResult(mergeOpts(facts, red));
+      expect(second.ok).toBe(true);
+      if (!first.ok || !second.ok) return;
+      expect(second.data.started_at).not.toBe(first.data.started_at);
+
+      const changed = registry({ commands: [{ name: 'fails', argv: ['bash', '-c', 'exit 1 # changed'], timeout_ms: 30_000 }] });
+      const third = await evidenceForMergeResult(mergeOpts(facts, changed));
+      expect(third.ok).toBe(true);
+      if (!third.ok) return;
+      expect(third.data.registry_fingerprint).toBe(validationRegistryFingerprint(changed));
+    });
+
+    it('drops record paths except wiki/.dispatch/, and fails on a bad ref', async () => {
+      await mkdir(join(repo, 'wiki', 'handoffs'), { recursive: true });
+      await mkdir(join(repo, 'wiki', '.dispatch'), { recursive: true });
+      await writeFile(join(repo, 'wiki', 'handoffs', 'note.md'), 'note\n');
+      await writeFile(join(repo, 'wiki', '.dispatch', 'other.json'), '{}\n');
+      await writeFile(join(repo, 'code.ts'), 'export const x = 1;\n');
+      git(repo, 'add', '-A');
+      git(repo, 'commit', '-q', '-m', 'mixed paths');
+      const after = git(repo, 'rev-parse', 'HEAD');
+      const before = git(repo, 'rev-parse', 'HEAD~1');
+
+      const diff = await codePathsBetween(repo, before, after);
+      expect(diff.ok).toBe(true);
+      if (!diff.ok) return;
+      expect(diff.data.sort()).toEqual(['code.ts', 'wiki/.dispatch/other.json']);
+
+      const bad = await codePathsBetween(repo, before, 'not-a-ref');
+      expect(bad.ok).toBe(false);
+    });
+
+    // Why: evidenceForDelivery and evidenceForMergeResult share one stale-
+    // handling helper, written once; pinned by the identical warning shape both emit for a stored
+    // record that fails to parse.
+    it('evidenceForDelivery and evidenceForMergeResult share the same stale-record warning shape', async () => {
+      deliverySha = await deliver({ 'ok.sh': 'echo hi\n' });
+      const deliveryPath = join(repo, '.agent-runs', 'runs', HANDOFF_ID, RUN_ID, VALIDATION_EVIDENCE_FILE);
+      await mkdir(join(deliveryPath, '..'), { recursive: true });
+      await writeFile(deliveryPath, '{ not json');
+      const warnings: string[] = [];
+      const spy = vi.spyOn(process.stderr, 'write').mockImplementation((chunk: unknown) => {
+        warnings.push(String(chunk));
+        return true;
+      });
+      try {
+        const reg = registry({ commands: [{ name: 'ok', argv: ['bash', 'ok.sh'], timeout_ms: 30_000 }] });
+        await evidenceForDelivery({ dir: repo, handoffId: HANDOFF_ID, runId: RUN_ID, deliveryBranch: `dispatch/${HANDOFF_ID}`, deliverySha, registry: reg });
+        const afterDelivery = [...warnings];
+        warnings.length = 0;
+
+        const facts = await buildMergeResult({ 'ours.txt': 'ours\n' }, { 'theirs.txt': 'theirs\n' });
+        const mergePath = join(repo, '.agent-runs', 'runs', HANDOFF_ID, RUN_ID, MERGE_VALIDATION_EVIDENCE_FILE);
+        await mkdir(join(mergePath, '..'), { recursive: true });
+        await writeFile(mergePath, '{ not json');
+        await evidenceForMergeResult(mergeOpts(facts, reg));
+        const afterMerge = [...warnings];
+
+        const prefix = 'warning: stored evidence is stale, running the validation again: ';
+        const deliveryStale = afterDelivery.filter((w) => w.includes(prefix));
+        const mergeStale = afterMerge.filter((w) => w.includes(prefix));
+        expect(deliveryStale).toHaveLength(1);
+        expect(mergeStale).toHaveLength(1);
+      } finally {
+        spy.mockRestore();
+      }
     });
   });
 
