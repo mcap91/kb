@@ -11,8 +11,9 @@ the full suite in parallel everywhere it runs, from one setting.
 The worker count lives once, in the suite's own config file. Never in a handoff, never in a registered
 validation command's `argv` or `env` (`wiki/.dispatch/validation.json`), never in a CI file. The host
 runs each registered command's `argv` as written, directly and not through a shell, and kb adds no
-flags; the worker, the host validation and CI run the same suite, so a value in the suite config reaches
-every runner and a value anywhere else reaches one.
+flags; the host's registered validation, the merge-result run, the hand run after a merge, CI where the
+repository has it, and a worker whose task names the full suite all run the same suite, so a value in the
+suite config reaches every runner of the full suite and a value anywhere else reaches one.
 
 ## Suite runs in a build chain
 
@@ -61,7 +62,8 @@ no full suite of its own while builds fill the host.
   ```
 
 - `--maxprocesses` is the cap on the number of workers.
-- The cap: half the host's vCPUs (4 on an 8-vCPU host), the value the lane rule above sets.
+- The cap: the lane rule above sets it, the host's vCPUs divided by the number of full suites that run at
+  once (4 on 8 vCPUs with two suites at once, 4 on 16 vCPUs with four).
 - Gotcha: the cap also limits an explicit `-n`. With the cap at 4, `pytest -n 6` still runs 4 workers.
   To run more workers, change the cap (see "When the suite is slow again" below).
 - Gotcha: `--pdb` disables the workers by itself; a debugging run with `--pdb` runs serial with no
@@ -71,8 +73,7 @@ no full suite of its own while builds fill the host.
 ## vitest and jest
 
 Vitest runs tests in parallel by default. For jest or any other runner the one-setting rule holds: put
-the worker count in that runner's own config file, and cap it for the same reason (two suites share the
-host).
+the worker count in that runner's own config file, and cap it by the lane rule above.
 
 ## Parallel-safe tests
 

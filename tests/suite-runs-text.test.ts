@@ -87,18 +87,46 @@ describe('point 1: contract/parallel_tests.md and its docs/ copy', () => {
     expect(parallelTestsCollapsed).toContain('a session runs no full suite of its own while builds fill the host');
   });
 
-  // Why: the pytest recipe's cap line must take its value from the lane rule, and the old
-  // "two suites share the host" reason on that line must be gone.
-  it('ties the pytest cap to the lane rule and drops the old two-suite reason from that line', () => {
-    expect(parallelTestsCollapsed).toContain('The cap: half the host\'s vCPUs (4 on an 8-vCPU host), the value the lane rule above sets.');
-    expect(parallelTestsCollapsed).not.toContain(
-      "Two suites often share the host at once, the host's registered validation and a session's or worker's own run",
-    );
+  // Why: the pytest recipe's cap line must take its value from the lane rule alone, and the old
+  // "two suites share the host" reason and the "half the host's vCPUs" rule must both be gone.
+  it('ties the pytest cap to the lane rule alone and drops the old two-suite reason and "half the host" rule from that line', () => {
+    for (const text of [parallelTestsCollapsed, collapsed('docs/parallel_tests.md')]) {
+      expect(text).toContain(
+        'The cap: the lane rule above sets it, the host\'s vCPUs divided by the number of full suites that run at once (4 on 8 vCPUs with two suites at once, 4 on 16 vCPUs with four).',
+      );
+      expect(text).not.toContain(
+        "Two suites often share the host at once, the host's registered validation and a session's or worker's own run",
+      );
+      expect(text.toLowerCase()).not.toContain('half the host');
+    }
   });
 
   // Why: the opening paragraph must no longer claim the worker runs the suite before it delivers.
   it('no longer claims in the opening paragraph that the worker runs the suite before it delivers', () => {
     expect(parallelTestsCollapsed).not.toContain('the worker runs the suite while it edits and before it delivers');
+  });
+
+  // Why (fix-up finding F1, part a): the "One setting" section must no longer claim the worker runs
+  // the full suite; it must still say a value in the suite config reaches every runner of the full
+  // suite and a value anywhere else reaches one, naming the runners of the full suite instead.
+  it('drops "the worker, the host validation and CI run the same suite" and still ties the suite config to every runner of the full suite', () => {
+    for (const text of [parallelTestsCollapsed, collapsed('docs/parallel_tests.md')]) {
+      expect(text).not.toContain('the worker, the host validation and CI run the same suite');
+      expect(text).toContain(
+        "the host's registered validation, the merge-result run, the hand run after a merge, CI where the repository has it, and a worker whose task names the full suite all run the same suite, so a value in the suite config reaches every runner of the full suite and a value anywhere else reaches one.",
+      );
+    }
+  });
+
+  // Why (fix-up finding F1, part b): the "vitest and jest" section must cap the worker count by the
+  // lane rule, not by the old "two suites share the host" reason.
+  it('caps the vitest/jest worker count by the lane rule, not by "two suites share the host"', () => {
+    for (const text of [parallelTestsCollapsed, collapsed('docs/parallel_tests.md')]) {
+      expect(text).not.toContain('two suites share the host');
+      expect(text).toContain(
+        "put the worker count in that runner's own config file, and cap it by the lane rule above.",
+      );
+    }
   });
 
   // Why: the acceptance criterion requires the two copies to be byte-identical, and the test-visible
