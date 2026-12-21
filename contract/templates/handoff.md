@@ -11,7 +11,7 @@ credentials: []
 data_mounts: []
 read_first: []
 acceptance: []
-validation: ["npm run typecheck && npm test"]
+validation: ["npm test -- path/to/file.test.ts"]
 status: draft
 created: "{{date}}"
 updated: "{{date}}"

@@ -8,4 +8,6 @@ If implementing your task requires fixing a pre-existing bug inside write_scope 
 
 Use the environment named in the task's `vars` field. Do not create, modify, or install new environments (conda, mamba, venv, virtualenv). If the task requires an environment that is not provided, stop and end your final message stating exactly what you needed and why you stopped.
 
+Run the validation commands your task names; run the repository's full test suite only when your task names it. The host runs the registered validation on your delivery.
+
 Do not run `git add`/`git commit` — `.git` is read-only; dispatch captures and commits your changes after you finish.

@@ -128,6 +128,8 @@ export const REFERENCE = [
   '',
   '**Fix-up after a review** (the fix-up HO of the loop): state each fix as a property of the whole branch with the command that proves it. Restate every standing property of the tests the fix-up touches. A fix-up is generated with `wk` + `slice` and carries the slice row\'s write scope; one that must touch a file outside the row needs the row widened first. `create-handoff` builds a fix-up only on the end of the work item\'s chain, and refuses a fourth fix-up on one chain (`FIXUP_LIMIT`).',
   '',
+  '**Fix-up after a red host validation:** its `fixup_context` names the failing steps, the failing test names and the command that runs those tests. Read them from the delivery\'s `validation-evidence.json` in the run directory (`.agent-runs/runs/<handoff>/<run>/`), in each failed step\'s `stdout_tail` and `stderr_tail`; the response doc\'s `Host validation:` line names the failed steps only.',
+  '',
   '**Fix-up routing** (on non-delivered implement outcomes): read the `kind` code from the `kb-dispatch-recovery.v1` block in the response doc.',
   '',
   '- `scope_insufficient` + fix-up budget remaining → widen write_scope/data_mounts/export_mounts, re-dispatch (same base_ref)',

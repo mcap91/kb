@@ -1613,8 +1613,12 @@ review-driven or not: at most three; past that, the orchestrator stops and repor
 because the slice or the spec is wrong. `create-handoff` enforces this itself: it builds a fix-up only on
 the work item's chain end and refuses a fourth with `FIXUP_LIMIT`, naming the existing fix-ups and the
 limit (`MAX_FIXUPS_PER_CHAIN`, work-item-chain.ts).
-Red tests: send a fix-up, or report. An override of red or missing test evidence needs an explicit
-operator instruction. The orchestrator does not ask the operator to approve a fix-up.
+Red tests: send a fix-up, or report. A fix-up's `fixup_context` names the failing steps, the failing
+test names and the command that runs those tests; read them from the delivery's `validation-evidence.json`
+in the run directory (`.agent-runs/runs/<handoff>/<run>/`), in each failed step's `stdout_tail` and
+`stderr_tail` — the response doc's `Host validation:` line names the failed steps only. An override of red
+or missing test evidence needs an explicit operator instruction. The orchestrator does not ask the
+operator to approve a fix-up.
 
 ## Refusal Codes
 
