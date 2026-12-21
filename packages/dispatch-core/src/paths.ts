@@ -1,4 +1,5 @@
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 // ---------------------------------------------------------------------------
 // Operator config directory
@@ -56,6 +57,18 @@ export function getConfigDir(): string {
 // ---------------------------------------------------------------------------
 // Repo runtime directories
 // ---------------------------------------------------------------------------
+
+const PATHS_MODULE_DIR = dirname(fileURLToPath(import.meta.url));
+
+/**
+ * Resolve kb's own checkout root (the directory containing `contract/`), from this
+ * module's own location (`packages/dispatch-core/src/paths.ts`). The three pre-existing
+ * copies of this resolution (pipeline.ts, create-handoff.ts, capture.ts) each compute it
+ * from their own `import.meta.url` and are unaffected by this helper.
+ */
+export function getKbRoot(): string {
+  return resolve(PATHS_MODULE_DIR, '..', '..', '..');
+}
 
 /**
  * Resolve the review bundle directory for a given review id.

@@ -60,7 +60,12 @@ export {
   getConfigDir,
   getReviewDir,
   getRunDir,
+  getKbRoot,
 } from './paths.js';
+
+// Agent framing files (contract/agents/<name>/prompt.md)
+export type { AgentFile } from './agent-files.js';
+export { loadAgentFile } from './agent-files.js';
 
 // Run state (shared v1/v2 seam). NOTE: `TerminalRunStatus` is intentionally NOT re-exported here
 // under its own name — `types-background.ts` already exports a structurally identical

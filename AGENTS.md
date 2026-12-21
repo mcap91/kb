@@ -228,6 +228,7 @@ kb/
     graph-explore/   Deterministic code-first graph extraction
   contract/
     manifest.json    Record type definitions, field schemas, enum values
+    agents/          Per-agent-role worker framing files (contract/agents/<name>/prompt.md)
     templates/       Record templates (issue, initiative, decision, source, area, handoff)
     bootstrap/       Bootstrap surface docs (schema.md, conventions.md, index.md)
     schema.md        Contract schema reference

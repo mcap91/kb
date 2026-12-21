@@ -14,6 +14,7 @@ import { join } from 'node:path';
 
 import type { DispatchResult } from './errors.js';
 import { ok } from './errors.js';
+import { loadAgentFile } from './agent-files.js';
 import type { Handoff } from './ho.js';
 import type { StagedReviewEvidence } from './host-validation.js';
 import type { BackendFamily } from './repo-config.js';
@@ -22,6 +23,8 @@ export interface AssembledPrompt {
   text: string;
   /** Rough char/4 estimate — not a tokenizer call (spec §7.13 context-budget gate is Wave 3). */
   tokenEstimate: number;
+  /** The implement worker's framing file, set in the implement mode only. */
+  agentFile?: { path: string; sha256: string };
 }
 
 // New v2 error code produced by this module; will be merged into the shared
@@ -142,23 +145,6 @@ interface ModeParts {
   responseFormat: string;
 }
 
-const IMPLEMENT_FRAMING =
-  'Execute the spec exactly. You have NO unratified decisions to make outside the decision ' +
-  'space granted in the task below. If you encounter a missing decision, stop and end your ' +
-  'final message stating exactly what you needed and why you stopped — do not make judgment ' +
-  'calls.\n\n' +
-  'If implementing your task requires fixing a pre-existing bug inside write_scope that ' +
-  'directly blocks your objective, one targeted fix with a note in your response is ' +
-  'acceptable. If you need more than one corrective change to code unrelated to your ' +
-  'objective, stop — end your final message stating the root cause and exactly what you ' +
-  'needed, rather than patching forward.\n\n' +
-  "Use the environment named in the task's `vars` field. Do not create, modify, or install " +
-  'new environments (conda, mamba, venv, virtualenv). If the task requires an environment ' +
-  'that is not provided, stop and end your final message stating exactly what you needed and ' +
-  'why you stopped.\n\n' +
-  'Do not run `git add`/`git commit` — `.git` is read-only; dispatch captures and commits ' +
-  'your changes after you finish.';
-
 const WORKER_RECOVERY_FIELDS = {
   schema_version: 'kb-dispatch-recovery.v1',
   reported_role: 'worker',
@@ -241,13 +227,18 @@ const SIMPLE_RESPONSE_FORMAT =
 
 const CODE_REVIEW_RESPONSE_FORMAT = reviewerRecoveryFormat('reviewer');
 
-/** Mode framings are subagent profiles (posture), never guardrails — s6-rulings.md ruling 2. */
-function getModeParts(handoff: Handoff, opts: AssembleOpts): ModeParts {
+/**
+ * Mode framings are subagent profiles (posture), never guardrails — s6-rulings.md ruling 2.
+ * `implementFraming` is the implement worker's framing body, pre-loaded by `assemblePrompt`
+ * from `contract/agents/implement/prompt.md` (loadAgentFile) — defined whenever
+ * `handoff.mode === 'implement'`, and unused otherwise.
+ */
+function getModeParts(handoff: Handoff, opts: AssembleOpts, implementFraming?: string): ModeParts {
   switch (handoff.mode) {
     case 'implement':
       return {
         introLine: 'You are a coding agent executing a handoff task.',
-        framing: IMPLEMENT_FRAMING,
+        framing: implementFraming as string,
         includeWriteScope: true,
         includeAcceptance: true,
         includeValidation: true,
@@ -370,7 +361,16 @@ export async function assemblePrompt(
     return fail(`Failed to read handoff markdown for context: ${hoPath}`, err);
   }
 
-  const modeParts = getModeParts(handoff, opts);
+  let implementFraming: string | undefined;
+  let agentFile: { path: string; sha256: string } | undefined;
+  if (handoff.mode === 'implement') {
+    const loaded = await loadAgentFile('implement');
+    if (!loaded.ok) return loaded;
+    implementFraming = loaded.data.body;
+    agentFile = { path: loaded.data.path, sha256: loaded.data.sha256 };
+  }
+
+  const modeParts = getModeParts(handoff, opts, implementFraming);
 
   const sections: string[] = [
     modeParts.introLine,
@@ -455,5 +455,5 @@ export async function assemblePrompt(
   sections.push(modeParts.responseFormat);
 
   const text = sections.join('\n\n');
-  return ok({ text, tokenEstimate: Math.ceil(text.length / 4) });
+  return ok({ text, tokenEstimate: Math.ceil(text.length / 4), agentFile });
 }
