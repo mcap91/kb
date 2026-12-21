@@ -91,6 +91,15 @@ describe('slices contract text', () => {
     expect(templateText).not.toContain('merge units');
   });
 
+  // Why: every stop-list case must reach the operator through the escalation statement, through the overseer
+  // when one is present, and the operator alone decides whether a stopped work item is planned again.
+  it('routes every stop-list case to the operator through the escalation statement, and the operator decides whether the work item is planned again', () => {
+    const normalized = orchestratorText.replace(/\s+/g, ' ');
+    expect(normalized).toContain('wiki/templates/escalation.md');
+    expect(normalized).toContain('through the overseer when one is present');
+    expect(normalized).toContain('The operator, not you, decides whether the work item is planned again.');
+  });
+
   // Why: the planner must state the work-item standard once, after the slice-size sentence, directly before "## Each decision".
   it('carries the work-item standard once, after the slice-size sentence, directly before "## Each decision"', () => {
     expect(countOccurrences(plannerText, WORK_ITEM_STANDARD)).toBe(1);

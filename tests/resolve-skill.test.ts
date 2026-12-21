@@ -100,6 +100,13 @@ describe('contract/skills/resolve/SKILL.md - limit case', () => {
   });
 });
 
+describe('contract/skills/resolve/SKILL.md - step 2 search line', () => {
+  it('quotes the template\'s third line as it now reads, and drops the old quote', () => {
+    expect(skillText).toContain('what was searched or tried, and what was found');
+    expect(skillText).not.toContain('what was searched, and what was found');
+  });
+});
+
 describe('contract/templates/escalation.md', () => {
   it('keeps six lines, an unchanged first line, "searched or tried" on the third line, and "plan it again" on the options line', () => {
     const lines = escalationText.split('\n').filter((line) => line.length > 0);
