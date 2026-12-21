@@ -222,15 +222,25 @@ kb then keeps for per-repository settings (today `wiki/.wiki-contract.json`).
 
 ## Resolutions Rules
 
-These two rules run on every WK's optional "## Resolutions" body table. No table is the
-common case and draws neither diagnostic.
+These rules run on every WK's optional "## Resolutions" body table. No table is the
+common case and draws no diagnostic.
+
+### RESOLUTIONS_TABLE_INVALID (error)
+
+A WK's "## Resolutions" section is present but its table is malformed (header mismatch,
+or a row with the wrong cell count).
 
 ### RESOLUTIONS_INVALID_VALUE (error)
 
 A "## Resolutions" row's `cold check` cell is outside its closed value set (`pending`,
 `pass`, `amended`, `fail`, `n/a`); or is `n/a` on a row whose `choice` is not `unresolved`;
-or is `pending` on a row whose `choice` is `unresolved`. `pending` and `n/a` each pair with
-exactly one `choice` value and never the other's.
+or is `pending` on a row whose `choice` is `unresolved`. `n/a` is valid only when `choice`
+is `unresolved`; `pending` is valid with any `choice` except `unresolved`.
+
+### RESOLUTIONS_ROW_NUMBERING (error)
+
+A "## Resolutions" row's `#` cell is not an integer, or the column has a gap or a
+duplicate across 1..n.
 
 ### RESOLUTIONS_COLD_CHECK_PENDING (warning, status-scoped, dispatch layer only)
 

@@ -88,6 +88,33 @@ describe('RESOLUTIONS_COLD_CHECK_PENDING and pending\'s interaction with RESOLUT
     expect(diags).toEqual([]);
   });
 
+  it('contract/lint.md\'s Resolutions Rules section names every RESOLUTIONS_* code lint.ts emits', () => {
+    const lintMd = fs.readFileSync(path.join(__dirname, '..', 'contract', 'lint.md'), 'utf8');
+    const start = lintMd.indexOf('## Resolutions Rules');
+    expect(start).toBeGreaterThanOrEqual(0);
+    const rest = lintMd.slice(start + '## Resolutions Rules'.length);
+    const nextHeadingMatch = rest.match(/^## /m);
+    const section = nextHeadingMatch
+      ? rest.slice(0, nextHeadingMatch.index)
+      : rest;
+
+    const lintTs = fs.readFileSync(
+      path.join(__dirname, '..', 'packages', 'wiki-core', 'src', 'lint.ts'),
+      'utf8',
+    );
+    const codes = new Set<string>();
+    for (const m of lintTs.matchAll(/'(RESOLUTIONS_[A-Z_]+)'/g)) {
+      codes.add(m[1]);
+    }
+    expect(codes.size).toBeGreaterThanOrEqual(4);
+
+    for (const code of codes) {
+      expect(section).toContain(code);
+    }
+    expect(section).not.toContain('These two rules');
+    expect(section).not.toContain('exactly one `choice` value');
+  });
+
   it('a pending row whose choice is unresolved is an error, not a warning, and runs with or without the dispatch layer', async () => {
     const withDispatch = await repo(true);
     wk(withDispatch.dir, 'WK-0001', 'pending', 'todo', 'unresolved');
