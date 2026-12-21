@@ -14,9 +14,9 @@ import {
 } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { BwrapProbeResult, Handoff, V2HandoffMode } from '@kb/dispatch-core';
-import { assemblePrompt, parseHandoffContent } from '@kb/dispatch-core';
+import { assemblePrompt, getKbRoot, parseHandoffContent } from '@kb/dispatch-core';
 import * as spawnIsolatedModule from '../packages/dispatch-core/src/spawn-isolated.js';
 import * as cloneModule from '../packages/dispatch-core/src/clone.js';
 import * as loginKeeperModule from '../packages/dispatch-core/src/login-keeper.js';
@@ -4516,4 +4516,120 @@ Test context body.
       expect(result.data.text).toContain('Do not look for a kb MCP server or kb CLI');
     },
   );
+});
+
+// ---------------------------------------------------------------------------
+// pipeline.ts — WK-0449 s2: each implement run records which agent framing
+// file it used, and its hash; other modes record neither field.
+// ---------------------------------------------------------------------------
+
+describe('pipeline.ts — response doc records the implement agent file + hash (WK-0449 s2, mocked spawnIsolated)', () => {
+  let savedHome: string | undefined;
+  let testHome: string | undefined;
+
+  beforeEach(async () => {
+    savedHome = process.env.HOME;
+    testHome = await makeTempDir('kb-dispatch-home-');
+    await mkdir(join(testHome, '.claude'), { recursive: true });
+    await writeFile(
+      join(testHome, '.claude', '.credentials.json'),
+      JSON.stringify({ claudeAiOauth: { accessToken: 'planted-claude-access-0123456789' } }),
+      'utf8',
+    );
+    process.env.HOME = testHome;
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    if (savedHome === undefined) delete process.env.HOME;
+    else process.env.HOME = savedHome;
+    if (testHome) await rm(testHome, { recursive: true, force: true });
+    testHome = undefined;
+  });
+
+  it('an implement run\'s response doc carries agent_file and agent_file_sha256, the latter equal to the SHA-256 of contract/agents/implement/prompt.md', async () => {
+    const repoRoot = await setupTimeoutRepo();
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    vi.spyOn(spawnIsolatedModule, 'spawnIsolated').mockImplementation(async (plan, spawnOpts) => {
+      await mkdir(join(plan.cwd, 'src'), { recursive: true });
+      await writeFile(join(plan.cwd, 'src', 'new.ts'), 'export const x = 1;\n', 'utf8');
+      if (spawnOpts?.stdoutLogPath) {
+        await writeFile(
+          spawnOpts.stdoutLogPath,
+          JSON.stringify({ result: 'Added src/new.ts.', is_error: false, num_turns: 1 }),
+          'utf8',
+        );
+      }
+      return dispatchOk({
+        stdout: '',
+        stderr: '',
+        exitCode: 0,
+        signal: null,
+        truncated: false,
+        timedOut: false,
+        streamDrainTimedOut: false,
+      });
+    });
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+      });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.data.delivery.status).toBe('delivered');
+
+      const promptBytes = await readFile(join(getKbRoot(), 'contract', 'agents', 'implement', 'prompt.md'));
+      const expectedSha = createHash('sha256').update(promptBytes).digest('hex');
+
+      const responseContent = await readFile(result.data.responsePath, 'utf8');
+      expect(responseContent).toContain('agent_file: contract/agents/implement/prompt.md');
+      expect(responseContent).toContain(`agent_file_sha256: ${expectedSha}`);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('a code_review run\'s response doc carries neither agent_file nor agent_file_sha256', async () => {
+    const repoRoot = await setupTimeoutRepo({ mode: 'code_review', writeScope: [] });
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    vi.spyOn(spawnIsolatedModule, 'spawnIsolated').mockImplementation(async (_plan, spawnOpts) => {
+      if (spawnOpts?.stdoutLogPath) {
+        await writeFile(
+          spawnOpts.stdoutLogPath,
+          JSON.stringify({ result: 'Looks good; no blocking findings.', is_error: false, num_turns: 1 }),
+          'utf8',
+        );
+      }
+      return dispatchOk({
+        stdout: '',
+        stderr: '',
+        exitCode: 0,
+        signal: null,
+        truncated: false,
+        timedOut: false,
+        streamDrainTimedOut: false,
+      });
+    });
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+      });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+
+      const responseContent = await readFile(result.data.responsePath, 'utf8');
+      expect(responseContent).not.toContain('agent_file:');
+      expect(responseContent).not.toContain('agent_file_sha256:');
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
 });

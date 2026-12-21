@@ -790,6 +790,13 @@ export interface CaptureOpts {
    * still typecheck.
    */
   claudeReportedModels?: string[];
+  /**
+   * The implement worker's framing file (`assemble.ts`'s `assemblePrompt`
+   * result's own `agentFile`) — set only for `implement` runs; absent for
+   * every other mode, which then render neither `agent_file` nor
+   * `agent_file_sha256` in the frontmatter below.
+   */
+  agentFile?: { path: string; sha256: string };
 }
 
 export interface CaptureResult {
@@ -1275,6 +1282,10 @@ export async function writeResponseDoc(opts: CaptureOpts): Promise<DispatchResul
     ...(opts.startedAt ? [`started_at: ${opts.startedAt}`] : []),
     `completed_at: ${new Date().toISOString()}`,
   ];
+  if (opts.agentFile) {
+    frontmatterLines.push(`agent_file: ${opts.agentFile.path}`);
+    frontmatterLines.push(`agent_file_sha256: ${opts.agentFile.sha256}`);
+  }
   if (opts.compaction && opts.compaction.total > 0) {
     frontmatterLines.push(`compaction_total: ${opts.compaction.total}`);
     frontmatterLines.push(`compaction_succeeded: ${opts.compaction.succeeded}`);
