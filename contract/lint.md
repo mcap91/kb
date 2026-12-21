@@ -220,6 +220,27 @@ per-repository setting. When a repository that uses kb asks for another value, o
 rules a different bound, the number becomes a per-repository setting instead, read from the file
 kb then keeps for per-repository settings (today `wiki/.wiki-contract.json`).
 
+## Resolutions Rules
+
+These two rules run on every WK's optional "## Resolutions" body table. No table is the
+common case and draws neither diagnostic.
+
+### RESOLUTIONS_INVALID_VALUE (error)
+
+A "## Resolutions" row's `cold check` cell is outside its closed value set (`pending`,
+`pass`, `amended`, `fail`, `n/a`); or is `n/a` on a row whose `choice` is not `unresolved`;
+or is `pending` on a row whose `choice` is `unresolved`. `pending` and `n/a` each pair with
+exactly one `choice` value and never the other's.
+
+### RESOLUTIONS_COLD_CHECK_PENDING (warning, status-scoped, dispatch layer only)
+
+Scoped the same way as the Slices rules above: only in a repo with the dispatch layer set
+up, and only on a WK whose `status` is `todo`, `in_progress`, `blocked`, or `review`.
+`inbox`, `parked`, and closed statuses are exempt, as is any repo without the dispatch
+layer. Fires once per "## Resolutions" row whose `cold check` is `pending`, naming the row:
+a seat never cold-checks its own choice, so a pending row needs its launcher's cold check
+to settle it before a build starts.
+
 ## Chain Doc Rule (planning layer only)
 
 This rule runs only in a repo with the planning layer active, and only when

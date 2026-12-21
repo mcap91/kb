@@ -85,11 +85,19 @@
  *                                     section is present but its table is malformed
  *                                     (header mismatch or a row with the wrong cell count)
  *   - RESOLUTIONS_INVALID_VALUE     — (error, WK, WK-0212) a "## Resolutions" row's
- *                                     `cold check` cell is outside its closed value set,
- *                                     or is `n/a` when `choice` is not `unresolved`
+ *                                     `cold check` cell is outside its closed value set
+ *                                     (`pending`/`pass`/`amended`/`fail`/`n/a`), or is
+ *                                     `n/a` when `choice` is not `unresolved`, or is
+ *                                     `pending` when `choice` is `unresolved`
  *   - RESOLUTIONS_ROW_NUMBERING     — (error, WK, WK-0212) a "## Resolutions" row's `#`
  *                                     cell is not an integer, or the column has a gap
  *                                     or duplicate across 1..n
+ *   - RESOLUTIONS_COLD_CHECK_PENDING — (warning, WK, status-scoped, dispatch layer only)
+ *                                     a todo/in_progress/blocked/review WK has a
+ *                                     "## Resolutions" row whose `cold check` is
+ *                                     `pending`; one warning per such row, naming the
+ *                                     row, since the launcher's cold check must settle
+ *                                     it before a build starts
  *   - AC_MISSING                    — (error, WK, status-scoped, WK-0197, presence
  *                                     check only per the 2026-10-30 operator ruling) an
  *                                     open WK (todo/in_progress/review/blocked) has no
@@ -1310,6 +1318,27 @@ export async function lint(opts: LintOpts): Promise<Result<LintResult>> {
               code: 'RESOLUTIONS_INVALID_VALUE',
               message: `Resolutions row "${row.num}" cold check is "n/a" but choice is "${row.choice}"; "n/a" is only valid when choice is "unresolved"`,
               severity: 'error',
+            });
+          } else if (row.coldCheck === 'pending' && row.choice === 'unresolved') {
+            diagnostics.push({
+              file: rec.relPath,
+              code: 'RESOLUTIONS_INVALID_VALUE',
+              message: `Resolutions row "${row.num}" cold check is "pending" but choice is "unresolved"; "pending" is never valid when choice is "unresolved"`,
+              severity: 'error',
+            });
+          } else if (
+            row.coldCheck === 'pending' &&
+            dispatchLayer &&
+            SLICE_OPEN_STATUSES.includes(String(fm['status']))
+          ) {
+            // Rule: RESOLUTIONS_COLD_CHECK_PENDING — dispatch layer only, status-scoped:
+            // the launcher's cold check, not the seat's own, must settle a pending row
+            // before a build starts.
+            diagnostics.push({
+              file: rec.relPath,
+              code: 'RESOLUTIONS_COLD_CHECK_PENDING',
+              message: `Resolutions row "${row.num}" cold check is "pending"; the launcher's cold check must settle this row before a build starts`,
+              severity: 'warning',
             });
           }
         }

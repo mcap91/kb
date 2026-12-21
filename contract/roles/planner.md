@@ -51,14 +51,16 @@ One row per question:
 Copy the header exactly; kb lint rejects any other spelling.
 
 - `#`: the next integer after the last row (first row is 1). Never renumber or edit old rows.
+  The one later edit is a `pending` cold check cell, set by whoever ran the check.
 - `date`: `YYYY-MM-DD`.
 - `seat`: your session id, only if it already appears in your context (your prompt or a message from
   the launcher). Do not run a command to find it. If it does not appear, leave the cell empty.
   Never guess a role or seat.
 - `searched`: where you searched, with citations.
-- `cold check`: `pass`, `amended`, or `fail`. Use `n/a` only when `choice` is `unresolved`
-  (no evidence found). A choice that failed two checks is `fail`; say "escalated" in `reason`.
-  Write `cold check` values and `unresolved` bare, without backticks.
+- `cold check`: `pending`, `pass`, `amended`, or `fail`. Use `n/a` only when `choice` is
+  `unresolved` (no evidence found); `pending` is never valid when `choice` is `unresolved`.
+  A choice that failed two checks is `fail`; say "escalated" in `reason`. Write `cold check`
+  values and `unresolved` bare, without backticks.
 - A row for an operator-only question has `choice` `unresolved` and says "escalated" in
   `reason`.
 - Write a literal `|` inside a cell as `\|`.

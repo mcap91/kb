@@ -112,7 +112,8 @@ _what the second slice builds_
 
 <!--
 Optional "## Resolutions" body table (WK-0212). Append-only: add a row per decision,
-never edit or delete an existing row. Header is fixed. Column guidance:
+never edit or delete an existing row. The one later edit is a `pending` cold check
+cell, set by whoever ran the check. Header is fixed. Column guidance:
   seat       — who filled this row in (interactive orchestrator or overseer)
   question   — what needed deciding
   searched   — where the seat searched (wiki/rules/code/web), with citations
@@ -121,7 +122,8 @@ never edit or delete an existing row. Header is fixed. Column guidance:
   choice     — what was decided; "unresolved" when no evidence was found
   reason     — why; also where an escalation is recorded, never inferred from a cold
                check failure
-  cold check — pass | amended | fail | n/a; `n/a` only when choice is "unresolved"
+  cold check — pending | pass | amended | fail | n/a; `n/a` only when choice is
+               "unresolved"; `pending` is never valid when choice is "unresolved"
 The `#` column runs 1..n with no gaps or duplicates.
 
 ## Resolutions

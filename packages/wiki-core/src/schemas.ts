@@ -177,7 +177,7 @@ export const hardeningCheckSchema = z.enum([
 export const hardeningVerdictSchema = z.enum(['pass', 'fail', 'n/a']);
 
 /** Closed value set for a "## Resolutions" row's `cold check` column (WK-0212 Scope); `n/a` is valid only when `choice` is `unresolved` — enforced by lint, not here. */
-export const resolutionColdCheckSchema = z.enum(['pass', 'amended', 'fail', 'n/a']);
+export const resolutionColdCheckSchema = z.enum(['pending', 'pass', 'amended', 'fail', 'n/a']);
 
 /**
  * One row of a WK's optional `## Hardening` body table (WK-0212). `check`, `verdict`

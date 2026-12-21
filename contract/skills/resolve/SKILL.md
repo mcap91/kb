@@ -45,7 +45,7 @@ Search until the answer is clear. The order is your choice; skip what cannot hel
   and the repo's own rules file, `AGENTS.md` / `CLAUDE.md`, and accepted decisions. A rule that
   answers the question ends the search. When rules leave a tie, the simplest option with the
   smallest blast radius wins.
-- **Code** — read it. For a broad sweep, use a read-only explore subagent.
+- **Code** — read it. For a broad sweep, run a kb-dispatch `explore_code` handoff.
 - **Reference systems** — any comparable codebase or catalog the repo names as a
   reference. Check what it does for the same problem.
 - **Web** — only when the answer depends on external facts (library behavior, versions,
@@ -53,19 +53,19 @@ Search until the answer is clear. The order is your choice; skip what cannot hel
 
 Every claim carries a citation: `file:line`, a record id, or a URL. Each citation names one
 file that exists; write two files as two citations. A slash-joined pair such as
-`AGENTS.md/CLAUDE.md` and a glob such as `wiki/**/*.md` are not citations. Subagent prompts
-state the question, the output fields you need, and "cite every claim". Subagents are
-read-only. Budget: at most four search subagents.
+`AGENTS.md/CLAUDE.md` and a glob such as `wiki/**/*.md` are not citations. A search handoff's
+task states the question, the output fields you need, and "cite every claim". Budget: at most
+four search handoffs.
 
-Invoking `/resolve` is the operator's approval for these read-only subagents and the one in
-step 5; they are not pipeline work, so a rule against spawning subagents does not cover
-them — unless the repo or operator says otherwise, in which case that rule wins. If
-kb-dispatch is installed, run them as kb-dispatch handoffs by default: `explore_code` for
-code, `research` for the web. In-session subagents are the fallback for repos without
-kb-dispatch.
+Search legs that need a separate reader run as kb-dispatch handoffs: `explore_code` for
+code, `research` for the web. Never start an in-session subagent for them in a repository
+with kb-dispatch. In a repository without kb-dispatch, an in-session read-only subagent may
+run them, unless a rule of the repository or of your launcher forbids it; such a rule
+always wins.
 
-/resolve is for host-side interactive seats (planner, interactive orchestrator, overseer);
-jailed workers and the headless orchestrator do not invoke it.
+/resolve is for host-side interactive seats (planner, interactive orchestrator, overseer); a
+headless planner may invoke it too, and follows step 5's headless rule. Jailed workers and
+the headless orchestrator do not invoke it.
 
 ### 4. Choose
 
@@ -74,10 +74,15 @@ reversible option and say that is why.
 
 ### 5. Cold check
 
-Give one fresh read-only subagent only the choice and its evidence — not your reasoning —
-and ask it to refute the choice, citing file:line. Apply its amendments. If it refutes the
-choice, choose again once and check again; if the second check also refutes, the item
-goes to the operator (below).
+You never check your own choice with a reader you steer. A headless seat, launched by
+another session: write `pending` in the row's `cold check` and continue; whoever launched
+you, or the operator, settles the row and writes the cell. A `pending` row stays open until
+someone settles it, and no build starts while it is open. An interactive seat, with the
+operator in session: run the check as one kb-dispatch `redteam` handoff (in a repository
+without kb-dispatch, one fresh read-only subagent), given only the choice and its evidence,
+asked to refute it. Apply its amendments. A refuted choice is chosen again once and checked
+again the same way; for a headless seat, the launcher sends the row back to a planner pass.
+A second refutation goes to the operator.
 
 ### 6. Record
 
@@ -91,14 +96,16 @@ One row per question:
 Copy the header exactly; kb lint rejects any other spelling.
 
 - `#`: the next integer after the last row (first row is 1). Never renumber or edit old rows.
+  The one later edit is a `pending` cold check cell, set by whoever ran the check.
 - `date`: `YYYY-MM-DD`.
 - `seat`: your session id, only if it already appears in your context (your prompt or a message from
   the launcher). Do not run a command to find it. If it does not appear, leave the cell empty.
   Never guess a role or seat.
 - `searched`: where you searched, with citations.
-- `cold check`: `pass`, `amended`, or `fail`. Use `n/a` only when `choice` is `unresolved`
-  (no evidence found). A choice that failed two checks is `fail`; say "escalated" in `reason`.
-  Write `cold check` values and `unresolved` bare, without backticks.
+- `cold check`: `pending`, `pass`, `amended`, or `fail`. Use `n/a` only when `choice` is
+  `unresolved` (no evidence found); `pending` is never valid when `choice` is `unresolved`.
+  A choice that failed two checks is `fail`; say "escalated" in `reason`. Write `cold check`
+  values and `unresolved` bare, without backticks.
 - A row for an operator-only question has `choice` `unresolved` and says "escalated" in
   `reason`.
 - Write a literal `|` inside a cell as `\|`.

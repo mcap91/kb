@@ -82,6 +82,43 @@ describe('contract/skills/resolve/SKILL.md', () => {
   });
 });
 
+describe('contract/skills/resolve/SKILL.md — no in-session subagent with kb-dispatch; a headless seat\'s cold check is pending', () => {
+  const normalized = skillText.replace(/\s+/g, ' ');
+
+  const sentence1 = 'Never start an in-session subagent for them in a repository with kb-dispatch.';
+  const sentence2 =
+    'In a repository without kb-dispatch, an in-session read-only subagent may ' +
+    'run them, unless a rule of the repository or of your launcher forbids it; such a rule ' +
+    'always wins.';
+  const sentence3 =
+    'An interactive seat, with the operator in session: run the check as one kb-dispatch ' +
+    '`redteam` handoff (in a repository without kb-dispatch, one fresh read-only subagent), ' +
+    'given only the choice and its evidence, asked to refute it.';
+
+  it('drops the old in-session-subagent-by-default text', () => {
+    expect(normalized).not.toContain('use a read-only explore subagent');
+    expect(normalized).not.toContain("is the operator's approval");
+    expect(normalized).not.toContain('Subagents are read-only');
+  });
+
+  it('tells a seat never to start an in-session subagent with kb-dispatch, and step 5 to write pending and run the cold check as a kb-dispatch redteam handoff', () => {
+    expect(normalized).toContain('Never start an in-session subagent');
+    expect(normalized).toContain('write `pending`');
+    expect(normalized).toContain('kb-dispatch `redteam` handoff');
+  });
+
+  it('carries "subagent" in exactly the three allowed sentences: cutting them out of the normalized text leaves none', () => {
+    expect(normalized).toContain(sentence1);
+    expect(normalized).toContain(sentence2);
+    expect(normalized).toContain(sentence3);
+    const withoutAllowed = normalized
+      .split(sentence1).join('')
+      .split(sentence2).join('')
+      .split(sentence3).join('');
+    expect(withoutAllowed).not.toContain('subagent');
+  });
+});
+
 describe('contract/roles/planner.md', () => {
   it('directs a stuck planner to run /resolve before escalating, and no longer says it cannot call it itself', () => {
     expect(plannerText).toContain(
