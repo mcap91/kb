@@ -209,7 +209,7 @@ describe.skipIf(!BWRAP_FUNCTIONAL)('runHostValidation (WK-0294) — real bwrap',
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.data.commands[0]).toMatchObject({ timed_out: true, result: 'fail', timeout_ms: 1_000 });
-    // Resolutions row 6: the host's own figures, read from the real OS when the step ended.
+    // The host's own figures, read from the real OS when the step ended.
     expect(result.data.commands[0]?.load_avg_1m).toEqual(expect.any(Number));
     expect(result.data.commands[0]?.cpu_count).toEqual(expect.any(Number));
     expect(result.data.commands[0]?.cpu_count).toBeGreaterThan(0);
@@ -536,7 +536,7 @@ describe.skipIf(!BWRAP_FUNCTIONAL)('runHostValidation (WK-0294) — real bwrap',
       expect(result.data.baseline).toMatchObject({ status: 'ran', base_sha: facts.targetSha });
     });
 
-    // Resolutions row 1: a timeout says nothing about the code, so main's head never runs for it —
+    // A timeout says nothing about the code, so main's head never runs for it —
     // one rule for both second runs (the delivery's own baseline, and this one).
     it('does not run on main\'s head when every failed step of the merge result timed out, and the refusal names the timeout', async () => {
       const facts = await buildMergeResult({ 'ours.txt': 'ours\n' }, { 'theirs.txt': 'theirs\n' });
@@ -772,7 +772,7 @@ describe.skipIf(!BWRAP_FUNCTIONAL)('runHostValidation (WK-0294) — real bwrap',
       expect(summarizeValidation(result.data)).toMatchObject({ baseline: { status: 'not_run' } });
     });
 
-    // Scope point 4 / Resolutions row 1: a timeout claims nothing about the code, so a baseline
+    // A timeout claims nothing about the code, so a baseline
     // that would only double the load never starts for it.
     it('does not run a baseline when every failed step timed out', async () => {
       await commitOnBase({ 't.sh': 'exit 1\n' });
@@ -792,7 +792,7 @@ describe.skipIf(!BWRAP_FUNCTIONAL)('runHostValidation (WK-0294) — real bwrap',
       }
     }, 30_000);
 
-    // Resolutions row 3: a genuine failure still earns its baseline run, which covers the whole
+    // A genuine failure still earns its baseline run, which covers the whole
     // registry; the timed-out step alongside it carries no baseline note of its own.
     it('runs the baseline for a mixed delivery (one failed, one timed out), whose note covers only the failed step', async () => {
       const baseSha = await commitOnBase({ 't.sh': 'exit 1\n', 'hang.sh': 'exit 0\n' });
@@ -820,8 +820,8 @@ describe.skipIf(!BWRAP_FUNCTIONAL)('runHostValidation (WK-0294) — real bwrap',
       });
     }, 30_000);
 
-    // Scope point 5: a timed-out setup reads like a timed-out command, no registered command runs,
-    // and (point 4) no baseline runs either, since its one failed step timed out.
+    // A timed-out setup reads like a timed-out command, no registered command runs,
+    // and no baseline runs either, since its one failed step timed out.
     it('a timed-out setup step runs no registered command and no baseline', async () => {
       deliverySha = await deliver({ 'noop.txt': 'noop\n' });
       const setupTimeout = registry({
@@ -1021,7 +1021,7 @@ describe('renderValidationEvidence teaching sentence (WK-0306, Resolution 1)', (
     expect(rendered).not.toContain(JAIL_HERMETICITY_TEACHING_SENTENCE);
   });
 
-  // Resolutions row 6: a timed-out step's render shows its limit and the host's own figures, and
+  // A timed-out step's render shows its limit and the host's own figures, and
   // carries none of the hermeticity remedy (a timeout is not a test failure).
   it('shows the limit and the host figures for a timed-out command, with no jail hermeticity sentence', () => {
     const rendered = renderValidationEvidence(
@@ -1035,7 +1035,7 @@ describe('renderValidationEvidence teaching sentence (WK-0306, Resolution 1)', (
     expect(rendered).not.toContain(JAIL_HERMETICITY_TEACHING_SENTENCE);
   });
 
-  // Scope point 5: a timed-out setup reads like a timed-out command, and the "no command ran"
+  // A timed-out setup reads like a timed-out command, and the "no command ran"
   // sentence names the timeout, not a failure.
   it('says setup timed out, not failed, when setup is the one that timed out', () => {
     const rendered = renderValidationEvidence(
@@ -1050,7 +1050,7 @@ describe('renderValidationEvidence teaching sentence (WK-0306, Resolution 1)', (
     expect(rendered).not.toContain(JAIL_HERMETICITY_TEACHING_SENTENCE);
   });
 
-  // Scope point 3: a timeout claims nothing about the code, so its step never carries a
+  // A timeout claims nothing about the code, so its step never carries a
   // base-commit comparison, even when a genuine failure alongside it does.
   it('writes no baseline note under a timed-out step, even when a genuine failure alongside it has one', () => {
     const rendered = renderValidationEvidence(
@@ -1115,7 +1115,7 @@ describe('renderValidationEvidence teaching sentence (WK-0306, Resolution 1)', (
       expect(text).not.toContain('fix-up handoff');
     });
 
-    // Scope point 6: a result whose failed steps all timed out never says the delivery introduced
+    // A result whose failed steps all timed out never says the delivery introduced
     // the failure and never names a fix-up — the next step is to call merge-delivery again.
     it('every failed step timed out: names the timeout, the limit, the load and CPU count; no "introduced the failure", no fix-up, no hermeticity sentence', () => {
       const timedOut = step({ name: 'pytest', timed_out: true, timeout_ms: 900_000, load_avg_1m: 3.42, cpu_count: 8, exit_code: null, result: 'fail' });
@@ -1132,7 +1132,7 @@ describe('renderValidationEvidence teaching sentence (WK-0306, Resolution 1)', (
       expect(text.endsWith(OVERRIDE_SENTENCE)).toBe(true);
     });
 
-    // Scope point 6: a failed step keeps its own text; the timed-out step alongside it is named apart.
+    // A failed step keeps its own text; the timed-out step alongside it is named apart.
     it('one failed and one timed out: the failed step keeps its fix-up text, and the timed-out one is named apart', () => {
       const failed = step({ name: 'lint', exit_code: 1, result: 'fail' });
       const timedOut = step({ name: 'pytest', timed_out: true, timeout_ms: 900_000, load_avg_1m: 1, cpu_count: 4, exit_code: null, result: 'fail' });
@@ -1153,7 +1153,7 @@ describe('renderValidationEvidence teaching sentence (WK-0306, Resolution 1)', (
 });
 
 describe('mergeResultGateRefusal timeout text', () => {
-  // Resolutions row 1: the branch head's own run already proved its own commands pass, so when
+  // The branch head's own run already proved its own commands pass, so when
   // the merge result's failed steps all timed out, the refusal reads the way validationGateRefusal
   // does for the same case: no "introduced the failure", no fix-up, no hermeticity sentence.
   it('every failed step of the merge result timed out: names the timeout, the limit, the load and CPU count; no fix-up, no hermeticity sentence', () => {

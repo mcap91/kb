@@ -1460,7 +1460,7 @@ describe('mergeDelivery host validation gate (WK-0294, DEC-0047 A1.2 / A2 R6 R8 
     expect(result.message).toContain(JAIL_HERMETICITY_TEACHING_SENTENCE);
   });
 
-  // Acceptance (Slice s1): the branch-head refusal for a result whose failed steps all timed out
+  // The branch-head refusal for a result whose failed steps all timed out
   // names the timeout, the limit, the host's load and CPU count, says a timeout is not a test
   // failure, and names the gate call again — never "introduced the failure" or a fix-up.
   it.skipIf(!BWRAP_FUNCTIONAL)('refuses a timed-out command without an override, naming the timeout and calling merge-delivery again — never a fix-up', async () => {

@@ -372,4 +372,41 @@ describe('kb-dispatch MCP instructions', () => {
       'is run again once, the same way as when no stored result exists, and the new result decides the call',
     );
   });
+
+  // Why: provenance lives in git history and the wiki records, never in code, comments, docs or tests
+  // (AGENTS.md, "No wiki language outside the wiki").
+  it('contains no planning-record reference in the timeout-handling files', () => {
+    const scannedFiles = [
+      'packages/dispatch-core/src/host-validation.ts',
+      'packages/dispatch-core/src/capture.ts',
+      'packages/dispatch-core/src/merge-delivery.ts',
+      'packages/dispatch-core/src/create-handoff.ts',
+      'packages/dispatch-core/src/recovery-block.ts',
+      'packages/dispatch-mcp/src/create-server.ts',
+      'docs/dispatch-protocol.md',
+      'tests/dispatch-delivery-validation.test.ts',
+      'tests/host-validation.test.ts',
+      'tests/merge-delivery.test.ts',
+      'tests/create-handoff-slice.test.ts',
+      'tests/dispatch-v2-s6a.test.ts',
+    ];
+    const forbiddenPatterns = [
+      /Resolutions? rows? [0-9]/,
+      /Scope points? [0-9]/,
+      /Hardening rows? [0-9]/,
+      /Rulings? rows? [0-9]/,
+      /cold checks?/,
+      /Acceptance \(Slice/,
+      /Point [0-9]+ \//,
+    ];
+    for (const relPath of scannedFiles) {
+      const fullPath = path.join(repoRoot, relPath);
+      const lines = fs.readFileSync(fullPath, 'utf-8').split('\n');
+      lines.forEach((line, index) => {
+        for (const pattern of forbiddenPatterns) {
+          expect(line, `${relPath}:${index + 1} matches ${pattern}`).not.toMatch(pattern);
+        }
+      });
+    }
+  });
 });

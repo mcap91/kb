@@ -1021,7 +1021,7 @@ function describeBaseline(b: HostValidationBaselineSummary | undefined): string 
   return ` Also failing on the base commit: ${b.alsoFailing.join(', ')}.`;
 }
 
-/** Facts only: the limit, and the host's own load average and CPU count when the step ended (Scope point 2). */
+/** Facts only: the limit, and the host's own load average and CPU count when the step ended. */
 function describeTimedOutStep(t: TimedOutStepSummary): string {
   return `${t.name}'s host load average (1 min) was ${t.loadAvg1m} across ${t.cpuCount} CPUs when it ended.`;
 }

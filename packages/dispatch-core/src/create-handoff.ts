@@ -517,7 +517,7 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
       const pathCheck = validationEvidencePath(targetDir, headHoId, runId);
       if (!pathCheck.ok) return pathCheck;
       const stored = await readValidationEvidence(pathCheck.data);
-      // Resolutions row 9, option (a): a stored red for the head is read and never run again,
+      // A stored red for the head is read and never run again,
       // except when every one of its failed steps only timed out — a timeout claims nothing
       // about the code, so it is run again once, the same way as when nothing is stored.
       const storedForHead = stored.ok && stored.data !== null && stored.data.delivery_sha === headSha ? stored.data : null;

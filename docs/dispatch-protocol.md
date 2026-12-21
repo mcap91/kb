@@ -1316,7 +1316,7 @@ merge preconditions); the outcome stays red whatever the baseline says.
 `signal`, `timed_out`, `duration_ms`, `stdout_tail`, `stderr_tail`, `result`, and an overall `outcome`
 (`pass` only when setup and every command passed). A step with `timed_out: true` also carries `timeout_ms`
 (its configured limit), `load_avg_1m` and `cpu_count` — the host's own 1-minute load average and CPU count,
-read when the step ended (Resolutions row 6); a step that only passed or failed by exit code or signal
+read when the step ended; a step that only passed or failed by exit code or signal
 carries none of the three. `schema_version` stays `1`: evidence written before this field existed reads and
 renders exactly as it did before. Both tails are scrubbed at capture with the launch
 value list (`loadKnownSecretValues(dir)`, built once per validation run); evidence written before this

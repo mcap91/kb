@@ -14,7 +14,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
-// Settled by the second cold checks (row 3): the test injects the load average and the CPU
+// The test injects the load average and the CPU
 // count via a mock of os, so the figures asserted in the response line are fixed, never read
 // from the test host. `tmpdir` (used by this file's own fixtures) passes through unchanged.
 vi.mock('node:os', async (importOriginal) => {
@@ -155,7 +155,7 @@ function mockSpawns(suite: 'pass' | 'fail' | 'fail_then_pass' | 'spawn_error'): 
 type StepOutcome = 'pass' | 'fail' | 'timeout';
 
 /**
- * Mock spawnIsolated for a registry with one or more named commands (Scope points 1-5): each
+ * Mock spawnIsolated for a registry with one or more named commands: each
  * registered command's own argv[0] answers with its own outcome, apart from the worker call
  * (handled the same way `mockSpawns` does above).
  */
@@ -349,7 +349,7 @@ describe('host validation at delivery (mocked spawnIsolated)', () => {
     expect(dirname(result.data.responsePath)).toBe(result.data.runDir);
   });
 
-  // Acceptance (Slice s1, item 1 & 2): a step stopped at its limit names the timeout apart from a
+  // A step stopped at its limit names the timeout apart from a
   // failed one, with the limit in seconds, the host's load and CPU count, that it is not a test
   // failure and needs no fix-up, the gate calls that re-run it, and where the limit lives; the
   // suite runs once (no base-commit run), and the doc says neither "introduced the failure" nor
@@ -381,7 +381,7 @@ describe('host validation at delivery (mocked spawnIsolated)', () => {
     expect(doc).not.toContain('on the base commit');
   });
 
-  // Acceptance (Slice s1, item 3): a run with one failed step and one timed-out step names them
+  // A run with one failed step and one timed-out step names them
   // apart; the base-commit run starts; its facts and sentences cover only the failed step.
   it('a run with one failed step and one timed-out step names them apart, runs the base commit, and its facts cover only the failed step', async () => {
     const repo = await setupRepo({ mode: 'implement', registry: MIXED_REGISTRY });
@@ -392,8 +392,8 @@ describe('host validation at delivery (mocked spawnIsolated)', () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.data.delivery.status).toBe('delivered');
-    // One delivery run, one base-commit run — the base-commit run covers the whole registry
-    // (Settled by the second cold checks, row 1), so both commands run a second time.
+    // One delivery run, one base-commit run — the base-commit run covers the whole registry,
+    // so both commands run a second time.
     expect(spawns.callsFor(LINT_COMMAND)).toBe(2);
     expect(spawns.callsFor(TIMEOUT_COMMAND)).toBe(2);
     const doc = await readFile(result.data.responsePath, 'utf8');
@@ -401,7 +401,7 @@ describe('host validation at delivery (mocked spawnIsolated)', () => {
     expect(doc).toContain('Also failing on the base commit: lint.');
   });
 
-  // Acceptance (Slice s1, item 4): a timed-out setup step reads as timed out, and no registered
+  // A timed-out setup step reads as timed out, and no registered
   // command runs; the one failed step timed out, so no base-commit run starts either.
   it('a timed-out setup step runs no registered command and no base-commit comparison', async () => {
     const repo = await setupRepo({ mode: 'implement', registry: SETUP_TIMEOUT_REGISTRY });

@@ -1489,7 +1489,7 @@ describe('createHandoff chains a slice on the work item\'s last delivery', () =>
     expect(evidence.data.commands[0]?.stdout_tail).toContain(TOKEN);
   }, 30_000);
 
-  /** A stored red evidence file for the head whose only failed step timed out (Resolutions row 9). */
+  /** A stored red evidence file for the head whose only failed step timed out. */
   async function writeTimedOutEvidence(hoId: string, runId: string, branch: string, sha: string): Promise<void> {
     const pathResult = validationEvidencePath(repo, hoId, runId);
     if (!pathResult.ok) throw new Error(pathResult.message);
@@ -1527,7 +1527,7 @@ describe('createHandoff chains a slice on the work item\'s last delivery', () =>
     await writeFile(pathResult.data, `${JSON.stringify(evidence, null, 2)}\n`, 'utf-8');
   }
 
-  // Acceptance (Slice s1): Resolutions row 9, option (a) — a stored red result for the chain
+  // A stored red result for the chain
   // head whose only failed step timed out is run again once by create-handoff, the evidence file
   // is rewritten, and the slice is created when the new result passes.
   it.skipIf(!BWRAP_FUNCTIONAL)('a stored red result for the head that only timed out is run again once: the evidence file is rewritten and the slice is created', async () => {
@@ -1554,7 +1554,7 @@ describe('createHandoff chains a slice on the work item\'s last delivery', () =>
   }, 30_000);
 
   // A stored red result for the head that still only times out on rerun refuses, naming the
-  // timeout — never a fix-up (Scope point 7).
+  // timeout — never a fix-up.
   it.skipIf(!BWRAP_FUNCTIONAL)('a stored red result for the head that times out again refuses SLICE_NOT_READY naming the timeout, never a fix-up', async () => {
     await setupChainRepo(CHAIN_WK, CHAIN_SLICES);
     await mkdir(join(repo, 'wiki', '.dispatch'), { recursive: true });
