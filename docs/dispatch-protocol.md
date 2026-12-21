@@ -79,6 +79,20 @@ With no such section, a table with one row means the slice is the whole work ite
 the `## Objective` text and `acceptance` the `## Acceptance criteria` items. A table with several rows
 is refused, because a row alone does not say which part of the work item the slice builds.
 
+### Starting a direct build with one call
+
+`dispatch` (CLI and MCP) takes `wk` (+ optional `slice`) in place of `handoff`: exactly one of `handoff`
+and `wk` is given. With `wk`, it reads the work item's `## Slices` table the same way `create-handoff`
+does, writes the handoff from the named row (or the table's one row when `slice` is omitted), then
+starts the run exactly as it does for a caller-supplied `handoff` path — one call builds a one-row work
+item end to end, through the same gates a slice chain passes: the jail, host validation, `derive-review`,
+a judgment per finding, the fix-up count, `merge-delivery`. `subject` is the row's title and
+`allowed_agents` the named `model` (`['*']` when none is named). Every refusal `create-handoff` gives for
+that row is given here too, with the same code — `MISSING_FIELD` when the table has several rows and no
+`slice` is given, listing the row ids; `SLICE_NOT_READY` when the row is already delivered. A refusal
+after the handoff is written (an unknown model, `ACTIVE_RUN_EXISTS`, an admission refusal) removes the
+file; the handoff id it used is not reused.
+
 `--timeout-secs <n>` (MCP: `timeout_secs`) writes the `timeout_secs` field on either path; it must be
 a positive integer, and `create-handoff` refuses anything else.
 

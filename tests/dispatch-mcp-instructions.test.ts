@@ -326,6 +326,14 @@ describe('kb-dispatch MCP instructions', () => {
     }
   });
 
+  // Why: s1 built a one-call direct build (dispatch with wk, no create-handoff); the texts an agent reads
+  // must name that call and say the direct build passes every gate a slice chain passes.
+  it('names the direct build: dispatch with wk, through every gate a slice chain passes', () => {
+    expect(INSTRUCTIONS).toContain('`dispatch` with `wk` for a one-row work item');
+    expect(REFERENCE).toContain('`dispatch` with `wk` alone');
+    expect(REFERENCE).toContain('every gate a slice chain passes still applies');
+  });
+
   // Why: the guard must actually catch a planted foreground-watch sentence, not just pass on text that never has one.
   it('the foreground-watch check fails on a planted sentence', () => {
     expect(foregroundWatchSentences('Run the `watch` command in the foreground.')).toHaveLength(1);
