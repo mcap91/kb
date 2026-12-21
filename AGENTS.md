@@ -480,7 +480,7 @@ Before declaring any work complete, run:
 npm run check:lockfile && npm run typecheck && npm test
 ```
 
-All three must pass. The gate must be green on Linux (WSL2 ext4).
+All three must pass. The gate must be green on Linux (WSL2 ext4). A dispatch worker runs the commands its handoff names instead of this command, because the host runs this gate on every delivery.
 
 ## Test Consuming Repo
 

@@ -1,8 +1,7 @@
 # Parallel tests
 
-Test time dominates a dispatch run: the worker runs the suite while it edits and before it delivers,
-the host runs the registered validation on every delivery, and CI, where the repo has it, runs the same
-suite. On an 8-vCPU host, one full suite took 514 s serial (1,264 tests) and 133 s with 4 workers
+Test time dominates a dispatch run: the host runs the registered validation on every delivery, and CI,
+where the repo has it, runs the same suite. On an 8-vCPU host, one full suite took 514 s serial (1,264 tests) and 133 s with 4 workers
 (1,383 tests passed, a later suite revision with more tests); the registered validation went from 587 s
 to 129 s. Before that change, suite runs were about 27 of a 35-minute implement run. The fix is to run
 the full suite in parallel everywhere it runs, from one setting.
@@ -14,6 +13,33 @@ validation command's `argv` or `env` (`wiki/.dispatch/validation.json`), never i
 runs each registered command's `argv` as written, directly and not through a shell, and kb adds no
 flags; the worker, the host validation and CI run the same suite, so a value in the suite config reaches
 every runner and a value anywhere else reaches one.
+
+## Suite runs in a build chain
+
+One table of every run of a test suite in a build chain: who starts it, where it runs, when, and what
+only it catches.
+
+| Run | Who starts it | Where it runs | When | What only it catches |
+|-----|----------------|----------------|------|------------------------|
+| Worker's focused commands | The worker | The worker jail | Every implement delivery and fix-up | A failure in the code the worker changed, repaired inside its own run |
+| Host validation | The host | The validation jail | Every implement delivery and fix-up | A red delivery, which is never merged; when it is red, the same steps also run on the delivery's base commit, to tell whether the delivery introduced the failure |
+| Merge-result run | The host | The validation jail | Only when the merge is not a fast-forward and the target branch changed more than wiki record files since the branch was cut | Two branches green alone and red together |
+| Hand run after a merge | The orchestrator | The host, no jail | After a merge | Green in the jail and red on the host |
+| CI | The repo's own CI | CI's own runner | On the repo's own CI trigger, where the repo has one | Whatever the repo's CI is configured to catch |
+
+A code review runs no suite.
+
+## Lane rule
+
+The full suites running at once, times the worker cap of one suite, stay at or under the host's vCPUs:
+
+```
+suites running at once × worker cap ≤ host vCPUs
+```
+
+Example: on 8 vCPUs with a cap of 4, two suites run at once; on 16 vCPUs with a cap of 4, four suites run
+at once. Every run in the table above counts toward this, and so does a session's own run: a session runs
+no full suite of its own while builds fill the host.
 
 ## pytest recipe
 
@@ -35,8 +61,7 @@ every runner and a value anywhere else reaches one.
   ```
 
 - `--maxprocesses` is the cap on the number of workers.
-- The cap: half the host's vCPUs (4 on an 8-vCPU host). Two suites often share the host at once, the
-  host's registered validation and a session's or worker's own run, and each starts its own workers.
+- The cap: half the host's vCPUs (4 on an 8-vCPU host), the value the lane rule above sets.
 - Gotcha: the cap also limits an explicit `-n`. With the cap at 4, `pytest -n 6` still runs 4 workers.
   To run more workers, change the cap (see "When the suite is slow again" below).
 - Gotcha: `--pdb` disables the workers by itself; a debugging run with `--pdb` runs serial with no
@@ -74,6 +99,6 @@ host).
 
 ## Worker cadence
 
-While editing, run the focused tests for the code you change. Run the full suite once, on the final
-diff, before you deliver; not after every edit. Keep the full run on every slice; parallel workers make
-it fast. The host also runs the registered validation on every delivery.
+The worker runs the commands its task's Validation section names, while it edits and before it delivers.
+It runs the full suite only when its task names the full suite. The host runs the registered validation
+on every delivery.
