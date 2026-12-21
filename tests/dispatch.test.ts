@@ -4519,11 +4519,11 @@ Test context body.
 });
 
 // ---------------------------------------------------------------------------
-// pipeline.ts — WK-0449 s2: each implement run records which agent framing
+// pipeline.ts — each implement run records which agent framing
 // file it used, and its hash; other modes record neither field.
 // ---------------------------------------------------------------------------
 
-describe('pipeline.ts — response doc records the implement agent file + hash (WK-0449 s2, mocked spawnIsolated)', () => {
+describe('pipeline.ts — response doc records the implement agent file + hash (mocked spawnIsolated)', () => {
   let savedHome: string | undefined;
   let testHome: string | undefined;
 

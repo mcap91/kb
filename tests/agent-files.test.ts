@@ -101,7 +101,7 @@ async function buildPrompt(id: string, content: string, family: 'pi' | 'claude')
   return result.data.text;
 }
 
-describe('assemblePrompt — golden implement prompts (WK-0449 s1)', () => {
+describe('assemblePrompt — golden implement prompts', () => {
   it('matches the pi, no-fix-up golden byte for byte', async () => {
     const text = await buildPrompt('HO-GOLDEN-PI', PI_HO, 'pi');
     const golden = await readFile(path.join(GOLDEN_DIR, 'implement-pi.txt'), 'utf8');
@@ -390,7 +390,7 @@ async function listAllFiles(root: string): Promise<string[]> {
   return files;
 }
 
-describe('sync-contract does not ship contract/agents/ (WK-0449 s1)', () => {
+describe('sync-contract does not ship contract/agents/', () => {
   it('leaves the target with no "agents" folder and no file matching prompt.md\'s sha256', async () => {
     const tmp = await planningRepo('test/agent-files-sync');
     try {
@@ -409,5 +409,30 @@ describe('sync-contract does not ship contract/agents/ (WK-0449 s1)', () => {
     } finally {
       tmp.cleanup();
     }
+  });
+});
+
+describe('no wiki record id or slice reference in these test files', () => {
+  it('finds no record id in tests/agent-files.test.ts, nor in a tests/dispatch.test.ts line mentioning agent_file/agent file/agent framing', async () => {
+    const idPattern = /\b(?:WK|IN|DEC|SRC|PLN|VAL|AREA|HO)-\d{4}\b/;
+    const agentFilePattern = /agent_file|agent file|agent framing/i;
+
+    const selfPath = path.join(__dirname, 'agent-files.test.ts');
+    const dispatchPath = path.join(__dirname, 'dispatch.test.ts');
+
+    const selfLines = (await readFile(selfPath, 'utf8')).split('\n');
+    const dispatchLines = (await readFile(dispatchPath, 'utf8')).split('\n');
+
+    const offenders: string[] = [];
+    selfLines.forEach((line, i) => {
+      if (idPattern.test(line)) offenders.push(`agent-files.test.ts:${i + 1}: ${line}`);
+    });
+    dispatchLines.forEach((line, i) => {
+      if (agentFilePattern.test(line) && idPattern.test(line)) {
+        offenders.push(`dispatch.test.ts:${i + 1}: ${line}`);
+      }
+    });
+
+    expect(offenders).toEqual([]);
   });
 });
