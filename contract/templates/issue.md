@@ -138,6 +138,7 @@ edit or delete an existing row. Header is fixed. Column guidance:
   by     — HO id or session that ran the check (or made the override)
   verdict — pass | fail, or n/a on an override row only
   notes  — required (non-empty) on an override row: the reason the check was overridden
+  rounds — a spec redteam, then a spec-check, is the normal pass; a second of either is allowed when needed. A third or later of a kind needs an override row after the previous row of that kind, whose notes name the check it allows and why; lint warns without one. A check stopped before it returned is an override row whose notes start with "stopped:"; it uses no round and allows none.
 The `#` column runs 1..n with no gaps or duplicates.
 
 ## Hardening

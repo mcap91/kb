@@ -170,6 +170,56 @@ per row, naming what is missing: the section, its task text, the `#### Acceptanc
 a list item under that heading. A one-row table needs no section. A row with any other status
 is exempt.
 
+## Hardening Rules
+
+These four rules run on every WK whose body carries a `## Hardening` section, in every install
+layer (no dispatch- or planning-layer gate, unlike the Slices and Chain Doc rules below).
+
+### HARDENING_TABLE_INVALID (error)
+
+A WK's `## Hardening` section is present but its table is malformed: the header does not match
+the fixed column set, or a row has the wrong cell count.
+
+### HARDENING_INVALID_VALUE (error)
+
+A `## Hardening` row's `check` or `verdict` cell is outside its closed value set
+(`check`: `spec-redteam` | `spec-check` | `code-redteam` | `override`; `verdict`: `pass` | `fail`
+| `n/a`), or `verdict` is `n/a` on a row whose `check` is not `override`.
+
+### HARDENING_EMPTY_OVERRIDE_NOTES (error)
+
+A `## Hardening` row with `check` = `override` has an empty `notes` cell. An override row must
+name, in notes, the reason it overrides.
+
+### HARDENING_ROW_NUMBERING (error)
+
+A `## Hardening` row's `#` cell is not an integer, or the column has a gap or duplicate across
+`1..n`.
+
+### HARDENING_EXTRA_ROUND (warning)
+
+Scoped to WK records whose `status` is `todo`, `in_progress`, `blocked`, or `review`; `inbox`,
+`parked`, and closed statuses are exempt. Fires once `readHardening` parses the table
+successfully (a malformed table is `HARDENING_TABLE_INVALID` instead, above).
+
+Walks the `## Hardening` rows in table order and counts `spec-redteam` and `spec-check` rows as
+rounds, per kind, whatever their verdict; `code-redteam` rows neither count nor license.
+A repository starts with 2 rounds of a kind allowed before a further round of that kind needs its
+own `override` row. An `override` row licenses one later round — matched by position only, never
+by reading its notes — unless its notes, trimmed, start with `stopped:` (case-insensitive): such a
+row records a check stopped before it returned, and licenses nothing. The k-th round of a kind,
+k past the allowed number, is licensed when the first not-yet-used licensing `override` row that
+sits after the (k-1)-th round of that kind and before the k-th exists; absent one, that round gets
+one warning naming the row, the kind and its ordinal (for example "spec-check 3").
+
+This rule reports a round that is already recorded — it cannot stop a check from running, only
+flag, on a later lint run, that it ran with no override row before it.
+
+**Re-open trigger.** The allowed-rounds number is a named constant in `lint.ts`, not a
+per-repository setting. When a repository that uses kb asks for another value, or the operator
+rules a different bound, the number becomes a per-repository setting instead, read from the file
+kb then keeps for per-repository settings (today `wiki/.wiki-contract.json`).
+
 ## Chain Doc Rule (planning layer only)
 
 This rule runs only in a repo with the planning layer active, and only when

@@ -76,6 +76,11 @@
  *   - HARDENING_ROW_NUMBERING       — (error, WK, WK-0212) a "## Hardening" row's `#`
  *                                     cell is not an integer, or the column has a gap
  *                                     or duplicate across 1..n
+ *   - HARDENING_EXTRA_ROUND         — (warning, WK, status-scoped) a todo/in_progress/
+ *                                     blocked/review WK's "## Hardening" table carries a
+ *                                     "spec-redteam" or "spec-check" round past the
+ *                                     allowed number of its kind with no licensing
+ *                                     "override" row before it
  *   - RESOLUTIONS_TABLE_INVALID     — (error, WK, WK-0212) a WK's "## Resolutions"
  *                                     section is present but its table is malformed
  *                                     (header mismatch or a row with the wrong cell count)
@@ -127,6 +132,7 @@ import {
   hardeningCheckSchema,
   hardeningVerdictSchema,
   resolutionColdCheckSchema,
+  type HardeningRow,
 } from './schemas.js';
 import { debug, setVerbose } from './debug.js';
 import { buildDependencyProjection } from './deps.js';
@@ -546,6 +552,78 @@ function checkRowNumbering(
       }
     }
   }
+}
+
+// ---------------------------------------------------------------------------
+// HARDENING_EXTRA_ROUND
+// ---------------------------------------------------------------------------
+
+/**
+ * Number of rounds of a single "## Hardening" round kind ("spec-redteam" or
+ * "spec-check") a WK's table may carry before a further round of that kind needs its
+ * own licensing "override" row. Re-open trigger: when a repository that uses kb asks
+ * for another value, or the operator rules a different bound, this becomes a
+ * per-repository setting instead of a constant — see contract/lint.md.
+ */
+const HARDENING_ROUNDS_ALLOWED = 2;
+
+/** Statuses HARDENING_EXTRA_ROUND runs on — open work, same set used elsewhere above. */
+const HARDENING_EXTRA_ROUND_STATUSES = ['todo', 'in_progress', 'blocked', 'review'];
+
+/**
+ * Rule: HARDENING_EXTRA_ROUND (warning). Walks a WK's "## Hardening" rows in table
+ * order. "spec-redteam" and "spec-check" rows are rounds, counted per kind, whatever
+ * their verdict; "code-redteam" rows neither count nor license. An "override" row
+ * licenses one later round, matched by position only — never by reading its notes —
+ * unless its notes, trimmed, start with "stopped:" (case-insensitive), in which case it
+ * records a check stopped before it returned and licenses nothing. The k-th round of a
+ * kind, k past HARDENING_ROUNDS_ALLOWED, is licensed when the first not-yet-used
+ * licensing override row sitting after the (k-1)-th round of that kind and before the
+ * k-th exists; absent one, the round gets one warning naming the row, the kind and its
+ * ordinal.
+ */
+function checkHardeningExtraRounds(
+  diagnostics: LintDiagnostic[],
+  relPath: string,
+  rows: HardeningRow[],
+): void {
+  const roundCounts: Record<string, number> = { 'spec-redteam': 0, 'spec-check': 0 };
+  const lastRoundIndex: Record<string, number> = { 'spec-redteam': -1, 'spec-check': -1 };
+  const overrides: Array<{ index: number; used: boolean; licensing: boolean }> = [];
+
+  rows.forEach((row, index) => {
+    if (row.check === 'override') {
+      overrides.push({
+        index,
+        used: false,
+        licensing: !/^stopped:/i.test(row.notes.trim()),
+      });
+      return;
+    }
+    if (row.check !== 'spec-redteam' && row.check !== 'spec-check') return;
+
+    const kind = row.check;
+    roundCounts[kind] += 1;
+    const ordinal = roundCounts[kind];
+
+    if (ordinal > HARDENING_ROUNDS_ALLOWED) {
+      const license = overrides.find(
+        o => !o.used && o.licensing && o.index > lastRoundIndex[kind] && o.index < index,
+      );
+      if (license) {
+        license.used = true;
+      } else {
+        diagnostics.push({
+          file: relPath,
+          code: 'HARDENING_EXTRA_ROUND',
+          message: `Hardening row "${row.num}" is ${kind} ${ordinal}, past the ${HARDENING_ROUNDS_ALLOWED} rounds of "${kind}" allowed before an "override" row is needed; add one after the previous "${kind}" row, with notes naming the check it allows and why`,
+          severity: 'warning',
+        });
+      }
+    }
+
+    lastRoundIndex[kind] = index;
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -1180,6 +1258,15 @@ export async function lint(opts: LintOpts): Promise<Result<LintResult>> {
               severity: 'error',
             });
           }
+        }
+      }
+
+      // Rule: HARDENING_EXTRA_ROUND — status-scoped, any install layer; see
+      // checkHardeningExtraRounds above.
+      if (hardeningResult.ok) {
+        const status = fm['status'];
+        if (typeof status === 'string' && HARDENING_EXTRA_ROUND_STATUSES.includes(status)) {
+          checkHardeningExtraRounds(diagnostics, rec.relPath, hardeningResult.data);
         }
       }
 
