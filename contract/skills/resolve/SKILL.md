@@ -1,6 +1,6 @@
 ---
 name: resolve
-description: Before you escalate a question to the operator, resolve it from evidence. Runs the resolution chain (records, rules, code, reference systems, web), makes the call, records it, and keeps working; only the four operator-only cases go to the operator, through the repo's escalation template. Use before you ask the operator a question, and when the user says "/resolve", "resolve it yourself", "you could have figured this out", or "why are you asking me".
+description: Before you escalate a question to the operator, resolve it from evidence. Runs the resolution chain (records, rules, code, reference systems, web), makes the call, records it, and keeps working; only the five operator-only cases go to the operator, through the repo's escalation template. Use before you ask the operator a question, and when the user says "/resolve", "resolve it yourself", "you could have figured this out", or "why are you asking me".
 ---
 
 # Resolve
@@ -29,7 +29,7 @@ One sentence. Then one line: what changes in the work depending on the answer.
 
 ### 2. Check the operator-only cases first
 
-Decide first whether the question is one of the four cases under "What still goes to the
+Decide first whether the question is one of the five cases under "What still goes to the
 operator". If it is, or if you cannot tell which it is, stop here: do not choose an answer,
 and do not write a Resolutions row whose `choice` is anything but `unresolved`. Search only
 to fill the template's "what was searched, and what was found" line. Reply with the
@@ -123,7 +123,8 @@ Only these:
   beyond a stated budget);
 - a change to the approved spec's objective, scope, or acceptance criteria;
 - what the operator wants (intent, priority, taste) when no record states it;
-- a choice that failed two cold checks.
+- a choice that failed two cold checks;
+- work stopped at a limit (a fix-up limit, a slice limit).
 
 For each, write the statement in `wiki/templates/escalation.md`, the only form for a
 question to the operator. Its first line opens `Operator action needed: yes`, and it is the

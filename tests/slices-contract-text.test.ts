@@ -15,8 +15,6 @@ const SLICE_STATUS_SENTENCE =
   'set on the operator\'s ruling, drops the row.';
 const PLANNER_SLICE_SIZE_SENTENCE =
   'Keep each work item small enough that one code review covers all its slices thoroughly; split a work item that is not into several work items.';
-const ORCHESTRATOR_SLICE_SIZE_SENTENCE =
-  'A work item is small enough for one code review to cover all its slices thoroughly; a work item that is not goes back to planning, it is not split by you.';
 const WORK_ITEM_STANDARD = [
   'A work item is one atomic unit of build work, not an initiative or a plan, and it leaves planning only when it meets this standard. Its acceptance criteria are focused, and each one names its check: a command, a test or a live proof, and the result it expects. It has at most four slices; work that needs more becomes several work items. A `## Success, failure, stop` section, directly after `## Objective`, states before anything runs what success, failure and stop mean for this work item, and the record\'s `type` field picks the definitions:',
   '',
@@ -70,10 +68,22 @@ describe('slices contract text', () => {
     expect(plannerText).not.toContain('Keep each slice small enough that one code review covers it thoroughly; split a slice that is not.');
   });
 
-  // Why: the orchestrator must send an over-large slice back to planning rather than split it itself.
-  it('carries the slice-size rule in the orchestrator role', () => {
-    expect(orchestratorText).toContain(ORCHESTRATOR_SLICE_SIZE_SENTENCE);
-    expect(orchestratorText).not.toContain('A slice is small enough for one code review to cover thoroughly; a slice that is not goes back to planning, it is not split by you.');
+  // Why: the orchestrator never sends a work item back to planning; it adds slices itself instead.
+  it('never sends a work item back to planning', () => {
+    expect(orchestratorText).not.toContain('goes back to planning');
+    expect(orchestratorText).not.toContain('not split by you');
+    expect(orchestratorText).toContain('you never send a work item back to planning');
+  });
+
+  // Why: the four conditions on a slice edit, the two reads before writing a slice, and the slice-limit stop must all be stated.
+  it('states the four slicing conditions, the two reads before writing a slice, and the slice-limit stop', () => {
+    const normalized = orchestratorText.replace(/\s+/g, ' ');
+    expect(normalized).toContain('the objective, the scope and the acceptance criteria do not change');
+    expect(normalized).toContain('the work item has at most four slices after the edit');
+    expect(normalized).toContain('each slice you write has its section, an acceptance list and a validation command');
+    expect(normalized).toContain('a Notes entry says what you changed and why');
+    expect(normalized).toContain('read `docs/engineering_guidelines.md` and the Slices guide of `wiki/templates/issue.md`');
+    expect(normalized).toContain('a work item needs more than four slices');
   });
 
   // Why: the slices are one build chain with one review, so the template must not call a slice a merge unit.

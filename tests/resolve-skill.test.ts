@@ -12,9 +12,11 @@ const repoRoot = path.resolve(__dirname, '..');
 const skillPath = path.join(repoRoot, 'contract/skills/resolve/SKILL.md');
 const skillDir = path.join(repoRoot, 'contract/skills');
 const plannerPath = path.join(repoRoot, 'contract/roles/planner.md');
+const escalationPath = path.join(repoRoot, 'contract/templates/escalation.md');
 
 const skillText = fs.readFileSync(skillPath, 'utf-8');
 const plannerText = fs.readFileSync(plannerPath, 'utf-8');
+const escalationText = fs.readFileSync(escalationPath, 'utf-8');
 
 const ledgerCodePattern = /\b(RD|F|DEC|WK|SRC)-?\d+\b/;
 
@@ -79,6 +81,32 @@ describe('contract/skills/resolve/SKILL.md', () => {
     expect(skillText).toContain('docs/engineering_guidelines.md');
     expect(skillText).toContain("the repo's own rules file, `AGENTS.md` / `CLAUDE.md`");
     expect(skillText).not.toContain("else the repo's rules file");
+  });
+});
+
+describe('contract/skills/resolve/SKILL.md - limit case', () => {
+  it('lists a limit case under "What still goes to the operator", and the count in the description and step 2 is five', () => {
+    const operatorSection = skillText.split('## What still goes to the operator')[1] ?? '';
+    const listBlock = operatorSection.split('For each, write the statement')[0];
+    const bulletCount = (listBlock.match(/^- /gm) ?? []).length;
+    expect(bulletCount).toBe(5);
+    expect(listBlock).toContain('work stopped at a limit');
+
+    const frontmatterMatch = skillText.match(/^---\n([\s\S]*?)\n---/);
+    expect(frontmatterMatch![1]).toContain('only the five operator-only cases');
+    expect(skillText).toContain('Decide first whether the question is one of the five cases under "What still goes to the');
+    expect(skillText).not.toContain('only the four operator-only cases');
+    expect(skillText).not.toContain('one of the four cases under "What still goes to the');
+  });
+});
+
+describe('contract/templates/escalation.md', () => {
+  it('keeps six lines, an unchanged first line, "searched or tried" on the third line, and "plan it again" on the options line', () => {
+    const lines = escalationText.split('\n').filter((line) => line.length > 0);
+    expect(lines.length).toBe(6);
+    expect(lines[0]).toBe('Operator action needed: yes — <the question, one plain sentence>');
+    expect(lines[2]).toContain('searched or tried');
+    expect(lines[3]).toContain('plan it again');
   });
 });
 
