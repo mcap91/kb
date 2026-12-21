@@ -58,7 +58,10 @@ merged into `HEAD` — never by its own status cell; a row with a closed status 
 chain-head lookup outside a
 git repository, or one that otherwise cannot run, refuses `LOOKUP_FAILED`. The head's host validation
 evidence is read once from its stored file when that file is for the head's own commit — pass or fail, it
-is never run again — and produced once, the same way, when no such stored result exists. A fix-up call
+is never run again, with one exception: a stored red whose failed steps all timed out (never a claim about
+the code) is run again once, the same way as when no stored result exists, and the new result decides the
+call; a refusal for a head that times out again names the timeout, never a fix-up. It is produced once, the
+same way, when no such stored result exists. A fix-up call
 (`fixup_context` given) runs its own chain checks instead: it finds the work item's chain head the same
 way, refuses `INVALID_HANDOFF` when the work item has no unmerged delivery or when `base_ref` does not
 equal `dispatch/<that head's id>` (naming the chain end), then walks the chain and refuses `FIXUP_LIMIT`
@@ -1265,7 +1268,15 @@ delivery stands, no evidence file is written, and the response doc says `not run
 response doc carries one line under `## Outcome`: `Host validation: pass.`, `Host validation: no command
 ran (none registered in wiki/.dispatch/validation.json); merge-delivery refuses NO_VALIDATION_REGISTRY
 unless an operator overrides.`, `Host validation: fail
-(<failed command names>).`, or `Host validation: not run (<reason>).` `derive-review` and `merge-delivery` reuse the evidence on
+(<failed command names>).`, or `Host validation: not run (<reason>).` A step the host stopped at its time
+limit is named apart from a failed one, with its limit in seconds — `Host validation: fail (pytest: timed
+out at 900 s).`, or `Host validation: fail (lint; pytest: timed out at 900 s).` when one step failed and
+another timed out. For a timed-out step the line also gives the host's 1-minute load average and CPU count
+read when the step ended, says a timeout is not a test failure and needs no fix-up, names the gate calls
+that run the validation again (the next `derive-review` or `merge-delivery` call, and `create-handoff` for
+the next slice), and names `timeout_ms` in `wiki/.dispatch/validation.json` as the limit to raise. A step
+that fails by exit code or signal reads exactly as above, whatever else timed out alongside it.
+`derive-review` and `merge-delivery` reuse the evidence on
 disk when it is for the same delivery sha and the current registry fingerprint and it passed; they run the
 suite again when either changed. A stored red result is always re-checked (a flaky failure must not stick
 to a delivery) and the evidence file is rewritten; a stored green is never re-run. A stored file that is
@@ -1275,7 +1286,12 @@ host validation.
 
 **Baseline on red.** When a validation run of a delivery ends red, the host also runs the same registered
 setup and commands, in the same jail conditions, on the base commit: the merge-base of the delivery sha and
-the mother repo's current `HEAD`. The result goes into `validation-evidence.json` under the optional
+the mother repo's current `HEAD` — unless every one of the delivery run's failed steps only timed out, in
+which case the baseline does not run at all: a timeout says nothing about the code, and the run would only
+double the load at the worst moment. When at least one step failed by exit code or signal, the baseline runs
+the whole registry as always, and its facts and sentences below cover only the steps that failed (a
+timed-out step alongside it carries no baseline note). The result goes into `validation-evidence.json` under
+the optional
 `baseline` field: `{ "status": "ran", "base_sha", "setup", "commands" }` with steps in the same shape, or
 `{ "status": "not_run", "reason" }` when it could not run (no merge-base, clone or jail failure). The
 baseline never changes `outcome`: red stays red. It does not run when the delivery is green, and a baseline
@@ -1290,7 +1306,11 @@ merge preconditions); the outcome stays red whatever the baseline says.
 (`.agent-runs/runs/<implement_id>/<run_id>/`). It holds `handoff_id`, `run_id`, `delivery_branch`,
 `delivery_sha`, `registry_fingerprint` (sha256 of the effective registry), per-step `argv`, `exit_code`,
 `signal`, `timed_out`, `duration_ms`, `stdout_tail`, `stderr_tail`, `result`, and an overall `outcome`
-(`pass` only when setup and every command passed). Both tails are scrubbed at capture with the launch
+(`pass` only when setup and every command passed). A step with `timed_out: true` also carries `timeout_ms`
+(its configured limit), `load_avg_1m` and `cpu_count` — the host's own 1-minute load average and CPU count,
+read when the step ended (Resolutions row 6); a step that only passed or failed by exit code or signal
+carries none of the three. `schema_version` stays `1`: evidence written before this field existed reads and
+renders exactly as it did before. Both tails are scrubbed at capture with the launch
 value list (`loadKnownSecretValues(dir)`, built once per validation run); evidence written before this
 scrubbing existed is not rescrubbed. A failing command is evidence, not an error: the
 review still derives. This JSON is the record; the review HO's evidence section renders from it.
@@ -1395,7 +1415,14 @@ Preconditions (checked in order, fail-closed):
    the failure; the step is a fix-up handoff with `base_ref: dispatch/<id>`, then `merge-delivery` on
    the fix-up handoff. A red result that also fails on the base commit, or whose baseline did not run,
    says the failure is not specific to the delivery, keeps the jail hermeticity sentence, and names the
-   step: fix the test's host dependency or the base, then call `merge-delivery` again. Any other problem
+   step: fix the test's host dependency or the base, then call `merge-delivery` again. A red result whose
+   failed steps all timed out names them as timed out, with the limit, the host's load average and its
+   CPU count, and says a timeout is not a test failure: it never says the delivery introduced the
+   failure and never names a fix-up (no baseline runs for that case — see "Baseline on red"); the step
+   is to call `merge-delivery` again, which runs the validation again, raising `timeout_ms` in
+   `wiki/.dispatch/validation.json` or reporting to the operator if it times out again. When one step
+   failed and another timed out, the failed step keeps the text above and the timed-out one is named as
+   timed out alongside it. Any other problem
    says to fix the cause and call `merge-delivery` again. Every refusal ends with `An override needs an
    explicit operator instruction.`
 
@@ -1590,10 +1617,10 @@ first `create-handoff`.
 orchestrator authors HO          → create-handoff (--wk --slice; every implement handoff comes from a slice; code chains each later slice on the last delivery)
 orchestrator dispatches          → dispatch + watch
 pipeline executes + delivers     → automatic
-pipeline validates the delivery  → host runs the repo's test suite, writes the `Host validation:` line (automatic, every implement delivery)
+pipeline validates the delivery  → host runs the repo's test suite, writes the `Host validation:` line, telling a failed step from a timed-out one (automatic, every implement delivery)
 pipeline auto-commits artifacts  → automatic
 orchestrator reads result        → HO-XXXX.response.md (the orchestrator never runs tests)
-orchestrator chains next slice   → back to the first line, on a green delivery; a red one gets a fix-up first
+orchestrator chains next slice   → back to the first line, on a green delivery; a red one gets a fix-up first, a timed-out one gets the gate called again
 orchestrator derives review      → derive-review on the last HO, once, after the last slice (reuses the delivery's evidence)
 orchestrator dispatches review   → dispatch + watch (same cycle)
 orchestrator judges each finding → fix | dismiss | defer (reason required for dismiss and defer)
@@ -1613,10 +1640,12 @@ review-driven or not: at most three; past that, the orchestrator stops and repor
 because the slice or the spec is wrong. `create-handoff` enforces this itself: it builds a fix-up only on
 the work item's chain end and refuses a fourth with `FIXUP_LIMIT`, naming the existing fix-ups and the
 limit (`MAX_FIXUPS_PER_CHAIN`, work-item-chain.ts).
+A timed-out step gets the gate called again, never a fix-up: a timeout is not a test failure.
 Red tests: send a fix-up, or report. A fix-up's `fixup_context` names the failing steps, the failing
 test names and the command that runs those tests; read them from the delivery's `validation-evidence.json`
 in the run directory (`.agent-runs/runs/<handoff>/<run>/`), in each failed step's `stdout_tail` and
-`stderr_tail` — the response doc's `Host validation:` line names the failed steps only. An override of red
+`stderr_tail` — the response doc's `Host validation:` line names the failed steps only (a timed-out step is
+named apart, with its limit, the host's load and its CPU count). An override of red
 or missing test evidence needs an explicit operator instruction. The orchestrator does not ask the
 operator to approve a fix-up.
 

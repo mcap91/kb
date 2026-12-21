@@ -35,6 +35,7 @@
 import { randomUUID } from 'node:crypto';
 import { execFile as execFileCb } from 'node:child_process';
 import { readFile, realpath, stat, writeFile } from 'node:fs/promises';
+import { cpus, loadavg } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 
@@ -101,6 +102,14 @@ export interface ValidationStepResult {
   stderr_tail: string;
   output_truncated: boolean;
   result: 'pass' | 'fail';
+  /**
+   * Present only when `timed_out`: the step's configured limit and the host's own 1-minute
+   * load average and CPU count, read when the step ended (Resolutions row 6). A timeout is
+   * the only case these facts matter for, so a stored green never needs to carry them.
+   */
+  timeout_ms?: number;
+  load_avg_1m?: number;
+  cpu_count?: number;
 }
 
 export interface ValidationEvidence {
@@ -289,6 +298,9 @@ async function runStep(opts: {
     stderr_tail: r.stderr,
     output_truncated: r.truncated,
     result: r.exitCode === 0 && r.signal === null && !r.timedOut ? 'pass' : 'fail',
+    // Resolutions row 6: the limit and the host's own figures matter only for a
+    // timeout, read right here, when the step ended.
+    ...(r.timedOut ? { timeout_ms: opts.timeoutMs, load_avg_1m: loadavg()[0], cpu_count: cpus().length } : {}),
   });
 }
 
@@ -370,6 +382,21 @@ function stepsFailed(steps: RegistrySteps): boolean {
   return (steps.setup !== null && steps.setup.result === 'fail') || steps.commands.some((c) => c.result === 'fail');
 }
 
+/** Every failed step (setup included), in registry order. */
+function failedSteps(steps: RegistrySteps): ValidationStepResult[] {
+  return [...(steps.setup === null ? [] : [steps.setup]), ...steps.commands].filter((s) => s.result === 'fail');
+}
+
+/**
+ * True when at least one step failed and every one of them timed out (Resolutions rows 1
+ * and 2): the case that tells nothing about the code, so a second run never starts for it,
+ * and a stored result holding only this case is the one `create-handoff` runs again.
+ */
+export function allFailedStepsTimedOut(steps: RegistrySteps): boolean {
+  const failed = failedSteps(steps);
+  return failed.length > 0 && failed.every((s) => s.timed_out);
+}
+
 /** `path` starts with `wiki/` and does not start with `wiki/.dispatch/` (the "record path" of merge-delivery's header). */
 function isRecordPath(path: string): boolean {
   return path.startsWith('wiki/') && !path.startsWith('wiki/.dispatch/');
@@ -442,7 +469,9 @@ export async function runHostValidation(opts: RunHostValidationOpts): Promise<Di
   if (!ran.ok) return ran;
   const { setup, commands } = ran.data;
   const failed = stepsFailed(ran.data);
-  const baseline = failed ? await runBaseline(opts, secretValueList.data) : undefined;
+  // Scope point 4: a baseline run says nothing about the code when every failed step only
+  // timed out, and doubles the load at the worst moment, so it does not start for that case.
+  const baseline = failed && !allFailedStepsTimedOut(ran.data) ? await runBaseline(opts, secretValueList.data) : undefined;
   const evidence: ValidationEvidence = {
     schema_version: 1,
     handoff_id: opts.handoffId,
@@ -624,7 +653,9 @@ async function runMergeResultValidation(opts: RunMergeResultValidationOpts): Pro
   const { setup, commands } = ran.data;
   const failed = stepsFailed(ran.data);
   let baseline: ValidationBaseline | undefined;
-  if (failed) {
+  // Resolutions row 1: the same rule as the delivery run's baseline — not due when every
+  // failed step only timed out, since main's head cannot pick the next step from that.
+  if (failed && !allFailedStepsTimedOut(ran.data)) {
     const baseRan = await runRegistrySteps({ dir: opts.dir, sha: opts.targetSha, registry: opts.registry, secretValues: secretValueList.data });
     baseline = baseRan.ok ? { status: 'ran', base_sha: opts.targetSha, ...baseRan.data } : { status: 'not_run', reason: baseRan.message };
   }
@@ -687,10 +718,18 @@ export async function evidenceForMergeResult(opts: RunMergeResultValidationOpts)
 /** Facts from the base-commit run: which delivery-failed steps also fail there, or why it did not run. */
 export type HostValidationBaselineSummary = { status: 'ran'; alsoFailing: string[] } | { status: 'not_run'; reason: string };
 
+/** A timed-out step's facts for the response line and the merge refusals (Resolutions row 6). */
+export interface TimedOutStepSummary {
+  name: string;
+  limitSeconds: number;
+  loadAvg1m: number;
+  cpuCount: number;
+}
+
 /** One-line host validation result carried in the run result and the response doc. */
 export type HostValidationSummary =
   | { status: 'pass'; commandCount: number }
-  | { status: 'fail'; failedCommands: string[]; baseline?: HostValidationBaselineSummary }
+  | { status: 'fail'; failedCommands: string[]; timedOutCommands?: TimedOutStepSummary[]; baseline?: HostValidationBaselineSummary }
   | { status: 'not_run'; reason: string };
 
 /** Lookup of a step by name in a ran baseline (setup included). */
@@ -699,15 +738,33 @@ function baselineStep(b: Extract<ValidationBaseline, { status: 'ran' }>): (name:
   return (name) => steps.find((s) => s.name === name);
 }
 
+function summarizeTimedOutStep(step: ValidationStepResult): TimedOutStepSummary {
+  return {
+    name: step.name,
+    limitSeconds: Math.round((step.timeout_ms ?? 0) / 1000),
+    loadAvg1m: step.load_avg_1m ?? 0,
+    cpuCount: step.cpu_count ?? 0,
+  };
+}
+
 export function summarizeValidation(evidence: ValidationEvidence): HostValidationSummary {
   if (evidence.outcome === 'pass') return { status: 'pass', commandCount: evidence.commands.length };
   const steps = [...(evidence.setup === null ? [] : [evidence.setup]), ...evidence.commands];
-  const failedCommands = steps.filter((s) => s.result === 'fail').map((s) => s.name);
+  const failed = steps.filter((s) => s.result === 'fail');
+  // Point 1: a timed-out step is named apart from a failed one, never folded into the same list.
+  const failedCommands = failed.filter((s) => !s.timed_out).map((s) => s.name);
+  const timedOutCommands = failed.filter((s) => s.timed_out).map(summarizeTimedOutStep);
+  const base: Extract<HostValidationSummary, { status: 'fail' }> = {
+    status: 'fail',
+    failedCommands,
+    ...(timedOutCommands.length > 0 ? { timedOutCommands } : {}),
+  };
   const b = evidence.baseline;
-  if (b === undefined) return { status: 'fail', failedCommands };
-  if (b.status === 'not_run') return { status: 'fail', failedCommands, baseline: b };
+  if (b === undefined) return base;
+  if (b.status === 'not_run') return { ...base, baseline: b };
   const onBase = baselineStep(b);
-  return { status: 'fail', failedCommands, baseline: { status: 'ran', alsoFailing: failedCommands.filter((n) => onBase(n)?.result === 'fail') } };
+  // Point 4 / Resolutions row 3: the baseline note covers only the steps that actually failed.
+  return { ...base, baseline: { status: 'ran', alsoFailing: failedCommands.filter((n) => onBase(n)?.result === 'fail') } };
 }
 
 /**
@@ -790,9 +847,13 @@ function fence(text: string): string {
   return `${ticks}\n${text.replace(/\n$/, '')}\n${ticks}`;
 }
 
-/** Facts only: the step's result on the delivery next to its result on the base commit. */
+/**
+ * Facts only: the step's result on the delivery next to its result on the base commit. Never
+ * written for a timed-out step (Scope point 3): a timeout claims nothing about the code, so it
+ * carries no base-commit comparison, baseline or not.
+ */
 function renderBaselineNote(step: ValidationStepResult, baseline: ValidationBaseline | undefined): string[] {
-  if (step.result !== 'fail' || baseline === undefined || baseline.status !== 'ran') return [];
+  if (step.result !== 'fail' || step.timed_out || baseline === undefined || baseline.status !== 'ran') return [];
   const short = baseline.base_sha.slice(0, 12);
   const onBase = baselineStep(baseline)(step.name);
   const there =
@@ -802,14 +863,24 @@ function renderBaselineNote(step: ValidationStepResult, baseline: ValidationBase
   return [`Result: failed on the delivery; ${there}.`, ''];
 }
 
+/** Facts only: the limit `timeout_ms` set, and the host's own figures when the step ended (Resolutions row 6). */
+function describeTimedOutStep(step: ValidationStepResult): string {
+  const seconds = Math.round((step.timeout_ms ?? 0) / 1000);
+  return `${step.name} timed out at its ${seconds} s limit (\`timeout_ms\`, \`wiki/.dispatch/validation.json\`); host load average (1 min) ${step.load_avg_1m}, ${step.cpu_count} CPUs at the time.`;
+}
+
+function describeTimedOutSteps(steps: readonly ValidationStepResult[]): string {
+  return steps.map(describeTimedOutStep).join(' ');
+}
+
 function renderStep(step: ValidationStepResult): string[] {
   const status = step.timed_out ? 'timed out' : step.signal !== null ? `signal ${step.signal}` : `exit ${step.exit_code}`;
   const lines = [
     `#### ${step.name}: ${step.result.toUpperCase()} (${status}, ${step.duration_ms} ms${step.network ? ', network' : ''})`,
     '',
-    `argv: \`${JSON.stringify(step.argv)}\``,
-    '',
   ];
+  if (step.timed_out) lines.push(describeTimedOutStep(step), '');
+  lines.push(`argv: \`${JSON.stringify(step.argv)}\``, '');
   if (step.stdout_tail.length > 0) lines.push('stdout (tail):', '', fence(step.stdout_tail), '');
   if (step.stderr_tail.length > 0) lines.push('stderr (tail):', '', fence(step.stderr_tail), '');
   if (step.output_truncated) lines.push('_Output exceeded the capture bound; only the tail is shown._', '');
@@ -819,21 +890,31 @@ function renderStep(step: ValidationStepResult): string[] {
 /**
  * WK-0306 (Resolution 1): the one teaching sentence shared by
  * `renderValidationEvidence` below and `merge-delivery.ts`'s failed-evidence
- * refusal. Triggers only when at least one registered `commands[]` step has
- * `result: 'fail'` — never on a command name, never on a setup-only failure
- * (no command ran, so a test-hermeticity remedy does not apply). Defined
- * once here (rule 65: one source of truth) and imported by merge-delivery.ts
- * rather than duplicated.
+ * refusal. Triggers only when at least one registered `commands[]` step
+ * failed by exit code or signal — never on a command name, never on a
+ * setup-only failure (no command ran, so a test-hermeticity remedy does not
+ * apply), and never on a step that only timed out (a timeout is not a test
+ * failure, so the remedy does not apply there either). Defined once here
+ * (rule 65: one source of truth) and imported by merge-delivery.ts rather
+ * than duplicated.
  */
 export const JAIL_HERMETICITY_TEACHING_SENTENCE =
   "failures may be jail-only: fix the test's host dependency or add a capability probe (jail hermeticity contract, docs/dispatch-protocol.md), then call merge-delivery again; it runs the validation again when the stored result is red";
+
+/** True when a registered command failed by exit code or signal — never counting a step that only timed out. */
+function hasFailedNonTimedOutCommand(commands: readonly ValidationStepResult[]): boolean {
+  return commands.some((c) => c.result === 'fail' && !c.timed_out);
+}
 
 /**
  * The text of a refused merge-delivery gate: what failed, and the one next step. A red result whose
  * base commit passes the same steps was introduced by the delivery, so the step is a fix-up handoff;
  * a red result that also fails on the base commit, or has no baseline, is not specific to the
- * delivery, so the step is to fix the host dependency or the base. Any other problem keeps the
- * general step. The override is never offered as a choice.
+ * delivery, so the step is to fix the host dependency or the base. A result whose failed steps all
+ * timed out says neither: a timeout is not a test failure, so it never names "introduced the
+ * failure" or a fix-up — the next step is to call merge-delivery again, which runs the validation
+ * again (Scope point 6). Any other problem keeps the general step. The override is never offered as
+ * a choice.
  */
 export function validationGateRefusal(branch: string, problems: string[], evidence: ValidationEvidence | null): string {
   const head = `Host validation gate refused merge of ${branch}: ${problems.join('; ')}.`;
@@ -842,25 +923,35 @@ export function validationGateRefusal(branch: string, problems: string[], eviden
     return `${head} Fix the cause and call merge-delivery again; it runs the validation again when the stored result is red, missing or stale. ${override}`;
   }
   const summary = summarizeValidation(evidence);
+  const failedCommands = summary.status === 'fail' ? summary.failedCommands : [];
+  const timedOutCommands = summary.status === 'fail' ? (summary.timedOutCommands ?? []) : [];
+  const timedOutSteps = [...(evidence.setup === null ? [] : [evidence.setup]), ...evidence.commands].filter(
+    (s) => s.result === 'fail' && s.timed_out,
+  );
+  const timedOutNote = timedOutCommands.length > 0 ? ` ${describeTimedOutSteps(timedOutSteps)} A timeout is not a test failure.` : '';
+  if (failedCommands.length === 0 && timedOutCommands.length > 0) {
+    return `${head}${timedOutNote} Next step: call merge-delivery again; it runs the validation again. If it times out again, raise timeout_ms in wiki/.dispatch/validation.json, or report to the operator. ${override}`;
+  }
   const baseline = summary.status === 'fail' ? summary.baseline : undefined;
   if (baseline?.status === 'ran' && baseline.alsoFailing.length === 0) {
-    return `${head} The base commit passes the same commands, so this delivery introduced the failure. Next step: dispatch a fix-up handoff with base_ref: ${branch}, then call merge-delivery on the fix-up handoff. ${override}`;
+    return `${head}${timedOutNote} The base commit passes the same commands, so this delivery introduced the failure. Next step: dispatch a fix-up handoff with base_ref: ${branch}, then call merge-delivery on the fix-up handoff. ${override}`;
   }
   const cause =
     baseline?.status === 'ran'
       ? `The same commands also fail on the base commit (${baseline.alsoFailing.join(', ')}), so the failure is not specific to this delivery.`
       : `The same commands did not run on the base commit (${baseline?.reason.replace(/\s+/g, ' ').trim() ?? 'no baseline recorded'}), so the failure is not known to be specific to this delivery.`;
-  const teaching = evidence.commands.some((c) => c.result === 'fail') ? ` ${JAIL_HERMETICITY_TEACHING_SENTENCE}.` : '';
-  return `${head} ${cause} Next step: fix the failing command's host dependency or the base commit, then call merge-delivery again; it runs the validation again when the stored result is red.${teaching} ${override}`;
+  const teaching = hasFailedNonTimedOutCommand(evidence.commands) ? ` ${JAIL_HERMETICITY_TEACHING_SENTENCE}.` : '';
+  return `${head}${timedOutNote} ${cause} Next step: fix the failing command's host dependency or the base commit, then call merge-delivery again; it runs the validation again when the stored result is red.${teaching} ${override}`;
 }
 
 /**
  * The text of a refused merge-delivery gate for the merge result (point 6 of merge-delivery's header): what failed
- * (or could not run), and the one next step. A red result whose target (`targetSha`, H) passes every
+ * or timed out (or could not run), and the one next step. A red result whose target (`targetSha`, H) passes every
  * step the merge result failed is specific to combining the branch with main; one H also fails is not
- * specific to this branch; no baseline carries neither claim. The override is never offered as a
- * choice. `mergeBaseSha` is `null` only when `git merge-base` itself failed, in which case the
- * combining sentence names no sha.
+ * specific to this branch; no baseline carries neither claim. A result whose failed steps all timed
+ * out says none of that: main's head never ran (Resolutions row 1), so the next step is to call
+ * merge-delivery again, never a fix-up. The override is never offered as a choice. `mergeBaseSha` is
+ * `null` only when `git merge-base` itself failed, in which case the combining sentence names no sha.
  */
 export function mergeResultGateRefusal(opts: {
   branch: string;
@@ -879,26 +970,37 @@ export function mergeResultGateRefusal(opts: {
   }
   const evidence = opts.evidence;
   const steps = [...(evidence.setup === null ? [] : [evidence.setup]), ...evidence.commands];
-  const failedNames = steps.filter((s) => s.result === 'fail').map((s) => s.name);
-  const head = `Host validation gate refused merge of ${branch}: the merge result of ${branch} into ${h12} (tree ${t12}) failed (${failedNames.join(', ')}); the branch head passed on its own.`;
+  const failedSteps = steps.filter((s) => s.result === 'fail' && !s.timed_out);
+  const timedOutSteps = steps.filter((s) => s.result === 'fail' && s.timed_out);
+  const failedNames = failedSteps.map((s) => s.name);
+  const timedOutNames = timedOutSteps.map((s) => s.name);
+  const resultParts = [
+    ...(failedNames.length > 0 ? [`failed (${failedNames.join(', ')})`] : []),
+    ...(timedOutNames.length > 0 ? [`timed out (${timedOutNames.join(', ')})`] : []),
+  ];
+  const head = `Host validation gate refused merge of ${branch}: the merge result of ${branch} into ${h12} (tree ${t12}) ${resultParts.join('; ')}; the branch head passed on its own.`;
+  const timedOutNote = timedOutSteps.length > 0 ? ` ${describeTimedOutSteps(timedOutSteps)} A timeout is not a test failure.` : '';
+  if (failedNames.length === 0 && timedOutSteps.length > 0) {
+    return `${head}${timedOutNote} Next step: call merge-delivery again; it runs the validation again. If it times out again, raise timeout_ms in wiki/.dispatch/validation.json, or report to the operator. ${override}`;
+  }
   const baseline = evidence.baseline;
   if (baseline === undefined) {
-    return `${head} ${override}`;
+    return `${head}${timedOutNote} ${override}`;
   }
   if (baseline.status === 'not_run') {
-    return `${head} The same commands did not run on main's head (${baseline.reason.replace(/\s+/g, ' ').trim()}). Next step: call merge-delivery again; it runs the validation again when the stored result is red. Report to the operator if it stays red. ${override}`;
+    return `${head}${timedOutNote} The same commands did not run on main's head (${baseline.reason.replace(/\s+/g, ' ').trim()}). Next step: call merge-delivery again; it runs the validation again when the stored result is red. Report to the operator if it stays red. ${override}`;
   }
   const onBase = [...(baseline.setup === null ? [] : [baseline.setup]), ...baseline.commands];
   const alsoFailing = failedNames.filter((n) => onBase.find((s) => s.name === n)?.result === 'fail');
   if (alsoFailing.length === 0) {
     const sinceWhat = opts.mergeBaseSha === null ? "main's commits since the branch was cut" : `main's commits since ${opts.mergeBaseSha.slice(0, 12)}`;
     return (
-      `${head} Main's head ${h12} passes the same commands, so the failure comes from combining this branch with ${sinceWhat}. ` +
+      `${head}${timedOutNote} Main's head ${h12} passes the same commands, so the failure comes from combining this branch with ${sinceWhat}. ` +
       `Next step: dispatch a fix-up handoff with base_ref: ${branch} whose fixup_context names the failing steps and those commits, ` +
       `then call merge-delivery on the fix-up handoff; when the fix belongs on main, report to the operator. ${override}`
     );
   }
-  return `${head} Main's head ${h12} also fails ${alsoFailing.join(', ')}, so main is red without this branch. Next step: report to the operator, and call merge-delivery again once main is green. ${override}`;
+  return `${head}${timedOutNote} Main's head ${h12} also fails ${alsoFailing.join(', ')}, so main is red without this branch. Next step: report to the operator, and call merge-delivery again once main is green. ${override}`;
 }
 
 /**
@@ -915,13 +1017,15 @@ export function renderValidationEvidence(evidence: ValidationEvidence): string {
   }
   if (evidence.setup !== null) lines.push(...renderStep(evidence.setup), ...renderBaselineNote(evidence.setup, evidence.baseline));
   if (evidence.setup !== null && evidence.setup.result === 'fail') {
-    lines.push('Setup failed, so no registered command ran.', '');
+    // Scope point 5: a timed-out setup reads like a timed-out command above, and this sentence
+    // still says no command ran, naming which of the two happened.
+    lines.push(evidence.setup.timed_out ? 'Setup timed out, so no registered command ran.' : 'Setup failed, so no registered command ran.', '');
   }
   for (const command of evidence.commands) lines.push(...renderStep(command), ...renderBaselineNote(command, evidence.baseline));
   if (evidence.baseline?.status === 'not_run') {
     lines.push(`The same steps did not run on the base commit: ${evidence.baseline.reason.replace(/\s+/g, ' ').trim()}.`, '');
   }
-  if (evidence.commands.some((c) => c.result === 'fail')) {
+  if (hasFailedNonTimedOutCommand(evidence.commands)) {
     lines.push(`_${JAIL_HERMETICITY_TEACHING_SENTENCE}_`, '');
   }
   return lines.join('\n').trimEnd();

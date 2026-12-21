@@ -16,7 +16,7 @@ import { FIXUP_FINDINGS_HEADING } from '../packages/dispatch-core/src/assemble.j
 import { createHandoff } from '../packages/dispatch-core/src/create-handoff.js';
 import { parseHandoff } from '../packages/dispatch-core/src/ho.js';
 import type { CreateHandoffInput } from '../packages/dispatch-core/src/types.js';
-import { readValidationEvidence, validationEvidencePath } from '../packages/dispatch-core/src/host-validation.js';
+import { readValidationEvidence, validationEvidencePath, type ValidationEvidence } from '../packages/dispatch-core/src/host-validation.js';
 import { tools } from '../packages/dispatch-mcp/src/tools.js';
 import { makeDeliveredHead } from './helpers/delivered-head.js';
 import { MAX_FIXUPS_PER_CHAIN } from '../packages/dispatch-core/src/work-item-chain.js';
@@ -1487,5 +1487,90 @@ describe('createHandoff chains a slice on the work item\'s last delivery', () =>
     if (!evidence.ok) throw new Error(evidence.message);
     if (evidence.data === null) throw new Error('expected evidence to be produced');
     expect(evidence.data.commands[0]?.stdout_tail).toContain(TOKEN);
+  }, 30_000);
+
+  /** A stored red evidence file for the head whose only failed step timed out (Resolutions row 9). */
+  async function writeTimedOutEvidence(hoId: string, runId: string, branch: string, sha: string): Promise<void> {
+    const pathResult = validationEvidencePath(repo, hoId, runId);
+    if (!pathResult.ok) throw new Error(pathResult.message);
+    const evidence: ValidationEvidence = {
+      schema_version: 1,
+      handoff_id: hoId,
+      run_id: runId,
+      delivery_branch: branch,
+      delivery_sha: sha,
+      registry_fingerprint: 'sha256:fixture',
+      started_at: '2026-12-21T00:00:00.000Z',
+      completed_at: '2026-12-21T00:00:01.000Z',
+      setup: null,
+      commands: [
+        {
+          name: 'check',
+          argv: ['sh', '-c', 'sleep 5'],
+          network: false,
+          exit_code: null,
+          signal: null,
+          timed_out: true,
+          timeout_ms: 1_000,
+          duration_ms: 1_000,
+          stdout_tail: '',
+          stderr_tail: '',
+          output_truncated: false,
+          result: 'fail',
+          load_avg_1m: 0.5,
+          cpu_count: 4,
+        },
+      ],
+      outcome: 'fail',
+    };
+    await mkdir(dirname(pathResult.data), { recursive: true });
+    await writeFile(pathResult.data, `${JSON.stringify(evidence, null, 2)}\n`, 'utf-8');
+  }
+
+  // Acceptance (Slice s1): Resolutions row 9, option (a) — a stored red result for the chain
+  // head whose only failed step timed out is run again once by create-handoff, the evidence file
+  // is rewritten, and the slice is created when the new result passes.
+  it.skipIf(!BWRAP_FUNCTIONAL)('a stored red result for the head that only timed out is run again once: the evidence file is rewritten and the slice is created', async () => {
+    await setupChainRepo(CHAIN_WK, CHAIN_SLICES);
+    await registerValidationCommand(TOKEN);
+    const head = await makeDeliveredHead({ dir: repo, hoId: 'HO-0001', workItem: CHAIN_WK, slice: 's1', storedEvidence: 'none' });
+    await writeTimedOutEvidence(head.hoId, head.runId, head.branch, head.sha);
+
+    const evidencePath = validationEvidencePath(repo, head.hoId, head.runId);
+    if (!evidencePath.ok) throw new Error(evidencePath.message);
+    const before = await readFile(evidencePath.data, 'utf-8');
+    expect(before).toContain('"timed_out": true');
+
+    const created = await createHandoff(chainInput({ slice: 's2' }));
+    expect(created.ok).toBe(true);
+
+    const after = await readFile(evidencePath.data, 'utf-8');
+    expect(after).not.toBe(before);
+    const evidence = await readValidationEvidence(evidencePath.data);
+    if (!evidence.ok) throw new Error(evidence.message);
+    if (evidence.data === null) throw new Error('expected evidence to be produced');
+    expect(evidence.data.outcome).toBe('pass');
+    expect(evidence.data.commands[0]?.stdout_tail).toContain(TOKEN);
+  }, 30_000);
+
+  // A stored red result for the head that still only times out on rerun refuses, naming the
+  // timeout — never a fix-up (Scope point 7).
+  it.skipIf(!BWRAP_FUNCTIONAL)('a stored red result for the head that times out again refuses SLICE_NOT_READY naming the timeout, never a fix-up', async () => {
+    await setupChainRepo(CHAIN_WK, CHAIN_SLICES);
+    await mkdir(join(repo, 'wiki', '.dispatch'), { recursive: true });
+    await writeFile(
+      join(repo, 'wiki', '.dispatch', 'validation.json'),
+      JSON.stringify({ schema_version: 1, setup: null, commands: [{ name: 'check', argv: ['bash', '-c', 'sleep 5'], timeout_ms: 1_000 }] }),
+    );
+    const head = await makeDeliveredHead({ dir: repo, hoId: 'HO-0001', workItem: CHAIN_WK, slice: 's1', storedEvidence: 'none' });
+    await writeTimedOutEvidence(head.hoId, head.runId, head.branch, head.sha);
+
+    const created = await createHandoff(chainInput({ slice: 's2' }));
+    expect(created.ok).toBe(false);
+    if (created.ok) return;
+    expect(created.error).toBe('SLICE_NOT_READY');
+    expect((created.detail as { reason: string }).reason).toBe('head_not_green');
+    expect(created.message).toContain('timed out');
+    expect(created.message).not.toContain('fix-up');
   }, 30_000);
 });

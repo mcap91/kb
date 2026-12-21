@@ -13,7 +13,7 @@ import { FIXUP_FINDINGS_HEADING } from './assemble.js';
 import { checkWriteScopeEntryShape, readFirstEntryExists } from './admission.js';
 import { checkWriteScopeEntryKind } from './write-scope-chain.js';
 import { parseHandoff } from './ho.js';
-import { evidenceForDelivery, readValidationEvidence, validationEvidencePath, type ValidationEvidence } from './host-validation.js';
+import { allFailedStepsTimedOut, evidenceForDelivery, readValidationEvidence, validationEvidencePath, type ValidationEvidence } from './host-validation.js';
 import { loadValidationRegistry } from './repo-config.js';
 import { findWorkItemChainHead, latestDeliveredRun, mergedSliceDeliveries, refuseConflictsWithHead, sliceChainState, walkChain, MAX_FIXUPS_PER_CHAIN } from './work-item-chain.js';
 import { probeWikiSource } from './wiki-source.js';
@@ -517,9 +517,14 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
       const pathCheck = validationEvidencePath(targetDir, headHoId, runId);
       if (!pathCheck.ok) return pathCheck;
       const stored = await readValidationEvidence(pathCheck.data);
+      // Resolutions row 9, option (a): a stored red for the head is read and never run again,
+      // except when every one of its failed steps only timed out — a timeout claims nothing
+      // about the code, so it is run again once, the same way as when nothing is stored.
+      const storedForHead = stored.ok && stored.data !== null && stored.data.delivery_sha === headSha ? stored.data : null;
+      const rerunNeeded = storedForHead === null || (storedForHead.outcome === 'fail' && allFailedStepsTimedOut(storedForHead));
       let evidence: ValidationEvidence;
-      if (stored.ok && stored.data !== null && stored.data.delivery_sha === headSha) {
-        evidence = stored.data;
+      if (!rerunNeeded) {
+        evidence = storedForHead;
       } else {
         const registry = await loadValidationRegistry(targetDir);
         if (!registry.ok) return registry;
@@ -541,6 +546,16 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
         evidence = produced.data;
       }
       if (evidence.outcome !== 'pass') {
+        if (allFailedStepsTimedOut(evidence)) {
+          const timedOutNames = [...(evidence.setup === null ? [] : [evidence.setup]), ...evidence.commands]
+            .filter((s) => s.result === 'fail' && s.timed_out)
+            .map((s) => s.name);
+          return fail(
+            'SLICE_NOT_READY',
+            `Slice ${slice} of ${wk} chains on ${headHoId}, whose last delivery's host validation timed out (${timedOutNames.join(', ')}). A timeout is not a test failure. Next step: call create-handoff again; it runs the validation again. If it times out again, raise timeout_ms in wiki/.dispatch/validation.json, or report to the operator.`,
+            { reason: 'head_not_green' },
+          );
+        }
         return fail(
           'SLICE_NOT_READY',
           `Slice ${slice} of ${wk} chains on ${headHoId}, whose last delivery's host validation failed. Next step: dispatch a fix-up of it (base_ref: dispatch/${headHoId} with fixup_context).`,

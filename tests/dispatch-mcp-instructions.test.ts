@@ -341,4 +341,35 @@ describe('kb-dispatch MCP instructions', () => {
     expect(foregroundWatchSentences(HEADLESS_WATCH)).toEqual([]);
     expect(foregroundWatchSentences('Run its `watch` command in the background.')).toEqual([]);
   });
+
+  function collapsed(relPath: string): string {
+    return fs.readFileSync(path.join(repoRoot, relPath), 'utf-8').replace(/\s+/g, ' ');
+  }
+
+  // Why: a failed test and a timed-out step send a build seat down different paths (a fix-up vs
+  // calling the gate again); the loop text must tell them apart within the 2,048-character cap.
+  it('tells a failed test from a timed-out step within the 2,048-character cap, and the next-slice recipe step says the same', () => {
+    const delivered = INSTRUCTIONS.slice(0, DELIVERED_CHARS);
+    expect(delivered).toContain('A failed test gets a fix-up or a report; a timed-out step gets the gate called again.');
+    expect(REFERENCE).toContain('a stored result whose failed steps all timed out is run again once instead, and refused as timed out, never as a fix-up, if it stays red');
+  });
+
+  // Why: a human reader of the protocol doc needs the same distinction: the response line, that
+  // no second run starts when every failed step timed out, and the next step to call.
+  it('states the timeout case in docs/dispatch-protocol.md: the response line, no base-commit run, and the next step', () => {
+    const protocolCollapsed = collapsed('docs/dispatch-protocol.md');
+    expect(protocolCollapsed).toContain('Host validation: fail (pytest: timed out at 900 s).');
+    expect(protocolCollapsed).toContain('Host validation: fail (lint; pytest: timed out at 900 s).');
+    expect(protocolCollapsed).toContain(
+      "says a timeout is not a test failure and needs no fix-up, names the gate calls that run the validation again",
+    );
+    expect(protocolCollapsed).toContain(
+      'in which case the baseline does not run at all: a timeout says nothing about the code',
+    );
+    expect(protocolCollapsed).toContain('A timed-out step gets the gate called again, never a fix-up');
+    expect(protocolCollapsed).toContain('A red result whose failed steps all timed out names them as timed out');
+    expect(protocolCollapsed).toContain(
+      'is run again once, the same way as when no stored result exists, and the new result decides the call',
+    );
+  });
 });

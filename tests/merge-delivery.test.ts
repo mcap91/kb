@@ -141,6 +141,16 @@ async function registerFailingCommand(dir: string): Promise<void> {
   );
 }
 
+/** Registers a command that outlives its own limit on any delivery, so the head's evidence is a timeout; merge-delivery produces it live. */
+async function registerTimingOutCommand(dir: string): Promise<void> {
+  await mkdir(join(dir, 'wiki', '.dispatch'), { recursive: true });
+  await writeAndCommit(
+    dir,
+    { 'wiki/.dispatch/validation.json': JSON.stringify({ schema_version: 1, commands: [{ name: 'test', argv: ['bash', '-c', 'sleep 5'], timeout_ms: 1_000 }] }) },
+    'register a command that times out',
+  );
+}
+
 const REVIEWED_RUN = 'RUN-00000000-0000-4000-8000-000000000001';
 /** Replaced with the delivery sha by `createDeliveryBranch`, which runs after the review HO is written. */
 const REVIEWED_SHA_STAMP = '__REVIEWED_SHA__';
@@ -1449,6 +1459,27 @@ describe('mergeDelivery host validation gate (WK-0294, DEC-0047 A1.2 / A2 R6 R8 
     // teaches the loop — fix the host dependency or add a capability probe.
     expect(result.message).toContain(JAIL_HERMETICITY_TEACHING_SENTENCE);
   });
+
+  // Acceptance (Slice s1): the branch-head refusal for a result whose failed steps all timed out
+  // names the timeout, the limit, the host's load and CPU count, says a timeout is not a test
+  // failure, and names the gate call again — never "introduced the failure" or a fix-up.
+  it.skipIf(!BWRAP_FUNCTIONAL)('refuses a timed-out command without an override, naming the timeout and calling merge-delivery again — never a fix-up', async () => {
+    await setupReviewedDelivery();
+    await registerTimingOutCommand(repoDir);
+    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('ADMISSION_FAILED');
+    expect(result.message).toContain('host validation timed out (test)');
+    expect(result.message).toContain('test timed out at its 1 s limit');
+    expect(result.message).toContain('A timeout is not a test failure.');
+    expect(result.message).toContain('Next step: call merge-delivery again; it runs the validation again.');
+    expect(result.message).toContain('raise timeout_ms in wiki/.dispatch/validation.json');
+    expect(result.message).not.toContain('introduced the failure');
+    expect(result.message).not.toContain('fix-up');
+    expect(result.message).not.toContain(JAIL_HERMETICITY_TEACHING_SENTENCE);
+    expect(result.message.endsWith('An override needs an explicit operator instruction.')).toBe(true);
+  }, 30_000);
 
   it.skipIf(!BWRAP_FUNCTIONAL)('a red result that passes on the base commit refuses with the fix-up next step and without the jail-only sentence', async () => {
     await setupReviewedDelivery();

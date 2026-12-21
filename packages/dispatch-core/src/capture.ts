@@ -25,7 +25,7 @@ import type { BackendFingerprint } from './model-registry.js';
 import type { RecoveryBlockEvidence, RecoveryBlockPayload } from './recovery-block.js';
 import type { PiCompaction } from './adapters/pi.js';
 import type { BackendFamily } from './repo-config.js';
-import type { HostValidationBaselineSummary, HostValidationSummary } from './host-validation.js';
+import type { HostValidationBaselineSummary, HostValidationSummary, TimedOutStepSummary } from './host-validation.js';
 import { scrubText, type SecretValue } from './secret-scrub.js';
 import type { ParsedDeniedDestinations } from './tunnel.js';
 
@@ -1021,14 +1021,31 @@ function describeBaseline(b: HostValidationBaselineSummary | undefined): string 
   return ` Also failing on the base commit: ${b.alsoFailing.join(', ')}.`;
 }
 
+/** Facts only: the limit, and the host's own load average and CPU count when the step ended (Scope point 2). */
+function describeTimedOutStep(t: TimedOutStepSummary): string {
+  return `${t.name}'s host load average (1 min) was ${t.loadAvg1m} across ${t.cpuCount} CPUs when it ended.`;
+}
+
 function describeHostValidation(v: HostValidationSummary): string {
   switch (v.status) {
     case 'pass':
       return v.commandCount === 0
         ? 'Host validation: no command ran (none registered in wiki/.dispatch/validation.json); merge-delivery refuses NO_VALIDATION_REGISTRY unless an operator overrides.'
         : 'Host validation: pass.';
-    case 'fail':
-      return `Host validation: fail (${v.failedCommands.join(', ')}).${describeBaseline(v.baseline)}`;
+    case 'fail': {
+      const timedOut = v.timedOutCommands ?? [];
+      // Point 1: a timed-out step is named apart from a failed one, with its limit in seconds.
+      const failedPart = v.failedCommands.join(', ');
+      const timedOutPart = timedOut.map((t) => `${t.name}: timed out at ${t.limitSeconds} s`).join(', ');
+      const commandsPart = [failedPart, timedOutPart].filter((p) => p.length > 0).join('; ');
+      // Point 2: the load, the CPU count, that it is not a test failure, the gate calls that
+      // re-run it, and where the limit lives.
+      const timedOutNote =
+        timedOut.length > 0
+          ? ` ${timedOut.map(describeTimedOutStep).join(' ')} A timeout is not a test failure and needs no fix-up. The next derive-review or merge-delivery call, and create-handoff for the next slice, run the validation again. The limit is timeout_ms in wiki/.dispatch/validation.json.`
+          : '';
+      return `Host validation: fail (${commandsPart}).${timedOutNote}${describeBaseline(v.baseline)}`;
+    }
     case 'not_run':
       return `Host validation: not run (${v.reason.replace(/\s+/g, ' ').trim()}).`;
   }

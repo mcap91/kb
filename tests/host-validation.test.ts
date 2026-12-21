@@ -32,6 +32,7 @@ import {
   codePathsBetween,
   evidenceForDelivery,
   evidenceForMergeResult,
+  mergeResultGateRefusal,
   readMergeValidationEvidence,
   readValidationEvidence,
   renderValidationEvidence,
@@ -207,7 +208,11 @@ describe.skipIf(!BWRAP_FUNCTIONAL)('runHostValidation (WK-0294) — real bwrap',
     const result = await run(registry({ commands: [{ name: 'hang', argv: ['bash', 'hang.sh'], timeout_ms: 1_000 }] }));
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.data.commands[0]).toMatchObject({ timed_out: true, result: 'fail' });
+    expect(result.data.commands[0]).toMatchObject({ timed_out: true, result: 'fail', timeout_ms: 1_000 });
+    // Resolutions row 6: the host's own figures, read from the real OS when the step ended.
+    expect(result.data.commands[0]?.load_avg_1m).toEqual(expect.any(Number));
+    expect(result.data.commands[0]?.cpu_count).toEqual(expect.any(Number));
+    expect(result.data.commands[0]?.cpu_count).toBeGreaterThan(0);
     let survivors = '';
     try {
       survivors = execFileSync('pgrep', ['-f', marker]).toString().trim();
@@ -531,6 +536,35 @@ describe.skipIf(!BWRAP_FUNCTIONAL)('runHostValidation (WK-0294) — real bwrap',
       expect(result.data.baseline).toMatchObject({ status: 'ran', base_sha: facts.targetSha });
     });
 
+    // Resolutions row 1: a timeout says nothing about the code, so main's head never runs for it —
+    // one rule for both second runs (the delivery's own baseline, and this one).
+    it('does not run on main\'s head when every failed step of the merge result timed out, and the refusal names the timeout', async () => {
+      const facts = await buildMergeResult({ 'ours.txt': 'ours\n' }, { 'theirs.txt': 'theirs\n' });
+      const reg = registry({ commands: [{ name: 'hang', argv: ['bash', '-c', 'sleep 5'], timeout_ms: 1_000 }] });
+      const result = await evidenceForMergeResult(mergeOpts(facts, reg));
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.data.outcome).toBe('fail');
+      expect(result.data.commands[0]).toMatchObject({ timed_out: true, timeout_ms: 1_000 });
+      expect('baseline' in result.data).toBe(false);
+      const text = mergeResultGateRefusal({
+        branch: 'dispatch/HO-0001',
+        targetSha: facts.targetSha,
+        tree: facts.tree,
+        mergeBaseSha: facts.targetSha,
+        evidence: result.data,
+        cause: null,
+      });
+      expect(text).toContain('timed out (hang)');
+      expect(text).toContain('hang timed out at its 1 s limit');
+      expect(text).toContain('A timeout is not a test failure.');
+      expect(text).toContain('Next step: call merge-delivery again; it runs the validation again.');
+      expect(text).not.toContain('introduced the failure');
+      expect(text).not.toContain('fix-up');
+      expect(text).not.toContain(JAIL_HERMETICITY_TEACHING_SENTENCE);
+      expect(text.endsWith('An override needs an explicit operator instruction.')).toBe(true);
+    }, 30_000);
+
     it('reuses a stored passing record for a record-equal tree without spawning the jail again', async () => {
       const facts = await buildMergeResult({ 'ours.txt': 'ours\n' }, { 'theirs.txt': 'theirs\n' });
       const reg = registry({ commands: [{ name: 'ok', argv: ['bash', '-c', 'exit 0'], timeout_ms: 30_000 }] });
@@ -737,6 +771,75 @@ describe.skipIf(!BWRAP_FUNCTIONAL)('runHostValidation (WK-0294) — real bwrap',
       expect(renderValidationEvidence(result.data)).toContain('did not run on the base commit');
       expect(summarizeValidation(result.data)).toMatchObject({ baseline: { status: 'not_run' } });
     });
+
+    // Scope point 4 / Resolutions row 1: a timeout claims nothing about the code, so a baseline
+    // that would only double the load never starts for it.
+    it('does not run a baseline when every failed step timed out', async () => {
+      await commitOnBase({ 't.sh': 'exit 1\n' });
+      deliverySha = await deliver({ 't.sh': 'sleep 5\n' });
+      const timeoutCmd = registry({ commands: [{ name: 'test', argv: ['bash', 't.sh'], timeout_ms: 1_000 }] });
+      const spy = vi.spyOn(spawnIsolatedModule, 'spawnIsolated');
+      try {
+        const result = await run(timeoutCmd);
+        expect(result.ok).toBe(true);
+        if (!result.ok) return;
+        expect(result.data.outcome).toBe('fail');
+        expect(result.data.commands[0]).toMatchObject({ timed_out: true });
+        expect('baseline' in result.data).toBe(false);
+        expect(spy).toHaveBeenCalledTimes(1);
+      } finally {
+        spy.mockRestore();
+      }
+    }, 30_000);
+
+    // Resolutions row 3: a genuine failure still earns its baseline run, which covers the whole
+    // registry; the timed-out step alongside it carries no baseline note of its own.
+    it('runs the baseline for a mixed delivery (one failed, one timed out), whose note covers only the failed step', async () => {
+      const baseSha = await commitOnBase({ 't.sh': 'exit 1\n', 'hang.sh': 'exit 0\n' });
+      deliverySha = await deliver({ 't.sh': 'exit 1\n', 'hang.sh': 'sleep 5\n' });
+      const mixed = registry({
+        commands: [
+          { name: 'test', argv: ['bash', 't.sh'], timeout_ms: 30_000 },
+          { name: 'hang', argv: ['bash', 'hang.sh'], timeout_ms: 1_000 },
+        ],
+      });
+      const result = await run(mixed);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.data.outcome).toBe('fail');
+      expect(result.data.commands).toMatchObject([{ name: 'test', result: 'fail', timed_out: false }, { name: 'hang', result: 'fail', timed_out: true }]);
+      expect(result.data.baseline).toMatchObject({ status: 'ran', base_sha: baseSha });
+      const rendered = renderValidationEvidence(result.data);
+      expect(rendered.match(/Result: failed on the delivery/g)).toHaveLength(1);
+      expect(rendered).toContain(`failed on the delivery; failed on the base commit \`${baseSha.slice(0, 12)}\``);
+      expect(summarizeValidation(result.data)).toMatchObject({
+        status: 'fail',
+        failedCommands: ['test'],
+        timedOutCommands: [{ name: 'hang' }],
+        baseline: { status: 'ran', alsoFailing: ['test'] },
+      });
+    }, 30_000);
+
+    // Scope point 5: a timed-out setup reads like a timed-out command, no registered command runs,
+    // and (point 4) no baseline runs either, since its one failed step timed out.
+    it('a timed-out setup step runs no registered command and no baseline', async () => {
+      deliverySha = await deliver({ 'noop.txt': 'noop\n' });
+      const setupTimeout = registry({
+        setup: { argv: ['bash', '-c', 'sleep 5'], timeout_ms: 1_000 },
+        commands: [{ name: 'unit', argv: ['bash', '-c', 'echo should-not-run'], timeout_ms: 30_000 }],
+      });
+      const result = await run(setupTimeout);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.data.outcome).toBe('fail');
+      expect(result.data.setup).toMatchObject({ timed_out: true, result: 'fail', timeout_ms: 1_000 });
+      expect(result.data.commands).toEqual([]);
+      expect('baseline' in result.data).toBe(false);
+      const rendered = renderValidationEvidence(result.data);
+      expect(rendered).toContain('Setup timed out, so no registered command ran.');
+      expect(rendered).not.toContain('Setup failed, so no registered command ran.');
+      expect(rendered).not.toContain(JAIL_HERMETICITY_TEACHING_SENTENCE);
+    }, 30_000);
   });
 
   // Why: HO validation text is never executed — with no registry the host runs nothing and clones nothing.
@@ -918,6 +1021,57 @@ describe('renderValidationEvidence teaching sentence (WK-0306, Resolution 1)', (
     expect(rendered).not.toContain(JAIL_HERMETICITY_TEACHING_SENTENCE);
   });
 
+  // Resolutions row 6: a timed-out step's render shows its limit and the host's own figures, and
+  // carries none of the hermeticity remedy (a timeout is not a test failure).
+  it('shows the limit and the host figures for a timed-out command, with no jail hermeticity sentence', () => {
+    const rendered = renderValidationEvidence(
+      evidence({
+        commands: [step({ name: 'pytest', timed_out: true, timeout_ms: 900_000, load_avg_1m: 3.42, cpu_count: 8, exit_code: null, result: 'fail' })],
+        outcome: 'fail',
+      }),
+    );
+    expect(rendered).toContain('pytest timed out at its 900 s limit');
+    expect(rendered).toContain('host load average (1 min) 3.42, 8 CPUs');
+    expect(rendered).not.toContain(JAIL_HERMETICITY_TEACHING_SENTENCE);
+  });
+
+  // Scope point 5: a timed-out setup reads like a timed-out command, and the "no command ran"
+  // sentence names the timeout, not a failure.
+  it('says setup timed out, not failed, when setup is the one that timed out', () => {
+    const rendered = renderValidationEvidence(
+      evidence({
+        setup: step({ name: 'setup', network: true, timed_out: true, timeout_ms: 5_000, load_avg_1m: 1.1, cpu_count: 4, exit_code: null, result: 'fail' }),
+        commands: [],
+        outcome: 'fail',
+      }),
+    );
+    expect(rendered).toContain('Setup timed out, so no registered command ran.');
+    expect(rendered).not.toContain('Setup failed, so no registered command ran.');
+    expect(rendered).not.toContain(JAIL_HERMETICITY_TEACHING_SENTENCE);
+  });
+
+  // Scope point 3: a timeout claims nothing about the code, so its step never carries a
+  // base-commit comparison, even when a genuine failure alongside it does.
+  it('writes no baseline note under a timed-out step, even when a genuine failure alongside it has one', () => {
+    const rendered = renderValidationEvidence(
+      evidence({
+        commands: [
+          step({ name: 'lint', exit_code: 1, result: 'fail' }),
+          step({ name: 'pytest', timed_out: true, timeout_ms: 900_000, load_avg_1m: 2, cpu_count: 4, exit_code: null, result: 'fail' }),
+        ],
+        outcome: 'fail',
+        baseline: {
+          status: 'ran',
+          base_sha: 'b'.repeat(40),
+          setup: null,
+          commands: [step({ name: 'lint' }), step({ name: 'pytest', timed_out: true, timeout_ms: 900_000, exit_code: null, result: 'fail' })],
+        },
+      }),
+    );
+    expect(rendered.match(/Result: failed on the delivery/g)).toHaveLength(1);
+    expect(rendered).toContain('failed on the delivery; passed on the base commit');
+  });
+
   describe('merge refusal text (validationGateRefusal)', () => {
     const OVERRIDE_SENTENCE = 'An override needs an explicit operator instruction.';
     const red = (baseline?: ValidationEvidence['baseline']) =>
@@ -960,6 +1114,96 @@ describe('renderValidationEvidence teaching sentence (WK-0306, Resolution 1)', (
       expect(text).not.toContain(JAIL_HERMETICITY_TEACHING_SENTENCE);
       expect(text).not.toContain('fix-up handoff');
     });
+
+    // Scope point 6: a result whose failed steps all timed out never says the delivery introduced
+    // the failure and never names a fix-up — the next step is to call merge-delivery again.
+    it('every failed step timed out: names the timeout, the limit, the load and CPU count; no "introduced the failure", no fix-up, no hermeticity sentence', () => {
+      const timedOut = step({ name: 'pytest', timed_out: true, timeout_ms: 900_000, load_avg_1m: 3.42, cpu_count: 8, exit_code: null, result: 'fail' });
+      const text = refusal(evidence({ commands: [timedOut], outcome: 'fail' }), ['host validation timed out (pytest)']);
+      expect(text).toContain('host validation timed out (pytest)');
+      expect(text).toContain('pytest timed out at its 900 s limit');
+      expect(text).toContain('host load average (1 min) 3.42, 8 CPUs');
+      expect(text).toContain('A timeout is not a test failure.');
+      expect(text).toContain('Next step: call merge-delivery again; it runs the validation again.');
+      expect(text).toContain('raise timeout_ms in wiki/.dispatch/validation.json');
+      expect(text).not.toContain('introduced the failure');
+      expect(text).not.toContain('fix-up');
+      expect(text).not.toContain(JAIL_HERMETICITY_TEACHING_SENTENCE);
+      expect(text.endsWith(OVERRIDE_SENTENCE)).toBe(true);
+    });
+
+    // Scope point 6: a failed step keeps its own text; the timed-out step alongside it is named apart.
+    it('one failed and one timed out: the failed step keeps its fix-up text, and the timed-out one is named apart', () => {
+      const failed = step({ name: 'lint', exit_code: 1, result: 'fail' });
+      const timedOut = step({ name: 'pytest', timed_out: true, timeout_ms: 900_000, load_avg_1m: 1, cpu_count: 4, exit_code: null, result: 'fail' });
+      const text = refusal(
+        evidence({
+          commands: [failed, timedOut],
+          outcome: 'fail',
+          baseline: { status: 'ran', base_sha: 'b'.repeat(40), setup: null, commands: [step({ name: 'lint' })] },
+        }),
+        ['host validation failed (lint); host validation timed out (pytest)'],
+      );
+      expect(text).toContain('The base commit passes the same commands, so this delivery introduced the failure.');
+      expect(text).toContain('dispatch a fix-up handoff with base_ref: dispatch/HO-0001');
+      expect(text).toContain('pytest timed out at its 900 s limit');
+      expect(text).toContain('A timeout is not a test failure.');
+    });
+  });
+});
+
+describe('mergeResultGateRefusal timeout text', () => {
+  // Resolutions row 1: the branch head's own run already proved its own commands pass, so when
+  // the merge result's failed steps all timed out, the refusal reads the way validationGateRefusal
+  // does for the same case: no "introduced the failure", no fix-up, no hermeticity sentence.
+  it('every failed step of the merge result timed out: names the timeout, the limit, the load and CPU count; no fix-up, no hermeticity sentence', () => {
+    const step = (overrides: Partial<ValidationStepResult>): ValidationStepResult => ({
+      name: 'x',
+      argv: ['x'],
+      network: false,
+      exit_code: 0,
+      signal: null,
+      timed_out: false,
+      duration_ms: 1,
+      stdout_tail: '',
+      stderr_tail: '',
+      output_truncated: false,
+      result: 'pass',
+      ...overrides,
+    });
+    const timedOut = step({ name: 'pytest', timed_out: true, timeout_ms: 900_000, load_avg_1m: 2.5, cpu_count: 8, exit_code: null, result: 'fail' });
+    const text = mergeResultGateRefusal({
+      branch: 'dispatch/HO-0001',
+      targetSha: 'a'.repeat(40),
+      tree: 'c'.repeat(40),
+      mergeBaseSha: 'a'.repeat(40),
+      evidence: {
+        schema_version: 1,
+        handoff_id: 'HO-0001',
+        run_id: RUN_ID,
+        target_sha: 'a'.repeat(40),
+        delivery_sha: 'd'.repeat(40),
+        merge_sha: 'e'.repeat(40),
+        tree: 'c'.repeat(40),
+        registry_fingerprint: 'fp',
+        started_at: '2026-11-10T00:00:00.000Z',
+        completed_at: '2026-11-10T00:00:01.000Z',
+        setup: null,
+        commands: [timedOut],
+        outcome: 'fail',
+      },
+      cause: null,
+    });
+    expect(text).toContain('timed out (pytest)');
+    expect(text).toContain('pytest timed out at its 900 s limit');
+    expect(text).toContain('host load average (1 min) 2.5, 8 CPUs');
+    expect(text).toContain('A timeout is not a test failure.');
+    expect(text).toContain('Next step: call merge-delivery again; it runs the validation again.');
+    expect(text).toContain('raise timeout_ms in wiki/.dispatch/validation.json');
+    expect(text).not.toContain('introduced the failure');
+    expect(text).not.toContain('fix-up');
+    expect(text).not.toContain(JAIL_HERMETICITY_TEACHING_SENTENCE);
+    expect(text.endsWith('An override needs an explicit operator instruction.')).toBe(true);
   });
 });
 

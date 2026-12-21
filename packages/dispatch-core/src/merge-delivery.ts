@@ -628,8 +628,13 @@ async function checkValidationEvidence(
 
   const problems: string[] = [];
   if (evidence.outcome !== 'pass') {
-    const failed = [evidence.setup, ...evidence.commands].filter((c) => c !== null && c.result === 'fail').map((c) => c?.name);
-    problems.push(`host validation failed (${failed.join(', ')})`);
+    const steps = [evidence.setup, ...evidence.commands].filter((c): c is NonNullable<typeof c> => c !== null && c.result === 'fail');
+    // Scope point 6: a timed-out step is named apart from a failed one, never folded into the
+    // same "failed" problem string.
+    const failed = steps.filter((c) => !c.timed_out).map((c) => c.name);
+    const timedOut = steps.filter((c) => c.timed_out).map((c) => c.name);
+    if (failed.length > 0) problems.push(`host validation failed (${failed.join(', ')})`);
+    if (timedOut.length > 0) problems.push(`host validation timed out (${timedOut.join(', ')})`);
   }
   return ok({ sha: evidence.delivery_sha, evidence, reviewedRun: runId, problems, code: 'ADMISSION_FAILED' });
 }
@@ -856,7 +861,12 @@ async function buildMergeResultGate(opts: {
   const evidence = produced.data;
   if (evidence.outcome !== 'pass') {
     const steps = [...(evidence.setup === null ? [] : [evidence.setup]), ...evidence.commands];
-    const failed = steps.filter((s) => s.result === 'fail').map((s) => s.name);
+    const failed = steps.filter((s) => s.result === 'fail' && !s.timed_out).map((s) => s.name);
+    const timedOut = steps.filter((s) => s.result === 'fail' && s.timed_out).map((s) => s.name);
+    const problems = [
+      ...(failed.length > 0 ? [`host validation of the merge result failed (${failed.join(', ')})`] : []),
+      ...(timedOut.length > 0 ? [`host validation of the merge result timed out (${timedOut.join(', ')})`] : []),
+    ];
     return ok({
       targetSha: H,
       fastForward: false,
@@ -866,7 +876,7 @@ async function buildMergeResultGate(opts: {
       due: true,
       evidence,
       validatedTree: null,
-      problems: [`host validation of the merge result failed (${failed.join(', ')})`],
+      problems,
       cause: null,
       mergeBaseSha,
     });

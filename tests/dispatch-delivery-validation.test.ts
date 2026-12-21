@@ -14,6 +14,14 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
+// Settled by the second cold checks (row 3): the test injects the load average and the CPU
+// count via a mock of os, so the figures asserted in the response line are fixed, never read
+// from the test host. `tmpdir` (used by this file's own fixtures) passes through unchanged.
+vi.mock('node:os', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:os')>();
+  return { ...actual, loadavg: () => [3.42, 2.1, 1.5], cpus: () => Array.from({ length: 8 }, () => ({})) };
+});
+
 import { runDispatch } from '../packages/dispatch-core/src/pipeline.js';
 import * as spawnIsolatedModule from '../packages/dispatch-core/src/spawn-isolated.js';
 import { VALIDATION_EVIDENCE_FILE } from '../packages/dispatch-core/src/host-validation.js';
@@ -22,6 +30,9 @@ import { stubToolchainProbes } from './helpers/toolchain-stub.js';
 import { writeHostConfig } from './helpers/host-config-fixture.js';
 
 const SUITE_COMMAND = 'check-suite';
+const LINT_COMMAND = 'check-lint';
+const TIMEOUT_COMMAND = 'check-timeout-suite';
+const SETUP_TIMEOUT_COMMAND = 'check-setup-timeout';
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', args, { cwd }).toString().trim();
@@ -99,6 +110,19 @@ Fixture body.
 }
 
 const REGISTRY = JSON.stringify({ schema_version: 1, commands: [{ name: 'unit', argv: [SUITE_COMMAND], timeout_ms: 30_000 }] });
+const TIMEOUT_REGISTRY = JSON.stringify({ schema_version: 1, commands: [{ name: 'pytest', argv: [TIMEOUT_COMMAND], timeout_ms: 900_000 }] });
+const MIXED_REGISTRY = JSON.stringify({
+  schema_version: 1,
+  commands: [
+    { name: 'lint', argv: [LINT_COMMAND], timeout_ms: 30_000 },
+    { name: 'pytest', argv: [TIMEOUT_COMMAND], timeout_ms: 900_000 },
+  ],
+});
+const SETUP_TIMEOUT_REGISTRY = JSON.stringify({
+  schema_version: 1,
+  setup: { argv: [SETUP_TIMEOUT_COMMAND], timeout_ms: 5_000 },
+  commands: [{ name: 'unit', argv: [SUITE_COMMAND], timeout_ms: 30_000 }],
+});
 
 /**
  * Mock spawnIsolated. The worker call (it has a stdout log path) writes
@@ -126,6 +150,39 @@ function mockSpawns(suite: 'pass' | 'fail' | 'fail_then_pass' | 'spawn_error'): 
     return { ok: true, data: { ...base, exitCode: 0 } };
   });
   return { suiteCalls: () => suiteCalls };
+}
+
+type StepOutcome = 'pass' | 'fail' | 'timeout';
+
+/**
+ * Mock spawnIsolated for a registry with one or more named commands (Scope points 1-5): each
+ * registered command's own argv[0] answers with its own outcome, apart from the worker call
+ * (handled the same way `mockSpawns` does above).
+ */
+function mockValidationSpawns(outcomes: Record<string, StepOutcome>): { callsFor: (command: string) => number } {
+  const calls: Record<string, number> = {};
+  const fixture = readFileSync(join(__dirname, 'fixtures', 'claude-p-output.txt'), 'utf8');
+  vi.spyOn(spawnIsolatedModule, 'spawnIsolated').mockImplementation(async (plan, opts) => {
+    const base = { stdout: '', stderr: '', signal: null, truncated: false, timedOut: false, streamDrainTimedOut: false };
+    const command = plan.command[0];
+    if (command !== undefined && command in outcomes) {
+      calls[command] = (calls[command] ?? 0) + 1;
+      const outcome = outcomes[command];
+      if (outcome === 'pass') return { ok: true, data: { ...base, exitCode: 0 } };
+      if (outcome === 'fail') return { ok: true, data: { ...base, exitCode: 1 } };
+      return { ok: true, data: { ...base, exitCode: null, signal: null, timedOut: true } };
+    }
+    if (opts?.stdoutLogPath) {
+      await writeFile(opts.stdoutLogPath, fixture, 'utf8');
+      const clone = plan.bwrapArgs.find((a) => /\.kb-dispatch\/clones\/[^/]+$/.test(a));
+      if (clone !== undefined) {
+        await mkdir(join(clone, 'src'), { recursive: true });
+        await writeFile(join(clone, 'src', 'feature.ts'), 'export const x = 1;\n', 'utf8');
+      }
+    }
+    return { ok: true, data: { ...base, exitCode: 0 } };
+  });
+  return { callsFor: (command: string) => calls[command] ?? 0 };
 }
 
 async function dispatchFixture(repo: string) {
@@ -290,5 +347,75 @@ describe('host validation at delivery (mocked spawnIsolated)', () => {
     await expect(stat(await evidenceFile(result.data))).rejects.toThrow();
     expect(await readFile(result.data.responsePath, 'utf8')).not.toContain('Host validation');
     expect(dirname(result.data.responsePath)).toBe(result.data.runDir);
+  });
+
+  // Acceptance (Slice s1, item 1 & 2): a step stopped at its limit names the timeout apart from a
+  // failed one, with the limit in seconds, the host's load and CPU count, that it is not a test
+  // failure and needs no fix-up, the gate calls that re-run it, and where the limit lives; the
+  // suite runs once (no base-commit run), and the doc says neither "introduced the failure" nor
+  // "on the base commit".
+  it('a step stopped at its limit names the timeout, the limit, the host load and CPU count, says it needs no fix-up, names the gates, and runs no base-commit comparison', async () => {
+    const repo = await setupRepo({ mode: 'implement', registry: TIMEOUT_REGISTRY });
+    repos.push(repo);
+    const spawns = mockValidationSpawns({ [TIMEOUT_COMMAND]: 'timeout' });
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    const result = await dispatchFixture(repo);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data.delivery.status).toBe('delivered');
+    expect(spawns.callsFor(TIMEOUT_COMMAND)).toBe(1);
+    expect(result.data.hostValidation).toMatchObject({
+      status: 'fail',
+      failedCommands: [],
+      timedOutCommands: [{ name: 'pytest', limitSeconds: 900, loadAvg1m: 3.42, cpuCount: 8 }],
+    });
+    const doc = await readFile(result.data.responsePath, 'utf8');
+    expect(doc).toContain('Host validation: fail (pytest: timed out at 900 s).');
+    expect(doc).toContain("pytest's host load average (1 min) was 3.42 across 8 CPUs when it ended.");
+    expect(doc).toContain('A timeout is not a test failure and needs no fix-up.');
+    expect(doc).toContain('derive-review');
+    expect(doc).toContain('merge-delivery');
+    expect(doc).toContain('create-handoff');
+    expect(doc).toContain('timeout_ms in wiki/.dispatch/validation.json');
+    expect(doc).not.toContain('introduced the failure');
+    expect(doc).not.toContain('on the base commit');
+  });
+
+  // Acceptance (Slice s1, item 3): a run with one failed step and one timed-out step names them
+  // apart; the base-commit run starts; its facts and sentences cover only the failed step.
+  it('a run with one failed step and one timed-out step names them apart, runs the base commit, and its facts cover only the failed step', async () => {
+    const repo = await setupRepo({ mode: 'implement', registry: MIXED_REGISTRY });
+    repos.push(repo);
+    const spawns = mockValidationSpawns({ [LINT_COMMAND]: 'fail', [TIMEOUT_COMMAND]: 'timeout' });
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    const result = await dispatchFixture(repo);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data.delivery.status).toBe('delivered');
+    // One delivery run, one base-commit run — the base-commit run covers the whole registry
+    // (Settled by the second cold checks, row 1), so both commands run a second time.
+    expect(spawns.callsFor(LINT_COMMAND)).toBe(2);
+    expect(spawns.callsFor(TIMEOUT_COMMAND)).toBe(2);
+    const doc = await readFile(result.data.responsePath, 'utf8');
+    expect(doc).toContain('Host validation: fail (lint; pytest: timed out at 900 s).');
+    expect(doc).toContain('Also failing on the base commit: lint.');
+  });
+
+  // Acceptance (Slice s1, item 4): a timed-out setup step reads as timed out, and no registered
+  // command runs; the one failed step timed out, so no base-commit run starts either.
+  it('a timed-out setup step runs no registered command and no base-commit comparison', async () => {
+    const repo = await setupRepo({ mode: 'implement', registry: SETUP_TIMEOUT_REGISTRY });
+    repos.push(repo);
+    const spawns = mockValidationSpawns({ [SETUP_TIMEOUT_COMMAND]: 'timeout' });
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    const result = await dispatchFixture(repo);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data.delivery.status).toBe('delivered');
+    expect(spawns.callsFor(SUITE_COMMAND)).toBe(0);
+    expect(spawns.callsFor(SETUP_TIMEOUT_COMMAND)).toBe(1);
+    const doc = await readFile(result.data.responsePath, 'utf8');
+    expect(doc).toContain('Host validation: fail (setup: timed out at 5 s).');
+    expect(doc).not.toContain('on the base commit');
   });
 });
