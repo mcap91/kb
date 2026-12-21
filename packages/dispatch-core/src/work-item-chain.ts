@@ -113,7 +113,8 @@ export interface ChainMember {
 
 /**
  * Walk `HEAD..deliveryBranch` in the mother checkout — exactly the range `merge-delivery`
- * merges (`mergeDelivery`'s `git merge <sha>` onto the current branch). Every commit must
+ * merges (`mergeDelivery` moves the current branch by fast-forward to the gated sha or to a merge
+ * commit of it). Every commit must
  * be linear (one parent — a merge commit refuses) with subject `dispatch: HO-XXXX`, whose
  * named HO parses from disk with `mode: implement` (the wiki layer is read live, never from
  * the commit's own git tree: a chained HO's own `.md` file is authored on the mother's

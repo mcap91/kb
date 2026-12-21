@@ -1198,6 +1198,12 @@ the same, even with a `setup` step.
 | `runtime_paths` | Absolute runtime roots. Each must have `bin/`, live under `$HOME` or a system root, and not be `$HOME` itself. Each is bound read-only, and its `bin/` goes first on `PATH`. |
 | `data_mounts` | Absolute read-only data/fixture paths — the same entry rule as a handoff's `data_mounts`: absolute, exists on disk, outside the repo root; no `$HOME`/system-root requirement and no `bin/`. Each is bound read-only at the path as declared (a symlinked entry is bound at its link path, not canonicalized), into every step of both the delivery run and its baseline. An entry equal to, or an ancestor of, the dispatch clone root is refused. Absent = no data mounts, and the registry fingerprint is unchanged from before this key existed. |
 
+**What a registered command may read.** Registered commands must not read, discover or glob files under
+`wiki/`: give a test runner a path or a pattern that names the test directories. `merge-delivery` counts
+a change in a path under `wiki/`, other than under `wiki/.dispatch/`, as covered by a passing run on a
+tree without that change (`merge-delivery`, precondition 7). This is a stated limit, revisited when main
+turns red from a cause under `wiki/`.
+
 **Confinement.** Each step runs in a bwrap jail over a fresh temp clone of the delivery sha (bound
 writable), built by the same generic jail layer the workers use. Nothing derived from the delivery runs on
 the host outside the jail. The env is an allowlist (`--clearenv`): `PATH` (runtime `bin/` dirs, then
@@ -1266,6 +1272,15 @@ merge preconditions); the outcome stays red whatever the baseline says.
 value list (`loadKnownSecretValues(dir)`, built once per validation run); evidence written before this
 scrubbing existed is not rescrubbed. A failing command is evidence, not an error: the
 review still derives. This JSON is the record; the review HO's evidence section renders from it.
+
+**Merge-result evidence.** When `merge-delivery` runs the registered steps on a merge result
+(precondition 7), it writes `merge-validation-evidence.json` in the same run dir as the head's
+`validation-evidence.json`. It holds `handoff_id`, `run_id`, `target_sha` (main's head), `delivery_sha`
+(the evidence sha), `merge_sha`, `tree`, `registry_fingerprint`, the steps in the same shape, and
+`outcome`. A stored record that passed under the same registry is reused when its tree differs from the
+new merge result only in record paths; any other is run again and rewritten. When the merge result is
+red, the same steps also run on main's head and are recorded under `baseline`, as for a delivery. The
+tree, not the merge commit, is the key: the merge commit is built again on every call.
 
 **Review dispatch.** A derived review is a `code_review` HO with a `dispatch/` `base_ref` and a
 `reviewed_run` stamp. Dispatching one copies the evidence JSON and
@@ -1361,12 +1376,42 @@ Preconditions (checked in order, fail-closed):
    step: fix the test's host dependency or the base, then call `merge-delivery` again. Any other problem
    says to fix the cause and call `merge-delivery` again. Every refusal ends with `An override needs an
    explicit operator instruction.`
+
+   When the merge is not a fast-forward (main's head is not an ancestor of the evidence sha), the gate
+   builds the merge result without touching the branch, the index or the working tree (`git merge-tree
+   --write-tree`, git 2.38 or later). A text conflict refuses before any validation run and before any
+   record is committed, naming the conflicted paths; so does a git that cannot build the merge result. No
+   override applies to either. A record path is a path under `wiki/` and not under `wiki/.dispatch/`.
+   When the merge result differs from the evidence sha's tree only in record paths, the head's evidence
+   covers it and nothing more runs; in a repository that tracks `wiki/`, that is every merge whose main
+   side holds only dispatch's own records. Otherwise the gate makes an unreferenced merge commit of the
+   result and runs the same registered setup and commands on it in the same jail. A red merge result
+   refuses before any record is committed and before main moves. The refusal names the failing steps and
+   the tree, and names the next step by what the same commands do on main's head: when main's head
+   passes, dispatch a fix-up handoff with `base_ref: dispatch/<id>` whose `fixup_context` names the
+   failing steps and main's commits since the merge-base, or report to the operator when the fix belongs
+   on main; when main's head also fails, report to the operator. An override clears a red merge result,
+   or one that could not be produced, like any other problem of this step. When an override clears a
+   problem of the head's own evidence, the merge result is not run. A fast-forward runs nothing more: the
+   merge result is the evidence sha's tree. A branch that is already merged into main's head refuses, and
+   nothing is committed.
 8. Records: the override record and the judgments record are committed (see below). The
    judgments record is also committed — carrying `slices_not_required`, even with no review findings
    — whenever the merge leaves a row out (`slicesNotRequired` not empty).
-9. Merge succeeds (fast-forward or a real merge). The merge names the evidence sha, not the branch. When
-   `git merge` fails, the merge is aborted and the refusal carries git's output, says whether the abort
-   itself failed (or that no merge was started and the working tree is unchanged), and names the record files already committed before the merge (they stay in history).
+9. Merge succeeds. Unless an override was recorded, the registry is loaded again first, and the merge
+   refuses when its fingerprint differs from the one the covering evidence ran under. A fast-forward
+   moves main to the evidence sha when no record commit landed on main first. Otherwise main moves, by
+   fast-forward, to a merge commit of main's current head and the evidence sha; its message is `Merge
+   commit '<evidence sha>'` and the line `Validated tree: <tree>`, which names the tree the covering
+   passing run ran on (`none (override)` under an override). Main moves only when that commit's tree
+   differs from the validated tree in record paths alone, or, under an override, from the tree the
+   override was given for. A commit that landed on main in between and changed only record paths, such
+   as the records of step 8 or another session's dispatch records, is let through; any other refuses,
+   nothing is merged, and the next step is to call `merge-delivery` again. When the move to main fails
+   (`git merge --ff-only`; nothing is merged), the refusal carries git's output, says no merge was
+   started and the working tree is unchanged, and names the record files already committed before the
+   move (they stay in history). A text conflict is refused earlier, in step 7, before any record is
+   committed.
 
 After the merge succeeds and the merged branches are deleted: for each work item with a `statusWrites`
 row, the record is re-checked for uncommitted edits, then has `done` written into each such row's
@@ -1414,7 +1459,9 @@ Both must be non-empty. Before the
 merge, dispatch writes `wiki/handoffs/<handoff_id>.merge-override.json` and commits it with the
 isolated-index pattern. The record holds the reason, the actor (with `actor_authenticated: false`: it is
 self-reported, because no identity exists on the MCP path), the call surface, the merged sha, the run id,
-the refusal reasons, and the per-command results. If that commit fails, the file is removed and the merge
+the refusal reasons, and the per-command results. The record also holds `merge_validation`: the tree,
+main's head, the merge commit, the outcome and the per-command results when precondition 7 ran the merge
+result, or `null` when no such run was due. If that commit fails, the file is removed and the merge
 refuses. An orchestrator passes the override only on an explicit operator instruction. The result reports
 `gate: "evidence"` or `gate: "override"`, plus `mergedSha`, `validationSteps` (0 only under an override),
 and, for an override, `overrideRecord`.
@@ -1422,7 +1469,11 @@ and, for an override, `overrideRecord`.
 The result also reports `reviewCount` (`code_review` handoffs on chain members that have a response doc),
 `implementDeliveries` (implement deliveries in the chain), `deletedBranches`, and `keptBranches` (each
 with the reason it stayed, for example a branch not fully merged). A branch that stays is not a merge
-failure.
+failure. `mergeTree` is the tree of the merge result (for a fast-forward, the evidence sha's tree),
+`validatedTree` is the tree the covering passing run ran on (`null` under an override), and
+`mergeTreeValidation` names what covers the merge: `branch_evidence` for a fast-forward or a merge that
+differs from the evidence sha's tree only in record paths, `merge_evidence` when the merge-result
+evidence passed, `override` when an override cleared step 7.
 
 ### `abandon-delivery`
 
@@ -1532,7 +1583,8 @@ orchestrator merges the chain    → merge-delivery on the last HO, once, with a
 The review audits the delivered code. Its findings advise the orchestrator; the review outcome does not
 block a merge by itself. The merge is refused while a finding has no judgment, while a `fix` judgment has
 no implement delivery after the review, while the chain has no finished review, while a slice was
-delivered after the review, or while the host validation of the last delivery is not green.
+delivered after the review, or while the host validation of the last delivery is not green or the
+merge result is not green.
 Each fix adds a test that fails before the fix and passes after it. `derive-review` on the fix-up HO then
 reviews only the fix-up; skip it only for a trivial fix-up. One budget covers every fix-up on a chain,
 review-driven or not: at most three; past that, the orchestrator stops and reports to the operator,
