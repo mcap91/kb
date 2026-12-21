@@ -80,7 +80,7 @@ plans and builds anything: when you ask "how should I approach this?", the answe
 - Merges go through `merge-delivery` only — never by hand. After a merge, run this repo's validation command
   on the host and record the result in the WK.
 - The suite runs in parallel from one setting in the repo's own test config, never from a handoff, the
-  validation registry or a CI file. Setup, test rules and the slow-suite ladder: `docs/parallel_tests.md`.
+  validation registry or a CI file. Setup, test rules, the slow-suite ladder, every run of a build chain and how many suites fit a host at once: `docs/parallel_tests.md`.
 - Parallel work in one checkout is supported: several sessions and several dispatches run at once. Only five
   things block. Two runs of the same handoff, or of two implement handoffs of one work item
   (`ACTIVE_RUN_EXISTS`). An implement handoff whose base is no longer its work item's chain end
