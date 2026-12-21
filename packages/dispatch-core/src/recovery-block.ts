@@ -124,6 +124,20 @@ export interface AffectedPath {
   line: number | null;
 }
 
+/**
+ * A note recording one `affected_paths` entry dropped from a finding: a
+ * string `path` that failed the repo-relative guard, with no other defect
+ * on that entry. Identifies the entry by the finding's `id` and its
+ * original position in that finding's `affected_paths` array (0-based) —
+ * never the dropped `path` value itself: a response doc is committed, and
+ * the committed copy rewrites only three host roots, so any other absolute
+ * path would reach a consuming repository's tracked-files check.
+ */
+export interface DroppedAffectedPath {
+  findingId: string;
+  position: number;
+}
+
 export interface RecoveryFinding {
   id: string;
   title: string;
@@ -164,6 +178,12 @@ export interface RecoveryBlockPayload {
   findings: RecoveryFinding[];
   finding_counts: FindingCounts;
   reviewed_controls: ReviewedControl[];
+  /**
+   * Entries dropped from `findings[].affected_paths` because their `path`
+   * failed the repo-relative guard with no other defect — empty when
+   * nothing was dropped.
+   */
+  droppedAffectedPaths: DroppedAffectedPath[];
   /** kb extension (divergence 2 above). Always `null` for reviewer/redteam/researcher. */
   kind: RecoveryKind | null;
   /**
@@ -577,7 +597,13 @@ function validateExactKeys(
   }
 }
 
-function validateAffectedPaths(value: unknown, path: string, add: AddDiagnostic): void {
+function validateAffectedPaths(
+  value: unknown,
+  path: string,
+  findingId: string,
+  add: AddDiagnostic,
+  dropped: DroppedAffectedPath[],
+): void {
   if (!Array.isArray(value)) {
     add('invalid_affected_paths', 'affected_paths must be an array', path);
     return;
@@ -589,22 +615,45 @@ function validateAffectedPaths(value: unknown, path: string, add: AddDiagnostic)
       add('invalid_affected_path', 'affected path must be a JSON object', itemPath);
       return;
     }
-    validateExactKeys(raw, AFFECTED_PATH_FIELDS, [], itemPath, add);
+
+    const keyDiagnostics: RecoveryDiagnostic[] = [];
+    validateExactKeys(raw, AFFECTED_PATH_FIELDS, [], itemPath, (code, message, p, detail) => {
+      keyDiagnostics.push(diag(code, message, p, detail));
+    });
 
     const pathValue = raw.path;
-    if (typeof pathValue !== 'string' || !isRepoRelativePath(pathValue)) {
-      add('invalid_affected_path', 'affected path must be a repo-relative path', `${itemPath}.path`);
-    }
+    const pathIsString = typeof pathValue === 'string';
+    const pathIsRepoRelative = pathIsString && isRepoRelativePath(pathValue);
 
     const line = raw.line;
     const lineValid = line === null || (typeof line === 'number' && Number.isInteger(line) && line >= 1);
+
+    // A string `path` that fails the repo-relative guard, with no other
+    // defect on this entry, is dropped rather than invalidated — every
+    // other defect still invalidates below.
+    const onlyDefectIsPath = keyDiagnostics.length === 0 && lineValid && pathIsString && !pathIsRepoRelative;
+    if (onlyDefectIsPath) {
+      dropped.push({ findingId, position: index });
+      return;
+    }
+
+    for (const keyDiagnostic of keyDiagnostics) {
+      add(keyDiagnostic.code, keyDiagnostic.message, keyDiagnostic.path, keyDiagnostic.detail);
+    }
+    if (!pathIsString || !pathIsRepoRelative) {
+      add('invalid_affected_path', 'affected path must be a repo-relative path', `${itemPath}.path`);
+    }
     if (!lineValid) {
       add('invalid_affected_line', 'affected path line must be a positive integer or null', `${itemPath}.line`);
     }
   });
 }
 
-function validateFindings(value: unknown, add: AddDiagnostic): RecoveryFinding[] | null {
+function validateFindings(
+  value: unknown,
+  add: AddDiagnostic,
+  dropped: DroppedAffectedPath[],
+): RecoveryFinding[] | null {
   if (!Array.isArray(value)) {
     add('invalid_findings', 'findings must be an array', '$.findings');
     return null;
@@ -643,7 +692,13 @@ function validateFindings(value: unknown, add: AddDiagnostic): RecoveryFinding[]
       add('invalid_blocking', 'finding blocking must be a boolean', `${path}.blocking`);
     }
 
-    validateAffectedPaths(raw.affected_paths, `${path}.affected_paths`, add);
+    validateAffectedPaths(
+      raw.affected_paths,
+      `${path}.affected_paths`,
+      typeof id === 'string' ? id : '',
+      add,
+      dropped,
+    );
 
     const controlId = raw.control_id;
     if (hasOwn(raw, 'control_id') && controlId !== null) {
@@ -775,11 +830,16 @@ function validateRecoveryKind(payload: Record<string, unknown>, isWorker: boolea
 
 function normalizeFinding(raw: Record<string, unknown>): RecoveryFinding {
   const rawPaths = raw.affected_paths as unknown[];
-  const affectedPaths: AffectedPath[] = rawPaths.map((item) => {
-    const ap = item as Record<string, unknown>;
-    const line = ap.line;
-    return { path: ap.path as string, line: typeof line === 'number' ? line : null };
-  });
+  const affectedPaths: AffectedPath[] = rawPaths
+    .filter((item) => {
+      const ap = item as Record<string, unknown>;
+      return typeof ap.path === 'string' && isRepoRelativePath(ap.path);
+    })
+    .map((item) => {
+      const ap = item as Record<string, unknown>;
+      const line = ap.line;
+      return { path: ap.path as string, line: typeof line === 'number' ? line : null };
+    });
   const controlId = raw.control_id;
   return {
     id: raw.id as string,
@@ -791,7 +851,10 @@ function normalizeFinding(raw: Record<string, unknown>): RecoveryFinding {
   };
 }
 
-function buildPayload(payload: Record<string, unknown>): RecoveryBlockPayload {
+function buildPayload(
+  payload: Record<string, unknown>,
+  droppedAffectedPaths: DroppedAffectedPath[],
+): RecoveryBlockPayload {
   const isWorker = payload.reported_role === 'worker';
   const kind = isWorker && isRecoveryKind(payload.kind) ? payload.kind : null;
   const summary = typeof payload.summary === 'string' ? payload.summary : null;
@@ -809,6 +872,7 @@ function buildPayload(payload: Record<string, unknown>): RecoveryBlockPayload {
       control_id: raw.control_id as string,
       result: raw.result as 'pass' | 'fail',
     })),
+    droppedAffectedPaths,
     kind,
     report,
   };
@@ -875,7 +939,8 @@ export function validateRecoveryPayload(payload: unknown): RecoveryBlockEvidence
     add('invalid_report', 'report must be a string or null when present', '$.report');
   }
 
-  const findings = validateFindings(payload.findings, add);
+  const droppedAffectedPaths: DroppedAffectedPath[] = [];
+  const findings = validateFindings(payload.findings, add, droppedAffectedPaths);
   const counts = validateFindingCounts(payload.finding_counts, add);
   validateReviewedControls(payload.reviewed_controls, add);
 
@@ -902,7 +967,7 @@ export function validateRecoveryPayload(payload: unknown): RecoveryBlockEvidence
 
   return {
     valid: true,
-    result: buildPayload(payload),
+    result: buildPayload(payload, droppedAffectedPaths),
     diagnostics: [],
     authority: 'child_evidence_only',
   };

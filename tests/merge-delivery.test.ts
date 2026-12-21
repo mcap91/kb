@@ -2596,6 +2596,88 @@ describe('findings stamp in the response doc', () => {
 });
 
 // ---------------------------------------------------------------------------
+// A review whose `kb-dispatch-recovery.v1` block had one `affected_paths`
+// entry dropped (recovery-block.ts) still reaches merge-delivery's
+// judgment gate with its finding intact — no change in merge-delivery.ts
+// itself.
+// ---------------------------------------------------------------------------
+
+describe('mergeDelivery: a finding whose block had one dropped affected_paths entry', () => {
+  async function responseDocWithDroppedPath(): Promise<string> {
+    const recoveryEvidence = validateRecoveryPayload({
+      schema_version: 'kb-dispatch-recovery.v1',
+      reported_role: 'reviewer',
+      reported_subject: 'HO-0001',
+      reported_outcome: 'changes_requested',
+      summary: 'done',
+      findings: [
+        {
+          id: 'F1',
+          title: 'Example finding F1',
+          severity: 'high',
+          blocking: true,
+          affected_paths: [
+            { path: '/etc/passwd', line: 7 },
+            { path: 'packages/dispatch-core/src/example.ts', line: 10 },
+          ],
+          control_id: null,
+        },
+      ],
+      finding_counts: { total: 1, blocking: 1, critical: 0, high: 1, medium: 0, low: 0, info: 0 },
+      reviewed_controls: [],
+      kind: null,
+    });
+    expect(recoveryEvidence.valid).toBe(true); // sanity: the drop keeps the block valid
+    expect(recoveryEvidence.result?.droppedAffectedPaths).toEqual([{ findingId: 'F1', position: 0 }]);
+
+    const runDir = await mkdtemp(join(tmpdir(), 'kb-merge-dropped-path-'));
+    try {
+      const written = await writeResponseDoc({
+        handoff: { id: 'HO-0002', title: 'Code review', mode: 'code_review' },
+        delivery: { status: 'no_changes' } as unknown as DeliveryOutcome,
+        lastAssistantText: 'A review report with real content.',
+        runDir,
+        recoveryEvidence,
+      });
+      if (!written.ok) throw new Error(written.message);
+      return written.data.responseContent;
+    } finally {
+      await rm(runDir, { recursive: true, force: true });
+    }
+  }
+
+  async function setupReviewed(): Promise<void> {
+    await writeAndCommit(
+      repoDir,
+      {
+        'wiki/handoffs/HO-0001.md': makeImplementHO('HO-0001', 'Implement thing', 'WK-0001'),
+        'wiki/handoffs/HO-0002.md': makeReviewHO('HO-0002', 'Code review', 'dispatch/HO-0001', 'WK-0001'),
+        'wiki/handoffs/HO-0002.response.md': await responseDocWithDroppedPath(),
+      },
+      'add HOs',
+    );
+    await createDeliveryBranch(repoDir, 'HO-0001');
+  }
+
+  it('refuses with no judgment for the finding', async () => {
+    await setupReviewed();
+    expect(await refusal(repoDir, 'HO-0001')).toContain('HO-0002/F1 [high] Example finding F1');
+  });
+
+  it('merges once the finding has one judgment', async () => {
+    await setupReviewed();
+    const result = await mergeDelivery({
+      dir: repoDir,
+      handoff_id: 'HO-0001',
+      judgments: [{ finding: 'F1', judgment: 'dismiss', reason: 'not a defect' }],
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
+    expect(result.data.judgments).toEqual({ total: 1, fix: 0, dismiss: 1, defer: 0 });
+  });
+});
+
+// ---------------------------------------------------------------------------
 // A review handoff the lookup cannot read must not silently change which review governs.
 // ---------------------------------------------------------------------------
 

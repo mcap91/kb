@@ -1183,6 +1183,17 @@ function formatRecoveryBlockSection(evidence: RecoveryBlockEvidence): string[] {
     }
   }
 
+  // One line per dropped `affected_paths` entry, outside the `### Findings`
+  // table, naming the finding id and the entry's position — never the
+  // dropped path value (a response doc is committed, and the committed
+  // copy rewrites only three host roots).
+  if (payload.droppedAffectedPaths.length > 0) {
+    lines.push('');
+    for (const dropped of payload.droppedAffectedPaths) {
+      lines.push(`- Dropped affected path: finding ${dropped.findingId}, position ${dropped.position} (not repo-relative)`);
+    }
+  }
+
   if (payload.reviewed_controls.length > 0) {
     lines.push('', '### Reviewed Controls', '| Control | Result |', '|---------|--------|');
     for (const control of payload.reviewed_controls) {

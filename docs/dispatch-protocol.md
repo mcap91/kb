@@ -959,6 +959,14 @@ downstream consumers (e.g. `merge-delivery`) can read a fact instead of re-parsi
   section itself uses); the fail-closed "did a review/run actually happen" fact, independent of whether
   it carried a parseable block.
 
+A `findings[].affected_paths` entry whose `path` fails the repo-relative guard — absolute, a Windows
+drive letter, a null byte, `~`, or a `.`/`..` segment — is dropped from that finding instead of
+invalidating the block, when that is the entry's only defect; every other defect of an entry (not an
+object, a `path` that is not a string, a bad `line`, an extra key) still invalidates the block, as does
+any other defect anywhere else in it. `recovery_valid` stays `true` for a block with a dropped entry, and
+the response doc's `## Recovery Signal` section names each dropped entry by finding id and position,
+outside the `### Findings` table and never printing the dropped path value.
+
 A response doc written before this change carries none of these three fields — consumers must refuse
 loudly on that absence rather than falling back to parsing the markdown body.
 

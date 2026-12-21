@@ -311,6 +311,169 @@ describe('recovery-block.ts — validateRecoveryPayload (S6a.1, ruling 1)', () =
     expect(evidence.valid).toBe(true);
     expect(evidence.result?.findings).toHaveLength(1);
   });
+
+  // A string `path` that fails the repo-relative guard, with no other
+  // defect on that entry, is dropped rather than invalidating the block.
+  describe('affected_paths: a non-repo-relative string path drops the entry instead of invalidating the block', () => {
+    it('drops an absolute path, keeps the good entry and the finding, and stays valid', () => {
+      const payload = {
+        ...VALID_REVIEWER_PAYLOAD,
+        findings: [
+          {
+            id: 'F1',
+            title: 'Bug',
+            severity: 'high',
+            blocking: true,
+            affected_paths: [
+              { path: '/etc/passwd', line: 7 },
+              { path: 'src/foo.ts', line: 42 },
+            ],
+            control_id: null,
+          },
+        ],
+      };
+      const evidence = validateRecoveryPayload(payload);
+      expect(evidence.valid).toBe(true);
+      expect(evidence.diagnostics).toEqual([]);
+      const finding = evidence.result?.findings[0];
+      expect(finding?.id).toBe('F1');
+      expect(finding?.title).toBe('Bug');
+      expect(finding?.severity).toBe('high');
+      expect(finding?.blocking).toBe(true);
+      expect(finding?.affected_paths).toEqual([{ path: 'src/foo.ts', line: 42 }]);
+      expect(evidence.result?.droppedAffectedPaths).toEqual([{ findingId: 'F1', position: 0 }]);
+    });
+
+    it('drops an empty path, a `..` path and a `~` path the same way', () => {
+      const payload = {
+        ...VALID_REVIEWER_PAYLOAD,
+        findings: [
+          {
+            id: 'F1',
+            title: 'Bug',
+            severity: 'high',
+            blocking: true,
+            affected_paths: [
+              { path: '', line: null },
+              { path: '../escape.ts', line: null },
+              { path: '~/secrets.env', line: null },
+              { path: 'src/foo.ts', line: 42 },
+            ],
+            control_id: null,
+          },
+        ],
+      };
+      const evidence = validateRecoveryPayload(payload);
+      expect(evidence.valid).toBe(true);
+      expect(evidence.result?.findings[0]?.affected_paths).toEqual([{ path: 'src/foo.ts', line: 42 }]);
+      expect(evidence.result?.droppedAffectedPaths).toEqual([
+        { findingId: 'F1', position: 0 },
+        { findingId: 'F1', position: 1 },
+        { findingId: 'F1', position: 2 },
+      ]);
+    });
+
+    it('still invalidates the block when the same entry also has a bad line (more than one defect on that entry)', () => {
+      const payload = {
+        ...VALID_REVIEWER_PAYLOAD,
+        findings: [
+          {
+            id: 'F1',
+            title: 'Bug',
+            severity: 'high',
+            blocking: true,
+            affected_paths: [{ path: '/etc/passwd', line: 0 }],
+            control_id: null,
+          },
+        ],
+      };
+      const evidence = validateRecoveryPayload(payload);
+      expect(evidence.valid).toBe(false);
+      const codes = evidence.diagnostics.map((d) => d.code);
+      expect(codes).toContain('invalid_affected_path');
+      expect(codes).toContain('invalid_affected_line');
+    });
+
+    it('still invalidates the block when the entry is not a JSON object', () => {
+      const payload = {
+        ...VALID_REVIEWER_PAYLOAD,
+        findings: [
+          {
+            id: 'F1',
+            title: 'Bug',
+            severity: 'high',
+            blocking: true,
+            affected_paths: ['src/foo.ts'],
+            control_id: null,
+          },
+        ],
+      };
+      const evidence = validateRecoveryPayload(payload);
+      expect(evidence.valid).toBe(false);
+      expect(evidence.diagnostics.map((d) => d.code)).toContain('invalid_affected_path');
+    });
+
+    it('still invalidates the block when path is a number, not a string', () => {
+      const payload = {
+        ...VALID_REVIEWER_PAYLOAD,
+        findings: [
+          {
+            id: 'F1',
+            title: 'Bug',
+            severity: 'high',
+            blocking: true,
+            affected_paths: [{ path: 42, line: null }],
+            control_id: null,
+          },
+        ],
+      };
+      const evidence = validateRecoveryPayload(payload);
+      expect(evidence.valid).toBe(false);
+      expect(evidence.diagnostics.map((d) => d.code)).toContain('invalid_affected_path');
+    });
+
+    it('still invalidates the block when the entry has an extra key', () => {
+      const payload = {
+        ...VALID_REVIEWER_PAYLOAD,
+        findings: [
+          {
+            id: 'F1',
+            title: 'Bug',
+            severity: 'high',
+            blocking: true,
+            affected_paths: [{ path: '/etc/passwd', line: null, extra: 'nope' }],
+            control_id: null,
+          },
+        ],
+      };
+      const evidence = validateRecoveryPayload(payload);
+      expect(evidence.valid).toBe(false);
+      const codes = evidence.diagnostics.map((d) => d.code);
+      expect(codes).toContain('unknown_field');
+      expect(codes).toContain('invalid_affected_path');
+    });
+
+    it('still invalidates the block when the same block has a dropped entry and an unrelated defect (missing title)', () => {
+      const payload = {
+        ...VALID_REVIEWER_PAYLOAD,
+        findings: [
+          {
+            id: 'F1',
+            severity: 'high',
+            blocking: true,
+            affected_paths: [
+              { path: '/etc/passwd', line: null },
+              { path: 'src/foo.ts', line: 42 },
+            ],
+            control_id: null,
+          },
+        ],
+      };
+      const evidence = validateRecoveryPayload(payload);
+      expect(evidence.valid).toBe(false);
+      expect(evidence.diagnostics.map((d) => d.code)).toContain('missing_required_field');
+    });
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -927,6 +1090,56 @@ describe('capture.ts — Recovery Signal section rendering (S6a.1)', () => {
     expect(written).toContain('delivery_method: structured');
     expect(written).not.toMatch(/^reason:/m);
     expect(written).toContain('cost_usd_reason: no_usage');
+  });
+
+  // A block with one dropped `affected_paths` entry still stamps
+  // `recovery_valid: true`, carries the finding in `recovery_findings`, and
+  // names the dropped entry in `## Recovery Signal` outside `### Findings`
+  // — never printing the dropped path's value.
+  it('a block with one dropped affected_paths entry stays recovery_valid: true, keeps the finding in recovery_findings, and names the drop outside the Findings table without the path value', async () => {
+    const payloadWithDroppedPath = {
+      ...VALID_REVIEWER_PAYLOAD,
+      findings: [
+        {
+          id: 'F1',
+          title: 'Bug',
+          severity: 'high',
+          blocking: true,
+          affected_paths: [
+            { path: '/etc/passwd', line: 7 },
+            { path: 'src/foo.ts', line: 42 },
+          ],
+          control_id: null,
+        },
+      ],
+    };
+    const recoveryEvidence: RecoveryBlockEvidence = validateRecoveryPayload(payloadWithDroppedPath);
+    expect(recoveryEvidence.valid).toBe(true); // sanity: the drop keeps the block valid
+    expect(recoveryEvidence.result?.droppedAffectedPaths).toEqual([{ findingId: 'F1', position: 0 }]);
+
+    const result = await writeResponseDoc({
+      runDir,
+      handoff,
+      delivery,
+      recoveryEvidence,
+      lastAssistantText: 'Reviewed the change; one finding, see the structured block above.',
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    const written = await readFile(result.data.responsePath, 'utf8');
+    expect(written).toContain('recovery_valid: true');
+    expect(written).toContain(JSON.stringify({ id: 'F1', title: 'Bug', severity: 'high', blocking: true }));
+
+    const recoverySection = written.slice(written.indexOf('## Recovery Signal'));
+    const findingsStart = recoverySection.indexOf('### Findings');
+    const findingsTable = recoverySection.slice(
+      findingsStart,
+      findingsStart + recoverySection.slice(findingsStart).indexOf('\n\n'),
+    );
+    expect(recoverySection).toContain('finding F1, position 0');
+    expect(findingsTable).not.toContain('finding F1, position 0');
+    expect(written).not.toContain('/etc/passwd');
   });
 });
 
@@ -1649,5 +1862,33 @@ describe('capture.ts — WK-0187 worker_stop_reason frontmatter surface', () => 
     if (!result.ok) return;
     const written = await readFile(result.data.responsePath, 'utf8');
     expect(written).not.toContain('worker_stop_reason');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// docs/dispatch-protocol.md — states the dropped-affected-path rule where it
+// describes `recovery_valid`. Same whitespace-collapsed text-test pattern as
+// tests/merge-result-text.test.ts.
+// ---------------------------------------------------------------------------
+
+describe('docs/dispatch-protocol.md — the dropped affected-path rule', () => {
+  function collapsedDoc(): string {
+    return readFileSync(join(__dirname, '..', 'docs', 'dispatch-protocol.md'), 'utf-8').replace(/\s+/g, ' ');
+  }
+
+  it('states that a non-repo-relative affected_paths entry is dropped, not invalidating, when it is the entry\'s only defect', () => {
+    expect(collapsedDoc()).toContain(
+      "is dropped from that finding instead of invalidating the block, when that is the entry's only defect",
+    );
+  });
+
+  it('states that recovery_valid stays true for a block with a dropped entry', () => {
+    expect(collapsedDoc()).toContain('`recovery_valid` stays `true` for a block with a dropped entry');
+  });
+
+  it('states that the dropped entry is named outside the Findings table and never prints the path value', () => {
+    expect(collapsedDoc()).toContain(
+      "outside the `### Findings` table and never printing the dropped path value",
+    );
   });
 });
