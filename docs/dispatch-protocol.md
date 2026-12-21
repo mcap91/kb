@@ -84,8 +84,10 @@ is refused, because a row alone does not say which part of the work item the sli
 
 ### Starting a direct build with one call
 
-`dispatch` (CLI and MCP) takes `wk` (+ optional `slice`) in place of `handoff`: exactly one of `handoff`
-and `wk` is given. With `wk`, it reads the work item's `## Slices` table the same way `create-handoff`
+`dispatch` (CLI and MCP) takes one of four forms, or `handoff`: `wk` alone for a slice; `wk` with
+`fixup_context` for a fix-up; `wk` with `mode: code_review` for a review; or a job `mode` (`redteam`,
+`research` or `explore_code`) with `title`, `acceptance` and `validation` for a job with no work item of
+its own. With `wk` alone, it reads the work item's `## Slices` table the same way `create-handoff`
 does, writes the handoff from the named row (or the table's one row when `slice` is omitted), then
 starts the run exactly as it does for a caller-supplied `handoff` path — one call builds a one-row work
 item end to end, through the same gates a slice chain passes: the jail, host validation, `derive-review`,
@@ -94,9 +96,12 @@ a judgment per finding, the fix-up count, `merge-delivery`. `subject` is the row
 that row is given here too, with the same code — `MISSING_FIELD` when the table has several rows and no
 `slice` is given, listing the row ids; `SLICE_NOT_READY` when the row is already delivered. A refusal
 after the handoff is written (an unknown model, `ACTIVE_RUN_EXISTS`, an admission refusal) removes the
-file; the handoff id it used is not reused. `handoff` takes no other input than `model`, `backend`,
-`effort`, `preflight` and `verbose`; any other field given with it (a grant included) is refused
-`INVALID_HANDOFF`, naming it.
+file; the handoff id it used is not reused. `handoff` runs a file written earlier instead of any of
+them, and takes no other input than `model`, `backend`, `effort`, `preflight` and `verbose`; any other
+field given with it (a grant or a job field included) is refused `INVALID_HANDOFF`, naming it. A
+job-only field (`title`, `acceptance`, `validation`, `objective`, `context`, `constraints`,
+`expected_output`, `read_first`, `work_item`) given on `handoff`, `wk` or `mode: code_review` is refused
+`INVALID_HANDOFF`, naming every one given.
 
 `wk` with `fixup_context` is a fix-up of the work item's last unmerged delivery instead of a new slice
 build: `dispatch` finds the `base_ref` it repairs itself (the work item's chain end, `findWorkItemChainHead`)
@@ -108,7 +113,9 @@ code — `FIXUP_LIMIT`; `SLICE_NOT_READY`, including `conflicts_with_head` and `
 refused `INVALID_HANDOFF`, naming both; a blank `fixup_context` is refused `MISSING_FIELD`, naming it.
 Grants (`credentials`, `web`, `runtime_envs`, `data_mounts`, `export_mounts`, `timeout_secs`) follow the
 fix-up rule `create-handoff` already follows: one given here, even empty or false, replaces the copied
-value whole; one omitted is copied from the handoff the fix-up repairs.
+value whole; one omitted is copied from the handoff the fix-up repairs. `vars` is written into a slice
+or fix-up handoff the same way: a fix-up copies it from the handoff it repairs when omitted, and a
+slice build (no `fixup_context`) takes it directly.
 
 `wk` with `mode: code_review` starts a code review of the work item's own chain end instead of a slice or
 fix-up build: `dispatch` finds the chain end itself (`findWorkItemChainHead`), hands its id to
@@ -131,10 +138,22 @@ review's envelope from the implement handoff it reviews, never from this call. N
 after the review handoff is written removes it, the same as any other form; a second call writes a new
 review handoff, as `derive-review` does today.
 
+A job `mode` (`redteam`, `research` or `explore_code`) writes the handoff `create-handoff` writes for
+the same `title`, `acceptance`, `validation` and optional fields (`objective`, `context`, `constraints`,
+`expected_output`, `read_first`, `work_item`, `vars`, the grants) — `subject` the title and
+`allowed_agents` the named `model` (`['*']` when none is named) — then starts it the same way `dispatch`
+does for a caller-supplied `handoff` path. It takes no `handoff`, `wk`, `slice` or `fixup_context`: any
+given is refused `INVALID_HANDOFF`, naming every one given; a job names a linked work item, if any,
+with `work_item`, never `wk`. A job `mode` missing `title`, `acceptance` or `validation` is refused
+`MISSING_FIELD`, naming the missing inputs; every other refusal `create-handoff` and admission give for
+it (for example `ENVELOPE_EXCEEDS_MODE` for `web: true` on `explore_code`, or for `runtime_envs`) is
+given here too, with the same code. A refusal after the write removes the handoff file, as for every
+other form.
+
 Every successful `dispatch` result carries `handoffRelativePath`, the repository-relative path of the
-handoff the run uses. A call that wrote the handoff (the `wk` form, slice or fix-up) also carries
-`writeScope`, the write scope written into it — the MCP server adds its scope-overlap warnings to that
-result the same way it does to `create-handoff`'s, under the same `warnings` key, from the same
+handoff the run uses. A call that wrote the handoff (the `wk` or job form, slice, fix-up or job) also
+carries `writeScope`, the write scope written into it — the MCP server adds its scope-overlap warnings to
+that result the same way it does to `create-handoff`'s, under the same `warnings` key, from the same
 `writeScope` field. A `mode: code_review` call carries no `writeScope`; instead its result carries
 `review`, holding what `derive-review` itself returns besides the handoff identifiers: `hostValidation`,
 `evidenceRelativePath`, `kind`, `range`, `earlierReviewId` when there is one, and `droppedReadFirst`.

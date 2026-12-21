@@ -141,26 +141,31 @@ Command Options:
 
   dispatch                   Run the v2 dispatch pipeline (always backgrounds)
     --dir <path>             Repository root directory (required)
-    --handoff <rel-path>     Relative path to handoff file (exactly one of --handoff and --wk is given).
-                             Takes no other input than --model, --backend, --effort, --no-preflight and
-                             --verbose; any other flag given with it (a grant included) is refused
+    dispatch takes one of four forms, or --handoff: --wk alone for a slice; --wk with
+    --fixup-context for a fix-up; --wk with --mode code_review for a review; or a job --mode
+    (redteam, research or explore_code) with --title, --acceptance and --validation for a job
+    with no work item of its own.
+    --handoff <rel-path>     Relative path to handoff file. Takes no other input than --model,
+                             --backend, --effort, --no-preflight and --verbose; any other flag
+                             given with it (a grant or a job flag included) is refused
     --wk <WK-id>             Work item id in place of --handoff: writes the handoff from its "## Slices"
-                             row, then starts the run (exactly one of --handoff and --wk is given). With
-                             --fixup-context, a fix-up of its last unmerged delivery instead of a new build.
-                             With --mode code_review, a review of its chain end instead
+                             row, then starts the run. With --fixup-context, a fix-up of its last
+                             unmerged delivery instead of a new build. With --mode code_review, a
+                             review of its chain end instead. Refused together with a job --mode
     --slice <id>             Slice row id (e.g. s1), with --wk; required when the table has several
                              rows, else the table's one row is used. Refused together with --mode code_review
+                             or a job mode
     --fixup-context <text>   With --wk: the findings (or red-test failure) a fix-up of the work item's
                              last unmerged delivery repairs, any length; needs --wk. The base it repairs
                              is found automatically (the work item's chain end); a work item with no
                              unmerged delivery is refused. On the fix-up's implement handoff they are the
                              task of the fix-up; they grant no write scope or other authority. Refused
-                             together with --mode code_review.
+                             together with --mode code_review or a job mode.
                              ${FIXUP_AUTHORING_RULES}
-    --mode code_review       With --wk: start a code review of the work item's chain end instead of a slice
-                             or fix-up build — one call where derive-review + dispatch takes two today. Its
-                             only other inputs are --wk, --model, --backend, --effort, --no-preflight and
-                             --verbose; --slice, --fixup-context, or a grant given with it is refused
+    --mode <mode>            code_review starts a review of the work item's chain end, with --wk — one
+                             call where derive-review + dispatch takes two today. Its only other inputs
+                             are --wk, --model, --backend, --effort, --no-preflight and --verbose;
+                             --slice, --fixup-context, --vars, or a grant given with it is refused
                              INVALID_HANDOFF, naming every one given. No --wk is refused MISSING_FIELD,
                              naming wk; --handoff given with it is refused INVALID_HANDOFF, naming both. A
                              work item with no unmerged delivery is refused BAD_RECORD, naming the work
@@ -170,20 +175,46 @@ Command Options:
                              is written and its run started; a successful result carries review:
                              { hostValidation, evidenceRelativePath, kind, range, earlierReviewId?,
                              droppedReadFirst } in place of writeScope.
+                             redteam, research or explore_code starts a job with no work item of its own
+                             instead, from --title, --acceptance and --validation (each required; a
+                             missing one is refused MISSING_FIELD, naming it); it writes the handoff
+                             create-handoff writes for the same fields (subject the title, allowed_agents
+                             the named model, or '*' with none named) and starts it. It takes no
+                             --handoff, --wk, --slice or --fixup-context — any given is refused
+                             INVALID_HANDOFF, naming every one given; a job names a linked work item, if
+                             any, with --work-item, never --wk. Every other refusal create-handoff and
+                             admission give for it (for example ENVELOPE_EXCEEDS_MODE for --web on
+                             explore_code, or for --runtime-envs) is given here too, with the same code.
+    --title <text>           With a job mode: the handoff title, required. Refused on every other form
+    --acceptance <csv>       With a job mode: acceptance criteria, comma-separated, required. Refused
+                             on every other form
+    --validation <csv>       With a job mode: validation commands, comma-separated, required. Refused
+                             on every other form
+    --objective <text>       With a job mode: optional objective section. Refused on every other form
+    --context <text>         With a job mode: optional context section. Refused on every other form
+    --constraints <csv>      With a job mode: optional constraint bullets, comma-separated. Refused
+                             on every other form
+    --expected-output <text> With a job mode: optional expected output section. Refused on every
+                             other form
+    --read-first <csv>       With a job mode: optional Read First paths, comma-separated. Refused on
+                             every other form
+    --work-item <WK-id>      With a job mode: the work item the job is linked to, if any. Refused on
+                             every other form
     --model <alias>          Model alias from registry (optional — resolved by HO mode when omitted).
-                             With --wk, also names the written handoff's allowed_agents ('*' when omitted)
+                             With --wk or a job mode, also names the written handoff's allowed_agents ('*' when omitted)
     --backend <name>         Backend name from registry, e.g. openrouter, ollama (optional — resolved by HO mode when omitted)
     --effort <level>         Effort/reasoning level (refused if unsupported)
     --no-preflight           Skip bwrap preflight check
     --wait                   Block until the run reaches terminal status
     --json                   Print machine-readable output
     --verbose                Verbose stderr progress
-    --credentials <csv>      With --wk: credential names granted to the written handoff, comma-separated (empty when omitted; a fix-up copies it from the handoff it repairs instead). Refused together with --mode code_review
-    --web                    With --wk: flag, the written handoff's worker needs web access (a fix-up copies it from the handoff it repairs instead). Refused together with --mode code_review
-    --runtime-envs <csv>     With --wk: runtime env root paths granted to the written handoff, comma-separated (empty when omitted; a fix-up copies it from the handoff it repairs instead). Refused together with --mode code_review
-    --data-mounts <csv>      With --wk: data mount paths granted to the written handoff, comma-separated (empty when omitted; a fix-up copies it from the handoff it repairs instead). Refused together with --mode code_review
-    --export-mounts <csv>    With --wk: export mount paths granted to the written handoff, comma-separated (empty when omitted; a fix-up copies it from the handoff it repairs instead). Refused together with --mode code_review
-    --timeout-secs <n>       With --wk: worker watchdog override in seconds for the written handoff (a fix-up copies it from the handoff it repairs instead). Refused together with --mode code_review
+    --credentials <csv>      With --wk or a job mode: credential names granted to the written handoff, comma-separated (empty when omitted; a fix-up copies it from the handoff it repairs instead). Refused together with --mode code_review
+    --web                    With --wk or a job mode: flag, the written handoff's worker needs web access (a fix-up copies it from the handoff it repairs instead). Refused together with --mode code_review
+    --runtime-envs <csv>     With --wk or a job mode: runtime env root paths granted to the written handoff, comma-separated (empty when omitted; a fix-up copies it from the handoff it repairs instead). Refused together with --mode code_review
+    --data-mounts <csv>      With --wk or a job mode: data mount paths granted to the written handoff, comma-separated (empty when omitted; a fix-up copies it from the handoff it repairs instead). Refused together with --mode code_review
+    --export-mounts <csv>    With --wk or a job mode: export mount paths granted to the written handoff, comma-separated (empty when omitted; a fix-up copies it from the handoff it repairs instead). Refused together with --mode code_review
+    --timeout-secs <n>       With --wk or a job mode: worker watchdog override in seconds for the written handoff (a fix-up copies it from the handoff it repairs instead). Refused together with --mode code_review
+    --vars <csv>             With --wk, a fix-up of --wk, or a job mode: KEY=value vars, comma-separated, written into the handoff (a fix-up copies it from the handoff it repairs when omitted). Refused together with --mode code_review
 
   wait-for-run
     --dir <path>             Repository root directory (required)
@@ -299,14 +330,47 @@ async function cmdInitDispatch(args: string[]): Promise<number> {
   return 0;
 }
 
+/**
+ * The job fields (`--title`, `--acceptance`, `--validation`, the text flags, `--work-item`,
+ * `--vars`): parsed once here, read by both `create-handoff` and `dispatch` — one CLI parser,
+ * not two. `acceptance`/`validation` come back `undefined` (not `[]`) when the flag is absent,
+ * the same way `parseCsvFlag` already does for a grant, so a caller that omits them is told
+ * `MISSING_FIELD` downstream instead of silently getting an empty list.
+ */
+function parseJobFields(args: string[]): {
+  title: string | undefined;
+  acceptance: string[] | undefined;
+  validation: string[] | undefined;
+  work_item: string | undefined;
+  read_first: string[] | undefined;
+  objective: string | undefined;
+  constraints: string[] | undefined;
+  expected_output: string | undefined;
+  context: string | undefined;
+  vars: string[] | undefined;
+} {
+  const acceptance = parseCsv(getFlagValue(args, '--acceptance'));
+  const validation = parseCsv(getFlagValue(args, '--validation'));
+  return {
+    title: getFlagValue(args, '--title'),
+    acceptance: acceptance.length > 0 ? acceptance : undefined,
+    validation: validation.length > 0 ? validation : undefined,
+    work_item: getFlagValue(args, '--work-item'),
+    read_first: parseCsvFlag(args, '--read-first'),
+    objective: getFlagValue(args, '--objective'),
+    constraints: parseCsvFlag(args, '--constraints'),
+    expected_output: getFlagValue(args, '--expected-output'),
+    context: getFlagValue(args, '--context'),
+    vars: parseCsvFlag(args, '--vars'),
+  };
+}
+
 async function cmdCreateHandoff(args: string[]): Promise<number> {
   const dir = getFlagValue(args, '--dir');
-  const title = getFlagValue(args, '--title');
   const subject = getFlagValue(args, '--subject');
   const allowedAgents = parseCsv(getFlagValue(args, '--allowed-agents'));
   const mode = getFlagValue(args, '--mode');
-  const acceptance = parseCsv(getFlagValue(args, '--acceptance'));
-  const validation = parseCsv(getFlagValue(args, '--validation'));
+  const job = parseJobFields(args);
 
   const wk = getFlagValue(args, '--wk');
   const slice = getFlagValue(args, '--slice');
@@ -317,30 +381,30 @@ async function cmdCreateHandoff(args: string[]): Promise<number> {
     console.error('Error: --dir, --subject, and --allowed-agents are required');
     return 1;
   }
-  if (!fromSlice && (!title || !mode || acceptance.length === 0 || validation.length === 0)) {
+  if (!fromSlice && (!job.title || !mode || !job.acceptance || !job.validation)) {
     console.error('Error: --title, --mode, --acceptance, and --validation are required (or --wk and --slice)');
     return 1;
   }
 
   const result = await createHandoff({
     dir,
-    title,
+    title: job.title,
     subject,
     allowed_agents: allowedAgents,
     mode: mode as V2HandoffMode | undefined,
     wk,
     slice,
-    work_item: getFlagValue(args, '--work-item'),
+    work_item: job.work_item,
     area: getFlagValue(args, '--area'),
     initiative: getFlagValue(args, '--initiative'),
     write_scope: parseCsv(getFlagValue(args, '--write-scope')),
-    read_first: parseCsv(getFlagValue(args, '--read-first')),
-    objective: getFlagValue(args, '--objective'),
-    constraints: parseCsv(getFlagValue(args, '--constraints')),
-    expected_output: getFlagValue(args, '--expected-output'),
-    context: getFlagValue(args, '--context'),
-    acceptance: acceptance.length > 0 ? acceptance : undefined,
-    validation: validation.length > 0 ? validation : undefined,
+    read_first: job.read_first,
+    objective: job.objective,
+    constraints: job.constraints,
+    expected_output: job.expected_output,
+    context: job.context,
+    acceptance: job.acceptance,
+    validation: job.validation,
     web: getFlagOrUndefined(args, '--web'),
     credentials: parseCsvFlag(args, '--credentials'),
     data_mounts: parseCsvFlag(args, '--data-mounts'),
@@ -348,7 +412,7 @@ async function cmdCreateHandoff(args: string[]): Promise<number> {
     runtime_envs: parseCsvFlag(args, '--runtime-envs'),
     base_ref: getFlagValue(args, '--base-ref'),
     fixup_context: getFlagValue(args, '--fixup-context'),
-    vars: parseCsvFlag(args, '--vars'),
+    vars: job.vars,
     timeout_secs: timeoutSecs === undefined ? undefined : Number(timeoutSecs),
   });
 
@@ -434,6 +498,8 @@ async function cmdStatus(args: string[]): Promise<number> {
   return 0;
 }
 
+const DISPATCH_MODES = ['code_review', 'redteam', 'research', 'explore_code'] as const;
+
 async function cmdDispatch(args: string[]): Promise<number> {
   const dir = getFlagValue(args, '--dir');
   const handoff = getFlagValue(args, '--handoff');
@@ -441,6 +507,7 @@ async function cmdDispatch(args: string[]): Promise<number> {
   const slice = getFlagValue(args, '--slice');
   const fixupContext = getFlagValue(args, '--fixup-context');
   const mode = getFlagValue(args, '--mode');
+  const job = parseJobFields(args);
   const model = getFlagValue(args, '--model') || undefined;
   const backend = getFlagValue(args, '--backend') || undefined;
   const effort = getFlagValue(args, '--effort');
@@ -454,14 +521,23 @@ async function cmdDispatch(args: string[]): Promise<number> {
     console.error('Error: --dir is required');
     return 1;
   }
-  if (mode !== undefined && mode !== 'code_review') {
-    console.error(`Error: --mode must be code_review; got ${mode}`);
+  if (mode !== undefined && !(DISPATCH_MODES as readonly string[]).includes(mode)) {
+    console.error(`Error: --mode must be one of ${DISPATCH_MODES.join(', ')}; got ${mode}`);
     return 1;
   }
 
   const result = await runDispatch({
     dir, handoff, wk, slice, fixup_context: fixupContext,
-    mode: mode as 'code_review' | undefined,
+    mode: mode as (typeof DISPATCH_MODES)[number] | undefined,
+    title: job.title,
+    acceptance: job.acceptance,
+    validation: job.validation,
+    work_item: job.work_item,
+    read_first: job.read_first,
+    objective: job.objective,
+    constraints: job.constraints,
+    expected_output: job.expected_output,
+    context: job.context,
     model, backend, effort,
     preflight: !noPreflight, verbose,
     credentials: parseCsvFlag(args, '--credentials'),
@@ -470,6 +546,7 @@ async function cmdDispatch(args: string[]): Promise<number> {
     data_mounts: parseCsvFlag(args, '--data-mounts'),
     export_mounts: parseCsvFlag(args, '--export-mounts'),
     timeout_secs: timeoutSecs === undefined ? undefined : Number(timeoutSecs),
+    vars: job.vars,
   });
   if (!result.ok) {
     if (json) {

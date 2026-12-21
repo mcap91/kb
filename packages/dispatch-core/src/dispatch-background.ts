@@ -430,7 +430,7 @@ export async function launchDispatchBackground(
 // unmerged delivery
 // ---------------------------------------------------------------------------
 
-/** Inputs allowed alongside `handoff`: every other field is wk/fix-up/grant territory. */
+/** Inputs allowed alongside `handoff`: every other field is wk/fix-up/review/job territory. */
 const HANDOFF_FORM_FIELDS = ['model', 'backend', 'effort', 'preflight', 'verbose'] as const;
 
 /** Inputs that belong to the `wk` form only — refused together with `handoff`. */
@@ -440,43 +440,85 @@ const WK_FORM_FIELDS = [
 ] as const;
 
 /**
+ * Inputs that belong to the job form only (`mode` of `redteam`, `research` or `explore_code`) —
+ * refused on every other form (`handoff`, the `wk` slice/fix-up form, and `mode: code_review`),
+ * because each of those derives its title and task text from the handoff it runs or the work item
+ * row it builds, or takes none at all. `vars` is not here: it is shared with the slice and fix-up form.
+ */
+const JOB_ONLY_FIELDS = [
+  'title', 'acceptance', 'validation', 'objective', 'context',
+  'constraints', 'expected_output', 'read_first', 'work_item',
+] as const;
+
+/**
  * Inputs refused together with `mode: code_review`: a review's envelope (write_scope, runtime_envs,
  * web, export_mounts, credentials, data_mounts, vars) is set by `deriveReview` from the implement
  * handoff it reviews, never passed to this call; `slice` and `fixup_context` name a build or a
- * fix-up, neither of which a review is.
+ * fix-up, neither of which a review is; the job-only fields name a job with no work item, which a
+ * review is not either.
  */
 const REVIEW_FORM_FORBIDDEN_FIELDS = [
   'slice', 'fixup_context', 'vars', 'credentials', 'web',
   'runtime_envs', 'data_mounts', 'export_mounts', 'timeout_secs',
+  ...JOB_ONLY_FIELDS,
 ] as const;
+
+/** `mode` values with no work item of their own: a job, authored from explicit fields, the same shape `createHandoff` takes for them today. */
+const JOB_MODES = ['redteam', 'research', 'explore_code'] as const;
+type JobMode = (typeof JOB_MODES)[number];
+
+function isJobMode(mode: unknown): mode is JobMode {
+  return typeof mode === 'string' && (JOB_MODES as readonly string[]).includes(mode);
+}
+
+/** Inputs that name a work item or a handoff file — refused together with a job `mode`, which names its own task text instead. */
+const JOB_FORM_MIX_FIELDS = ['handoff', 'wk', 'slice', 'fixup_context'] as const;
 
 export interface DispatchCallOpts {
   dir: string;
-  /** Repo-relative path to an existing HO file. Exactly one of handoff and wk is given. */
+  /** Repo-relative path to an existing HO file. Exactly one of handoff, wk and a job mode is given. */
   handoff?: string;
-  /** Work item id (e.g. `WK-0123`) whose `## Slices` table holds the row to build or fix up, or, with `mode: code_review`, whose chain end a review covers. */
+  /** Work item id (e.g. `WK-0123`) whose `## Slices` table holds the row to build or fix up, or, with `mode: code_review`, whose chain end a review covers. Refused together with a job mode. */
   wk?: string;
-  /** Slice row id (e.g. `s1`); required when the table has several rows, else the table's one row is used. Refused together with `mode: code_review`. */
+  /** Slice row id (e.g. `s1`); required when the table has several rows, else the table's one row is used. Refused together with `mode: code_review` or a job mode. */
   slice?: string;
-  /** The findings (or red-test failure) a fix-up of wk's last unmerged delivery repairs. With wk and no fixup_context, wk builds the slice form instead. Refused together with `mode: code_review`. */
+  /** The findings (or red-test failure) a fix-up of wk's last unmerged delivery repairs. With wk and no fixup_context, wk builds the slice form instead. Refused together with `mode: code_review` or a job mode. */
   fixup_context?: string;
-  /** With wk: `code_review` starts a review of the work item's chain end instead of a slice or fix-up build (this is the only value accepted here so far). */
-  mode?: 'code_review';
-  /** Model alias from the registry. With wk, also names the written handoff's `allowed_agents` (`['*']` when omitted). */
+  /** With wk: `code_review` starts a review of the work item's chain end instead of a slice or fix-up build. `redteam`, `research` and `explore_code` start a job with no work item of its own instead, from `title`, `acceptance` and `validation`. */
+  mode?: 'code_review' | JobMode;
+  /** Required with a job mode: the handoff's title. Refused on every other form. */
+  title?: string;
+  /** Required with a job mode: at least one acceptance item. Refused on every other form. */
+  acceptance?: string[];
+  /** Required with a job mode: at least one validation item. Refused on every other form. */
+  validation?: string[];
+  /** With a job mode: the objective section text. Refused on every other form. */
+  objective?: string;
+  /** With a job mode: the context section text. Refused on every other form. */
+  context?: string;
+  /** With a job mode: constraint bullets. Refused on every other form. */
+  constraints?: string[];
+  /** With a job mode: the expected-output section text. Refused on every other form. */
+  expected_output?: string;
+  /** With a job mode: read-first paths. Refused on every other form. */
+  read_first?: string[];
+  /** With a job mode: the work item the job is linked to, if any — a job names it this way, never with `wk`. Refused on every other form. */
+  work_item?: string;
+  /** Model alias from the registry. With wk or a job mode, also names the written handoff's `allowed_agents` (`['*']` when omitted). */
   model?: string;
   backend?: string;
   effort?: string;
   preflight?: boolean;
   verbose?: boolean;
   startupTimeoutMs?: number;
-  /** Grants the build may need, with wk; each starts empty when omitted (a fix-up copies it from the handoff it repairs instead). Refused together with `mode: code_review`. */
+  /** Grants the build may need, with wk or a job mode; each starts empty when omitted (a fix-up copies it from the handoff it repairs instead). Refused together with `mode: code_review`. */
   credentials?: string[];
   web?: boolean;
   runtime_envs?: string[];
   data_mounts?: string[];
   export_mounts?: string[];
   timeout_secs?: number;
-  /** Not used by the slice or fix-up form; refused together with `mode: code_review`, whose envelope is set from the implement handoff. */
+  /** With wk, a fix-up of wk, or a job mode: vars written into the handoff (a fix-up copies it from the handoff it repairs when omitted). Refused together with `mode: code_review`, whose envelope is set from the implement handoff. */
   vars?: string[];
   /** Test seam: replaces the real background launcher. Defaults to `launchDispatchBackground`. */
   launch?: (opts: DispatchBackgroundOpts) => Promise<DispatchResult<DispatchBackgroundResult>>;
@@ -630,18 +672,91 @@ async function dispatchCodeReview(opts: DispatchCallOpts): Promise<DispatchResul
 }
 
 /**
+ * The job form (`mode` of `redteam`, `research` or `explore_code`): writes the handoff
+ * `createHandoff` writes for the same explicit fields (`subject` the `title`,
+ * `allowed_agents` the named `model` or `['*']`), then starts it exactly as `dispatch` does
+ * for a caller-supplied `handoff` path. A job names no work item of its own through `wk`: it
+ * is linked to one, if any, only through `work_item`.
+ *
+ * `JOB_FORM_MIX_FIELDS` (`handoff`, `wk`, `slice`, `fixup_context`) given with a job mode is
+ * refused `INVALID_HANDOFF`, naming every one given — a job never runs a caller-supplied file
+ * or names a slice or a fix-up. Every refusal `createHandoff` and admission give for a job
+ * handoff (`MISSING_FIELD` for a missing `title`, `acceptance` or `validation`;
+ * `ENVELOPE_EXCEEDS_MODE` for `write_scope`, `web: true` outside `research`, or `runtime_envs`,
+ * none of which a job mode other than `implement` may declare) is given here too, with the
+ * same code. A refusal after the write removes the handoff file, as for every other form.
+ */
+async function dispatchJob(opts: DispatchCallOpts & { mode: JobMode }): Promise<DispatchResult<DispatchOutcome>> {
+  const mixExtra = JOB_FORM_MIX_FIELDS.filter((field) => opts[field] !== undefined);
+  if (mixExtra.length > 0) {
+    return fail(
+      'INVALID_HANDOFF',
+      `mode: ${opts.mode} is a job with no work item of its own: it takes no handoff, wk, slice or ` +
+        `fixup_context. A job names a linked work item, if any, with work_item. Got also: ${mixExtra.join(', ')}.`,
+    );
+  }
+
+  const created = await createHandoff({
+    dir: opts.dir,
+    title: opts.title,
+    mode: opts.mode,
+    subject: opts.title ?? '',
+    allowed_agents: opts.model ? [opts.model] : ['*'],
+    acceptance: opts.acceptance,
+    validation: opts.validation,
+    work_item: opts.work_item,
+    objective: opts.objective,
+    context: opts.context,
+    constraints: opts.constraints,
+    expected_output: opts.expected_output,
+    read_first: opts.read_first,
+    vars: opts.vars,
+    credentials: opts.credentials,
+    web: opts.web,
+    runtime_envs: opts.runtime_envs,
+    data_mounts: opts.data_mounts,
+    export_mounts: opts.export_mounts,
+    timeout_secs: opts.timeout_secs,
+  });
+  if (!created.ok) return created;
+
+  const launch = opts.launch ?? launchDispatchBackground;
+  const launched = await launch({
+    dir: opts.dir,
+    handoff: created.data.handoffRelativePath,
+    model: opts.model,
+    backend: opts.backend,
+    effort: opts.effort,
+    preflight: opts.preflight,
+    verbose: opts.verbose,
+    startupTimeoutMs: opts.startupTimeoutMs,
+  });
+
+  if (!launched.ok) {
+    await rm(created.data.handoffPath, { force: true });
+    return launched;
+  }
+
+  return ok({ ...launched.data, handoffRelativePath: created.data.handoffRelativePath, writeScope: created.data.writeScope });
+}
+
+/**
  * The one function that picks what a `dispatch` call means and runs it: `handoff` runs
  * that file; `wk` writes the handoff `createHandoff` would write for the work item's row
  * (the slice form, as `dispatchFromWorkItem` did before this), or, with `fixup_context`
  * also given, a fix-up of the work item's last unmerged delivery — then starts the run
  * exactly as it does for a caller-supplied `handoff` path. `wk` with `mode: code_review`
- * (`dispatchCodeReview`, above) starts a review of the work item's chain end instead.
+ * (`dispatchCodeReview`, above) starts a review of the work item's chain end instead, and a
+ * job `mode` (`dispatchJob`, above) starts a job with no work item of its own instead.
  *
  * `handoff` accepts no other input than `model`, `backend`, `effort`, `preflight` and
  * `verbose`: it is refused `INVALID_HANDOFF`, naming every other field given, because
- * those fields belong to the `wk` form. `fixup_context` given without `wk` is refused
- * `INVALID_HANDOFF`, naming both — a fix-up names the work item it repairs, regardless of
- * whether `handoff` is also given. Neither `handoff` nor `wk` is refused `MISSING_FIELD`.
+ * those fields belong to the `wk` form or the job form. `fixup_context` given without `wk` is
+ * refused `INVALID_HANDOFF`, naming both — a fix-up names the work item it repairs, regardless
+ * of whether `handoff` is also given. Neither `handoff` nor `wk` nor a job `mode` is refused
+ * `MISSING_FIELD`. A job-only field (`JOB_ONLY_FIELDS`) given on the `handoff` or `wk` form is
+ * refused `INVALID_HANDOFF`, naming every one given; the same fields given on `mode: code_review`
+ * are refused inside `dispatchCodeReview` (`REVIEW_FORM_FORBIDDEN_FIELDS` already carries them).
  *
  * For the `wk` form, every refusal `createHandoff` gives for the row (or, for a fix-up,
  * for the fix-up) is given here too, with the same code. The fix-up form finds the work
@@ -658,8 +773,22 @@ async function dispatchCodeReview(opts: DispatchCallOpts): Promise<DispatchResul
  * the handoff id it used is not reused, which is acceptable.
  */
 export async function dispatch(opts: DispatchCallOpts): Promise<DispatchResult<DispatchOutcome>> {
+  if (isJobMode(opts.mode)) {
+    return dispatchJob(opts as DispatchCallOpts & { mode: JobMode });
+  }
+
   if (opts.mode === 'code_review') {
     return dispatchCodeReview(opts);
+  }
+
+  const jobOnlyGiven = JOB_ONLY_FIELDS.filter((field) => opts[field] !== undefined);
+  if (jobOnlyGiven.length > 0) {
+    return fail(
+      'INVALID_HANDOFF',
+      `${JOB_ONLY_FIELDS.join(', ')} belong to a job with no work item of its own (mode: redteam, ` +
+        `research or explore_code); handoff, wk and mode: code_review take none of them. ` +
+        `Got also: ${jobOnlyGiven.join(', ')}.`,
+    );
   }
 
   const fixupGiven = opts.fixup_context !== undefined;
@@ -740,6 +869,7 @@ export async function dispatch(opts: DispatchCallOpts): Promise<DispatchResult<D
     data_mounts: opts.data_mounts,
     export_mounts: opts.export_mounts,
     timeout_secs: opts.timeout_secs,
+    vars: opts.vars,
   });
   if (!created.ok) return created;
 

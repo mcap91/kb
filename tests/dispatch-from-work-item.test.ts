@@ -232,6 +232,22 @@ describe('dispatch (wk form)', () => {
     expect(normalizeHandoff(written)).toBe(normalizeHandoff(directContent));
   });
 
+  it('the slice form with vars writes them into the handoff', async () => {
+    await bootstrapRepo(repo);
+    await writeSliceWorkItem(repo, WK_ID, { title: 'One-row direct build' });
+    await commitAll(repo);
+
+    const { launch } = mockLaunch();
+
+    const result = await dispatch({ dir: repo, wk: WK_ID, vars: ['FOO=bar'], launch });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    const written = await readFile(join(repo, 'wiki', 'handoffs', 'HO-0001.md'), 'utf-8');
+    expect(frontmatterList(written, 'vars')).toEqual(['FOO=bar']);
+  });
+
   it('no slice given on a table with several rows is refused MISSING_FIELD and lists the rows', async () => {
     await bootstrapRepo(repo);
     const twoRowWk = [
@@ -662,6 +678,95 @@ describe('dispatch (wk + mode: code_review form)', () => {
       expect(withHandoff.error).toBe('INVALID_HANDOFF');
       expect(withHandoff.message).toContain('mode');
       expect(withHandoff.message).toContain('handoff');
+    }
+  });
+});
+
+describe('dispatch (job form)', () => {
+  it('writes the same handoff createHandoff would write for mode: research, a title, one acceptance and one validation item, and starts the (mocked) run', async () => {
+    await bootstrapRepo(repo);
+    await commitAll(repo);
+
+    const { launch, calls } = mockLaunch();
+
+    const result = await dispatch({
+      dir: repo,
+      mode: 'research',
+      title: 'Investigate the flaky suite',
+      acceptance: ['The root cause is named'],
+      validation: ['npm test'],
+      launch,
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(calls).toHaveLength(1);
+
+    const files = await listHandoffFiles(repo);
+    expect(files).toEqual(['HO-0001.md']);
+
+    const written = await readFile(join(repo, 'wiki', 'handoffs', 'HO-0001.md'), 'utf-8');
+    expect(frontmatterScalar(written, 'subject')).toBe('Investigate the flaky suite');
+    expect(frontmatterList(written, 'allowed_agents')).toEqual(['*']);
+
+    const direct = await createHandoff({
+      dir: repo,
+      mode: 'research',
+      title: 'Investigate the flaky suite',
+      subject: 'Investigate the flaky suite',
+      allowed_agents: ['*'],
+      acceptance: ['The root cause is named'],
+      validation: ['npm test'],
+    });
+    expect(direct.ok).toBe(true);
+    if (!direct.ok) return;
+    const directContent = await readFile(direct.data.handoffPath, 'utf-8');
+    expect(normalizeHandoff(written)).toBe(normalizeHandoff(directContent));
+  });
+
+  it('mode: explore_code with web: true is refused ENVELOPE_EXCEEDS_MODE by the real launch, and wiki/handoffs/ holds no new file', async () => {
+    await bootstrapRepo(repo);
+    await commitAll(repo);
+
+    const result = await dispatch({
+      dir: repo,
+      mode: 'explore_code',
+      title: 'Explore the graph module',
+      acceptance: ['Findings are written'],
+      validation: ['npm test'],
+      web: true,
+    });
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('ENVELOPE_EXCEEDS_MODE');
+    expect(await listHandoffFiles(repo)).toEqual([]);
+  });
+
+  it('mode: redteam with slice is refused INVALID_HANDOFF naming both; mode: research with no validation is refused MISSING_FIELD naming validation; title with wk is refused INVALID_HANDOFF naming both', async () => {
+    const withSlice = await dispatch({ dir: repo, mode: 'redteam', slice: 's1' });
+    expect(withSlice.ok).toBe(false);
+    if (!withSlice.ok) {
+      expect(withSlice.error).toBe('INVALID_HANDOFF');
+      expect(withSlice.message).toContain('slice');
+      expect(withSlice.message).toContain('wk');
+    }
+
+    const withNoValidation = await dispatch({
+      dir: repo, mode: 'research', title: 'Investigate it', acceptance: ['Found it'],
+    });
+    expect(withNoValidation.ok).toBe(false);
+    if (!withNoValidation.ok) {
+      expect(withNoValidation.error).toBe('MISSING_FIELD');
+      expect(withNoValidation.message).toContain('validation');
+    }
+
+    const withTitle = await dispatch({ dir: repo, wk: WK_ID, title: 'Not a job' });
+    expect(withTitle.ok).toBe(false);
+    if (!withTitle.ok) {
+      expect(withTitle.error).toBe('INVALID_HANDOFF');
+      expect(withTitle.message).toContain('title');
+      expect(withTitle.message).toContain('wk');
     }
   });
 });

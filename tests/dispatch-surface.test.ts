@@ -86,8 +86,10 @@ describe('dispatch MCP tool', () => {
     const shape = (dispatchTool?.inputSchema as unknown as { shape: Record<string, unknown> }).shape;
     expect(Object.keys(shape).sort()).toEqual(
       [
-        'backend', 'credentials', 'data_mounts', 'dir', 'effort', 'export_mounts', 'fixup_context',
-        'handoff', 'mode', 'model', 'preflight', 'runtime_envs', 'slice', 'timeout_secs', 'verbose', 'web', 'wk',
+        'acceptance', 'backend', 'constraints', 'context', 'credentials', 'data_mounts', 'dir', 'effort',
+        'expected_output', 'export_mounts', 'fixup_context', 'handoff', 'mode', 'model', 'objective',
+        'preflight', 'read_first', 'runtime_envs', 'slice', 'timeout_secs', 'title', 'validation', 'vars',
+        'verbose', 'web', 'wk', 'work_item',
       ].sort(),
     );
   });
@@ -176,6 +178,27 @@ describe('dispatch MCP tool', () => {
       const dispatchStart = helpText.indexOf('  dispatch                   Run the v2 dispatch pipeline (always backgrounds)');
       const dispatchSection = helpText.slice(dispatchStart, helpText.indexOf('  wait-for-run', dispatchStart));
       expect(dispatchSection).toContain('--mode code_review');
+    } finally {
+      errorSpy.mockRestore();
+      logSpy.mockRestore();
+    }
+  });
+
+  it('the CLI help shows the job flags under the dispatch command', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    try {
+      const runDispatchCli = await loadDispatchCliRun();
+      await runDispatchCli(['--help']);
+      const helpText = logSpy.mock.calls.map((call) => String(call[0])).join('\n');
+      const dispatchStart = helpText.indexOf('  dispatch                   Run the v2 dispatch pipeline (always backgrounds)');
+      const dispatchSection = helpText.slice(dispatchStart, helpText.indexOf('  wait-for-run', dispatchStart));
+      for (const flag of [
+        '--title', '--acceptance', '--validation', '--objective', '--context', '--constraints',
+        '--expected-output', '--read-first', '--work-item', '--vars',
+      ]) {
+        expect(dispatchSection, flag).toContain(flag);
+      }
     } finally {
       errorSpy.mockRestore();
       logSpy.mockRestore();

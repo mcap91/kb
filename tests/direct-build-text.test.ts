@@ -3,16 +3,34 @@
  * item) is pinned in every text an agent or a person reads, so a session that never read the
  * code map still finds it.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import { INSTRUCTIONS, REFERENCE } from '../packages/dispatch-mcp/src/create-server.js';
+import { tools } from '../packages/dispatch-mcp/src/tools.js';
 
 const repoRoot = path.resolve(__dirname, '..');
 
 function collapsed(relPath: string): string {
   return fs.readFileSync(path.join(repoRoot, relPath), 'utf-8').replace(/\s+/g, ' ');
+}
+
+// dispatch-cli isn't a tsconfig.tests.json project reference — loaded by file-URL dynamic import,
+// the same way tests/dispatch-surface.test.ts loads it.
+async function dispatchCliHelpText(): Promise<string> {
+  const modulePath = path.resolve(repoRoot, 'packages/dispatch-cli/src/run.ts');
+  const mod = (await import(pathToFileURL(modulePath).href)) as { run: (args: string[]) => Promise<number> };
+  const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+  const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  try {
+    await mod.run(['--help']);
+    return logSpy.mock.calls.map((call) => String(call[0])).join('\n');
+  } finally {
+    logSpy.mockRestore();
+    errorSpy.mockRestore();
+  }
 }
 
 const DISPATCH_BLOCK_SENTENCE =
@@ -22,12 +40,19 @@ const DISPATCH_BLOCK_SENTENCE =
   '`MISSING_FIELD` and lists the rows; a refusal after the write removes the handoff file.';
 
 const PROTOCOL_SENTENCE =
-  '`dispatch` (CLI and MCP) takes `wk` (+ optional `slice`) in place of `handoff`: exactly one of `handoff` ' +
-  'and `wk` is given.';
+  '`dispatch` (CLI and MCP) takes one of four forms, or `handoff`: `wk` alone for a slice; `wk` with ' +
+  '`fixup_context` for a fix-up; `wk` with `mode: code_review` for a review; or a job `mode` (`redteam`, ' +
+  '`research` or `explore_code`) with `title`, `acceptance` and `validation` for a job with no work item of ' +
+  'its own.';
 
 const MCP_TOOLS_SENTENCE =
-  'Exactly one of `handoff` and `wk` is given: `wk` writes the handoff from the work item\'s `## Slices` row ' +
-  'first — the table\'s one row when `slice` is omitted, a direct build in one call';
+  '`dispatch` takes one of four forms, or `handoff`: `wk` alone for a slice; `wk` with `fixup_context` for a ' +
+  'fix-up; `wk` with `mode: code_review` for a review; or a job `mode` (`redteam`, `research` or ' +
+  '`explore_code`) with `title`, `acceptance` and `validation` for a job with no work item of its own. ' +
+  '`wk` alone writes the handoff from the work item\'s `## Slices` row first — the table\'s one row when ' +
+  '`slice` is omitted, a direct build in one call';
+
+const EXACTLY_ONE_SENTENCE = 'exactly one of `handoff` and `wk`';
 
 describe('the direct build in the texts agents and people read', () => {
   // Why: INSTRUCTIONS is the only text a client-capped agent ever sees; it must name the one call.
@@ -57,6 +82,21 @@ describe('the direct build in the texts agents and people read', () => {
   // Why: docs/mcp-tools.md is the one-page tool contract; its dispatch row must carry wk and the refusal.
   it('states the one call and its refusal in the dispatch row of docs/mcp-tools.md', () => {
     expect(collapsed('docs/mcp-tools.md')).toContain(MCP_TOOLS_SENTENCE);
+  });
+
+  // Why: a job with no work item gives neither handoff nor wk, so the old two-form sentence is false;
+  // every text an agent or a person reads must name the job form instead.
+  it('no longer says exactly one of handoff and wk, in any of the texts above', async () => {
+    const dispatchTool = tools.find((t) => t.name === 'dispatch')!;
+    const texts = [
+      dispatchTool.description,
+      collapsed('docs/mcp-tools.md'),
+      collapsed('docs/dispatch-protocol.md'),
+      (await dispatchCliHelpText()).replace(/\s+/g, ' '),
+    ];
+    for (const text of texts) {
+      expect(text).not.toContain(EXACTLY_ONE_SENTENCE);
+    }
   });
 
   // Why: a planner must know one row with no slice section is the normal shape, so it is not split by habit.
