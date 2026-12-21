@@ -116,7 +116,10 @@ describe('kb-dispatch stale-server refusal', () => {
       expect(names).toContain('create-handoff');
       for (const name of names) {
         if (name === 'status' || name === 'stop-run') continue;
-        const body = parseBody(await client.callTool({ name, arguments: callArgs(emptyDir) }));
+        // dispatch takes exactly one of handoff and wk; the shared superset carries both,
+        // so drop wk for this one tool's call.
+        const { wk: _wk, ...args } = callArgs(emptyDir);
+        const body = parseBody(await client.callTool({ name, arguments: name === 'dispatch' ? args : callArgs(emptyDir) }));
         expect(body, name).toMatchObject({ ok: false, error: 'SERVER_STALE' });
       }
 

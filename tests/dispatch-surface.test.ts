@@ -85,7 +85,10 @@ describe('dispatch MCP tool', () => {
     // runtime introspection of the same z.object({...}) shape tools.ts builds.
     const shape = (dispatchTool?.inputSchema as unknown as { shape: Record<string, unknown> }).shape;
     expect(Object.keys(shape).sort()).toEqual(
-      ['backend', 'dir', 'effort', 'handoff', 'model', 'preflight', 'verbose'].sort(),
+      [
+        'backend', 'credentials', 'data_mounts', 'dir', 'effort', 'export_mounts', 'handoff',
+        'model', 'preflight', 'runtime_envs', 'slice', 'timeout_secs', 'verbose', 'web', 'wk',
+      ].sort(),
     );
   });
 
@@ -122,6 +125,36 @@ describe('dispatch MCP tool', () => {
       backend: 'openrouter',
     });
     expect(missingDir.success).toBe(false);
+  });
+
+  // dispatch takes wk (writing the handoff from a work item's row) in place
+  // of handoff; exactly one of the two is given.
+  it('accepts wk in place of handoff; refuses a call with neither or with both', () => {
+    const dispatchTool = tools.find((t) => t.name === 'dispatch')!;
+
+    const byWk = dispatchTool.inputSchema.safeParse({
+      dir: repoRoot,
+      wk: 'WK-0001',
+      model: 'deepseek',
+    });
+    expect(byWk.success).toBe(true);
+
+    const withSlice = dispatchTool.inputSchema.safeParse({
+      dir: repoRoot,
+      wk: 'WK-0001',
+      slice: 's1',
+    });
+    expect(withSlice.success).toBe(true);
+
+    const neither = dispatchTool.inputSchema.safeParse({ dir: repoRoot });
+    expect(neither.success).toBe(false);
+
+    const both = dispatchTool.inputSchema.safeParse({
+      dir: repoRoot,
+      handoff: 'wiki/handoffs/HO-0004.md',
+      wk: 'WK-0001',
+    });
+    expect(both.success).toBe(false);
   });
 });
 

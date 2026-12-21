@@ -14,14 +14,17 @@
  */
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { access, readdir, readFile } from 'node:fs/promises';
+import { access, readdir, readFile, rm } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+
+import { readSlices } from '@kb/wiki-core';
 
 import type { DispatchResult } from './errors.js';
 import { ok, fail, V2_REFUSAL_CODES } from './errors.js';
 import { parseHandoff } from './ho.js';
 import { checkAdmission } from './admission.js';
+import { createHandoff } from './create-handoff.js';
 import { resolveModelFromConfig, resolveModelByMode, resolveModelInferBackend } from './model-registry.js';
 import { getRunDir } from './paths.js';
 import { isAlive, isRunActive } from './run-state.js';
@@ -353,4 +356,136 @@ export async function launchDispatchBackground(
     pid: gateResult.data.pid,
     watch,
   });
+}
+
+
+// ---------------------------------------------------------------------------
+// One call starts a build from a work item's row
+// ---------------------------------------------------------------------------
+
+export interface DispatchFromWorkItemOpts {
+  dir: string;
+  /** Work item id (e.g. `WK-0123`) whose `## Slices` table holds the row to build. */
+  wk: string;
+  /** Slice row id (e.g. `s1`); required when the table has several rows, else the table's one row is used. */
+  slice?: string;
+  /** Model alias from the registry. Also names the handoff's `allowed_agents` (`['*']` when omitted). */
+  model?: string;
+  backend?: string;
+  effort?: string;
+  preflight?: boolean;
+  verbose?: boolean;
+  startupTimeoutMs?: number;
+  /** Grants the build may need; each starts empty when omitted. */
+  credentials?: string[];
+  web?: boolean;
+  runtime_envs?: string[];
+  data_mounts?: string[];
+  export_mounts?: string[];
+  timeout_secs?: number;
+  /** Test seam: replaces the real background launcher. Defaults to `launchDispatchBackground`. */
+  launch?: (opts: DispatchBackgroundOpts) => Promise<DispatchResult<DispatchBackgroundResult>>;
+}
+
+/**
+ * Resolves the row `dispatchFromWorkItem` builds, and its title (`createHandoff`
+ * needs it for `subject`, which it does not derive on its own). Mirrors
+ * `create-handoff.ts`'s own `wiki/issues/<wk>.md` read and `readSlices` call so
+ * a missing file or a missing table refuses the same way `createHandoff` does.
+ * With `slice` given, a row that does not match it is NOT refused here — the
+ * placeholder title is dropped on the floor once `createHandoff`'s own
+ * `resolveSliceOpts` gives the authoritative "no such slice" refusal.
+ */
+async function resolveWorkItemSliceRow(
+  targetDir: string,
+  wk: string,
+  slice: string | undefined,
+): Promise<DispatchResult<{ slice: string; title: string }>> {
+  const wkRelativePath = `wiki/issues/${wk}.md`;
+  let wkText: string;
+  try {
+    wkText = await readFile(join(targetDir, wkRelativePath), 'utf-8');
+  } catch (err) {
+    return fail('FILE_NOT_FOUND', `Work item ${wkRelativePath} not found in ${targetDir}.`, err);
+  }
+
+  const slices = readSlices(wkText);
+  if (!slices.ok) return fail('PARSE_ERROR', `${wkRelativePath}: ${slices.message}`, slices);
+  if (slices.data.length === 0) {
+    return fail(
+      'MISSING_FIELD',
+      `${wkRelativePath} has no "## Slices" table. Pass slice, naming a row of one, or add one row to the table.`,
+    );
+  }
+
+  if (slice !== undefined) {
+    const row = slices.data.find((candidate) => candidate.id === slice);
+    return ok({ slice, title: row?.title ?? slice });
+  }
+
+  if (slices.data.length > 1) {
+    return fail(
+      'MISSING_FIELD',
+      `${wkRelativePath} has several slices; pass slice to pick one. Its slices are: ${slices.data.map((row) => row.id).join(', ')}.`,
+    );
+  }
+
+  const [only] = slices.data;
+  return ok({ slice: only.id, title: only.title });
+}
+
+/**
+ * One call starts a build from a work item's row: writes the handoff
+ * `createHandoff` would write for that row (`subject` the row's title,
+ * `allowed_agents` the named model, or `['*']` when none is named), then
+ * starts the run exactly as `launchDispatchBackground` does for a
+ * caller-supplied handoff path. Every refusal `createHandoff` gives for the
+ * row is given here too, with the same code. No refused call leaves a
+ * handoff file behind: a refusal from the launch step (an unknown model, an
+ * active run, admission) removes the file the earlier `createHandoff` call
+ * wrote; the handoff id it used is not reused, which is acceptable.
+ */
+export async function dispatchFromWorkItem(
+  opts: DispatchFromWorkItemOpts,
+): Promise<DispatchResult<DispatchBackgroundResult>> {
+  const targetDir = resolve(opts.dir);
+
+  const row = await resolveWorkItemSliceRow(targetDir, opts.wk, opts.slice);
+  if (!row.ok) return row;
+
+  const allowedAgents = opts.model ? [opts.model] : ['*'];
+
+  const created = await createHandoff({
+    dir: opts.dir,
+    wk: opts.wk,
+    slice: row.data.slice,
+    subject: row.data.title,
+    allowed_agents: allowedAgents,
+    credentials: opts.credentials,
+    web: opts.web,
+    runtime_envs: opts.runtime_envs,
+    data_mounts: opts.data_mounts,
+    export_mounts: opts.export_mounts,
+    timeout_secs: opts.timeout_secs,
+  });
+  if (!created.ok) return created;
+
+  const launch = opts.launch ?? launchDispatchBackground;
+  const launched = await launch({
+    dir: opts.dir,
+    handoff: created.data.handoffRelativePath,
+    model: opts.model,
+    backend: opts.backend,
+    effort: opts.effort,
+    preflight: opts.preflight,
+    verbose: opts.verbose,
+    startupTimeoutMs: opts.startupTimeoutMs,
+  });
+
+  if (!launched.ok) {
+    await rm(created.data.handoffPath, { force: true });
+    return launched;
+  }
+
+  return launched;
 }

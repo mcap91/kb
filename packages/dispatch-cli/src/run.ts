@@ -6,6 +6,7 @@ import {
   checkEnvironment,
   cleanup,
   createHandoff,
+  dispatchFromWorkItem,
   initDispatch,
   launchDispatchBackground,
   restamp,
@@ -141,14 +142,25 @@ Command Options:
 
   dispatch                   Run the v2 dispatch pipeline (always backgrounds)
     --dir <path>             Repository root directory (required)
-    --handoff <rel-path>     Relative path to handoff file (required)
-    --model <alias>          Model alias from registry (optional — resolved by HO mode when omitted)
+    --handoff <rel-path>     Relative path to handoff file (exactly one of --handoff and --wk is given)
+    --wk <WK-id>             Work item id in place of --handoff: writes the handoff from its "## Slices"
+                             row, then starts the run (exactly one of --handoff and --wk is given)
+    --slice <id>             Slice row id (e.g. s1), with --wk; required when the table has several
+                             rows, else the table's one row is used
+    --model <alias>          Model alias from registry (optional — resolved by HO mode when omitted).
+                             With --wk, also names the written handoff's allowed_agents ('*' when omitted)
     --backend <name>         Backend name from registry, e.g. openrouter, ollama (optional — resolved by HO mode when omitted)
     --effort <level>         Effort/reasoning level (refused if unsupported)
     --no-preflight           Skip bwrap preflight check
     --wait                   Block until the run reaches terminal status
     --json                   Print machine-readable output
     --verbose                Verbose stderr progress
+    --credentials <csv>      With --wk: credential names granted to the written handoff, comma-separated (empty when omitted)
+    --web                    With --wk: flag, the written handoff's worker needs web access
+    --runtime-envs <csv>     With --wk: runtime env root paths granted to the written handoff, comma-separated (empty when omitted)
+    --data-mounts <csv>      With --wk: data mount paths granted to the written handoff, comma-separated (empty when omitted)
+    --export-mounts <csv>    With --wk: export mount paths granted to the written handoff, comma-separated (empty when omitted)
+    --timeout-secs <n>       With --wk: worker watchdog override in seconds for the written handoff
 
   wait-for-run
     --dir <path>             Repository root directory (required)
@@ -402,6 +414,8 @@ async function cmdStatus(args: string[]): Promise<number> {
 async function cmdDispatch(args: string[]): Promise<number> {
   const dir = getFlagValue(args, '--dir');
   const handoff = getFlagValue(args, '--handoff');
+  const wk = getFlagValue(args, '--wk');
+  const slice = getFlagValue(args, '--slice');
   const model = getFlagValue(args, '--model') || undefined;
   const backend = getFlagValue(args, '--backend') || undefined;
   const effort = getFlagValue(args, '--effort');
@@ -409,16 +423,28 @@ async function cmdDispatch(args: string[]): Promise<number> {
   const verbose = getFlag(args, '--verbose');
   const json = getFlag(args, '--json');
   const wait = getFlag(args, '--wait');
+  const timeoutSecs = getFlagValue(args, '--timeout-secs');
 
-  if (!dir || !handoff) {
-    console.error('Error: --dir and --handoff are required');
+  if (!dir || (!handoff && !wk) || (handoff && wk)) {
+    console.error('Error: --dir is required, and exactly one of --handoff and --wk');
     return 1;
   }
 
-  const result = await launchDispatchBackground({
-    dir, handoff, model, backend, effort,
-    preflight: !noPreflight, verbose,
-  });
+  const result = wk !== undefined
+    ? await dispatchFromWorkItem({
+      dir, wk, slice, model, backend, effort,
+      preflight: !noPreflight, verbose,
+      credentials: parseCsvFlag(args, '--credentials'),
+      web: getFlagOrUndefined(args, '--web'),
+      runtime_envs: parseCsvFlag(args, '--runtime-envs'),
+      data_mounts: parseCsvFlag(args, '--data-mounts'),
+      export_mounts: parseCsvFlag(args, '--export-mounts'),
+      timeout_secs: timeoutSecs === undefined ? undefined : Number(timeoutSecs),
+    })
+    : await launchDispatchBackground({
+      dir, handoff: handoff!, model, backend, effort,
+      preflight: !noPreflight, verbose,
+    });
 
   if (!result.ok) {
     if (json) {
