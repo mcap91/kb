@@ -14,7 +14,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { access, readdir, readFile, rm } from 'node:fs/promises';
+import { access, mkdir, readdir, readFile, rm } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -22,12 +22,13 @@ import { readSlices } from '@kb/wiki-core';
 
 import type { DispatchResult } from './errors.js';
 import { ok, fail, V2_REFUSAL_CODES } from './errors.js';
-import { parseHandoff } from './ho.js';
+import { parseHandoff, type Handoff } from './ho.js';
 import { checkAdmission } from './admission.js';
 import { createHandoff } from './create-handoff.js';
 import { resolveModelFromConfig, resolveModelByMode, resolveModelInferBackend } from './model-registry.js';
 import { getRunDir } from './paths.js';
 import { isAlive, isRunActive } from './run-state.js';
+import { acquireLock, releaseLockIfOwned } from './file-lock.js';
 
 // Re-exported: pipeline.ts imports isRunActive from this module.
 export { isRunActive };
@@ -249,6 +250,54 @@ export async function pollDispatchStartGate(
 }
 
 /**
+ * shortcut: salvage and the start lock are keyed by work item and slice
+ * through the handoff files, while runs and branches are still keyed by
+ * handoff id; upgrade when one branch per work item is built, which removes
+ * this lookup and the salvage branch family.
+ *
+ * One start at a time: an implement handoff with a
+ * `work_item` takes `.agent-runs/locks/start-<work item>.lock` (creating
+ * the `locks` directory) before `checkAdmission` runs, closing the window
+ * where two dispatches of implement handoffs of one work item start within
+ * the same few seconds and both pass admission's own `findActiveWorkItemRun`
+ * check before either controller has written its own `running` state.json.
+ * A handoff with no `work_item`, or another mode, takes no lock (`null`).
+ * `staleMs` is the start gate's timeout in force: a lock whose holder pid is
+ * dead and whose file is older than that is taken over (`acquireLock`'s own
+ * rule, file-lock.ts) — a launcher killed hard leaves the lock until then.
+ * A caller that cannot take the lock refuses `ACTIVE_RUN_EXISTS`, naming the
+ * work item and the holder handoff (`acquireLock`'s label, this handoff's
+ * own id on the acquiring side) in both the message and `detail`.
+ */
+async function acquireWorkItemStartLock(
+  repoRoot: string,
+  handoff: Pick<Handoff, 'id' | 'mode' | 'work_item'>,
+  staleMs: number,
+): Promise<DispatchResult<{ lockPath: string; token: string } | null>> {
+  if (handoff.mode !== 'implement' || !handoff.work_item) return ok(null);
+
+  const locksDir = join(repoRoot, '.agent-runs', 'locks');
+  try {
+    await mkdir(locksDir, { recursive: true });
+  } catch (err) {
+    return fail('BACKGROUND_LAUNCH_FAILED', `Failed to prepare the start-lock folder ${locksDir}.`, err);
+  }
+
+  const lockPath = join(locksDir, `start-${handoff.work_item}.lock`);
+  const result = await acquireLock(lockPath, staleMs, handoff.id);
+  if (!result.acquired) {
+    const holder = result.heldByLabel ?? 'another handoff';
+    return fail(
+      'ACTIVE_RUN_EXISTS',
+      `A start of an implement handoff of ${handoff.work_item} is in progress (${holder}); wait for it, ` +
+        'then dispatch again',
+      { workItem: handoff.work_item, holderHandoffId: result.heldByLabel, holderPid: result.heldByPid },
+    );
+  }
+  return ok({ lockPath, token: result.token });
+}
+
+/**
  * Launch the v2 dispatch pipeline in a detached background controller.
  * Mints the run id HERE (identity injection downward) and passes `--run-id`
  * to the controller, which threads it into `runDispatch()`. One run id →
@@ -267,95 +316,109 @@ export async function launchDispatchBackground(
   if (!parsed.ok) return parsed;
   const handoffId = parsed.data.id;
 
-  const admission = await checkAdmission(parsed.data, repoRoot);
-  if (!admission.ok) return admission;
+  // One start at a time, per work item, closing the
+  // check-then-act window around admission's own cross-handoff check.
+  const startLock = await acquireWorkItemStartLock(repoRoot, parsed.data, timeoutMs);
+  if (!startLock.ok) return startLock;
+  const lockHandle = startLock.data;
 
-  // Resolve model: explicit wins; model-only → infer backend; both omitted → resolve by HO mode; backend-only → error
-  let resolvedSlug: string;
-  let resolvedBackend: string;
-  if (opts.model && opts.backend) {
-    // Explicit — both provided
-    const modelResult = await resolveModelFromConfig(repoRoot, opts.model, opts.backend);
-    if (!modelResult.ok) return modelResult;
-    resolvedSlug = opts.model;
-    resolvedBackend = opts.backend;
-  } else if (opts.model && !opts.backend) {
-    // Model-only — infer backend from available_on (WK-0070 partial spec)
-    const inferResult = await resolveModelInferBackend(repoRoot, opts.model);
-    if (!inferResult.ok) return inferResult;
-    resolvedSlug = inferResult.data.slug;
-    resolvedBackend = inferResult.data.backend;
-  } else if (!opts.model && !opts.backend) {
-    // Mode-based resolution
-    const modeResult = await resolveModelByMode(repoRoot, parsed.data.mode);
-    if (!modeResult.ok) return modeResult;
-    resolvedSlug = modeResult.data.slug;
-    resolvedBackend = modeResult.data.backend;
-  } else {
-    // Backend-only — not supported
-    return fail('BAD_RECORD', 'Specify --model (backend will be inferred), or omit both for mode-based resolution.', {
-      backend: opts.backend,
+  try {
+    const admission = await checkAdmission(parsed.data, repoRoot);
+    if (!admission.ok) return admission;
+
+    // Resolve model: explicit wins; model-only → infer backend; both omitted → resolve by HO mode; backend-only → error
+    let resolvedSlug: string;
+    let resolvedBackend: string;
+    if (opts.model && opts.backend) {
+      // Explicit — both provided
+      const modelResult = await resolveModelFromConfig(repoRoot, opts.model, opts.backend);
+      if (!modelResult.ok) return modelResult;
+      resolvedSlug = opts.model;
+      resolvedBackend = opts.backend;
+    } else if (opts.model && !opts.backend) {
+      // Model-only — infer backend from available_on (WK-0070 partial spec)
+      const inferResult = await resolveModelInferBackend(repoRoot, opts.model);
+      if (!inferResult.ok) return inferResult;
+      resolvedSlug = inferResult.data.slug;
+      resolvedBackend = inferResult.data.backend;
+    } else if (!opts.model && !opts.backend) {
+      // Mode-based resolution
+      const modeResult = await resolveModelByMode(repoRoot, parsed.data.mode);
+      if (!modeResult.ok) return modeResult;
+      resolvedSlug = modeResult.data.slug;
+      resolvedBackend = modeResult.data.backend;
+    } else {
+      // Backend-only — not supported
+      return fail('BAD_RECORD', 'Specify --model (backend will be inferred), or omit both for mode-based resolution.', {
+        backend: opts.backend,
+      });
+    }
+
+    const activeCheck = await checkActiveRunExists(repoRoot, handoffId);
+    if (!activeCheck.ok) return activeCheck;
+
+    const argvResult = await buildControllerArgv();
+    if (!argvResult.ok) return argvResult;
+
+    const runId = `RUN-${randomUUID()}`;
+    const runDir = getRunDir(repoRoot, handoffId, runId);
+    const statePath = join(runDir, 'state.json');
+
+    const effortArgs = opts.effort ? ['--effort', opts.effort] : [];
+    const preflightArgs = opts.preflight === false ? ['--no-preflight'] : [];
+
+    const child = spawn(
+      process.execPath,
+      [
+        ...argvResult.data,
+        controllerEntryPath,
+        '--dir', repoRoot,
+        '--handoff', opts.handoff,
+        '--model', resolvedSlug,
+        '--backend', resolvedBackend,
+        '--run-id', runId,
+        ...effortArgs,
+        ...preflightArgs,
+      ],
+      {
+        detached: true,
+        stdio: 'ignore',
+        shell: false,
+        windowsHide: true,
+      },
+    );
+
+    const controllerPid = child.pid;
+    if (controllerPid === undefined) {
+      return fail('BACKGROUND_LAUNCH_FAILED', 'Failed to spawn controller process.');
+    }
+
+    child.unref();
+
+    const gateResult = await pollDispatchStartGate(statePath, controllerPid, timeoutMs);
+    if (!gateResult.ok) return gateResult;
+
+    const watch = `npx tsx "${dispatchCliEntryPath}" wait-for-run --dir "${repoRoot}" --run-id ${runId}`;
+
+    return ok({
+      runId,
+      handoffId,
+      model: resolvedSlug,
+      status: 'running',
+      runDir,
+      statePath,
+      logPath: join(runDir, 'worker-output.log'),
+      responsePath: join(repoRoot, 'wiki', 'handoffs', `${handoffId}.response.md`),
+      pid: gateResult.data.pid,
+      watch,
     });
+  } finally {
+    // Released once pollDispatchStartGate returns, on every
+    // path — a refused or thrown call leaves no lock behind.
+    if (lockHandle !== null) {
+      await releaseLockIfOwned(lockHandle.lockPath, lockHandle.token);
+    }
   }
-
-  const activeCheck = await checkActiveRunExists(repoRoot, handoffId);
-  if (!activeCheck.ok) return activeCheck;
-
-  const argvResult = await buildControllerArgv();
-  if (!argvResult.ok) return argvResult;
-
-  const runId = `RUN-${randomUUID()}`;
-  const runDir = getRunDir(repoRoot, handoffId, runId);
-  const statePath = join(runDir, 'state.json');
-
-  const effortArgs = opts.effort ? ['--effort', opts.effort] : [];
-  const preflightArgs = opts.preflight === false ? ['--no-preflight'] : [];
-
-  const child = spawn(
-    process.execPath,
-    [
-      ...argvResult.data,
-      controllerEntryPath,
-      '--dir', repoRoot,
-      '--handoff', opts.handoff,
-      '--model', resolvedSlug,
-      '--backend', resolvedBackend,
-      '--run-id', runId,
-      ...effortArgs,
-      ...preflightArgs,
-    ],
-    {
-      detached: true,
-      stdio: 'ignore',
-      shell: false,
-      windowsHide: true,
-    },
-  );
-
-  const controllerPid = child.pid;
-  if (controllerPid === undefined) {
-    return fail('BACKGROUND_LAUNCH_FAILED', 'Failed to spawn controller process.');
-  }
-
-  child.unref();
-
-  const gateResult = await pollDispatchStartGate(statePath, controllerPid, timeoutMs);
-  if (!gateResult.ok) return gateResult;
-
-  const watch = `npx tsx "${dispatchCliEntryPath}" wait-for-run --dir "${repoRoot}" --run-id ${runId}`;
-
-  return ok({
-    runId,
-    handoffId,
-    model: resolvedSlug,
-    status: 'running',
-    runDir,
-    statePath,
-    logPath: join(runDir, 'worker-output.log'),
-    responsePath: join(repoRoot, 'wiki', 'handoffs', `${handoffId}.response.md`),
-    pid: gateResult.data.pid,
-    watch,
-  });
 }
 
 

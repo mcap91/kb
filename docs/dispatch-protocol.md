@@ -722,6 +722,28 @@ never staged by a salvage any more than by delivery, so it is never carried into
 branches are never deleted automatically by a resume — delete one (`git branch -D
 salvage/<handoff id>/<run id>`) to force the next dispatch of that handoff to start fresh.
 
+When the handoff being run has no matching salvage of its own, and it declares a `work_item` and a
+`slice`, the lookup widens to every OTHER handoff of that same work item and slice — the shortcut a
+second dispatch of a slice needs, since a new handoff's own salvage is always empty (shortcut: salvage
+and the start lock are keyed by work item and slice through the handoff files, while runs and branches
+are still keyed by handoff id; upgrade when one branch per work item is built, which removes this
+lookup and the salvage branch family). It lists `refs/heads/salvage/` once, same
+ordering, and considers a candidate only when its own handoff parses, is `mode: implement`, names the
+same work item and slice, and has the same blankness of `fixup_context` as the handoff being run — a
+fix-up's salvage is never resumed into a slice run, nor the reverse. A candidate is skipped, newest
+first, for the first of these that applies: its handoff has an unmerged `dispatch/<id>` branch (a
+delivery already exists); its handoff's delivery was abandoned (an `abandoned/<id>/` branch exists
+instead); its parent is not the admission `base_sha`; or its changes fail the same write_scope check
+above — a candidate that fails the write_scope check is skipped, not refused, so a later handoff's
+narrowed scope never blocks a resume from an earlier one. A delivery that has already merged has no
+branch left (`merge-delivery` deletes it), so for that handoff's salvage the parent test is the only
+guard. The chosen candidate restores exactly as any other matched salvage does. Every salvage this
+lookup passed over, of the handoff itself or of another handoff of the same work item and slice, is
+named with its reason (the four above, or, for a branch whose handoff could not be parsed at all, one
+count line rather than a name) in the response doc's `## Skipped Salvage` section and in the details
+of a 6c refusal — which still fires only for the handoff's own out-of-scope salvage, never for a
+cross-handoff candidate.
+
 `backends.json` never carries a secrets path: a `secrets_file` key there — any value, `null` too —
 refuses `BAD_RECORD`, naming the file, the backend and the field, and pointing at the host config
 instead. Likewise a `profiles.json` `inject` written as the old name → path object refuses `BAD_RECORD`
@@ -1631,6 +1653,21 @@ stop its runs.
 `ACTIVE_RUN_EXISTS` refuses a second active run of one handoff, and an implement run while another
 implement handoff of the same work item is running. Other handoffs dispatch concurrently, each in its
 own clone of `base_sha`. Only merges to main serialize.
+
+The second of those two checks is itself a check-then-act race: admission's own scan of `state.json`
+files only sees a run once its controller has written one, so two `dispatch` calls for implement
+handoffs of the same work item, started within the same few seconds, can both pass admission before
+either controller exists. `launchDispatchBackground` closes that window with a start lock, taken right
+after the handoff parses and before admission runs: an implement handoff with a `work_item` takes
+`.agent-runs/locks/start-<work item>.lock` — one file per work item, not per handoff or per slice, since
+kb already allows only one implement run per work item at a time. The lock is held until its own start
+gate (`pollDispatchStartGate`) returns, success or failure, and released then on every path, refused or
+thrown alike. A handoff with no `work_item`, or a non-implement mode, takes no lock. While the lock is
+held, a second call refuses `ACTIVE_RUN_EXISTS` naming the work item and the holder handoff — the
+refusal means a START is in progress, not necessarily a running worker yet. The lock is stale, and taken
+over, when its holder's pid is dead and the file's mtime is older than the start gate's own timeout; a
+launcher killed hard (the controller spawn never even completing) leaves the lock in place until both
+of those are true, same as any other holder.
 
 `dispatch` itself is background-only: it returns a `watch` command immediately rather than blocking on
 the worker. A refusal above happens synchronously, before that background run is even started. A refusal the

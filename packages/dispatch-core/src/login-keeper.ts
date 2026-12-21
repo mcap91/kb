@@ -19,14 +19,12 @@
  * credential value) and otherwise swallowed, so a bad host read, or a failed
  * or timed-out renewal, never takes down the run.
  */
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { closeSync, openSync } from 'node:fs';
 import {
   appendFile,
-  link,
   mkdir,
   mkdtemp,
-  open,
   readFile,
   rename,
   rm,
@@ -39,6 +37,7 @@ import { basename, dirname, join } from 'node:path';
 
 import type { LoginFileRule } from './credentials.js';
 import { buildSecretValueList, createSecretScrubber, type SecretValue } from './secret-scrub.js';
+import { acquireLock, releaseLockIfOwned } from './file-lock.js';
 
 const DEFAULT_INTERVAL_MS = 250;
 const DEFAULT_RENEW_TIMEOUT_MS = 45_000;
@@ -272,157 +271,16 @@ async function tickOne(file: LoginKeeperFile, state: FileTickState, opts: StartL
 
 // ---------------------------------------------------------------------------
 // Renewal lock -- one renewal at a time for one login file, across kb runs.
+// Moved into file-lock.ts; `takeOverStaleLock` is
+// re-exported below under its own name because
+// `tests/dispatch-login-keeper.test.ts` imports it from here.
 // ---------------------------------------------------------------------------
 
 function lockPathFor(lockDir: string, hostPath: string): string {
   return join(lockDir, `login-renew-${basename(hostPath)}.lock`);
 }
 
-function makeLockToken(): string {
-  return `${process.pid} ${randomBytes(8).toString('hex')} ${nowIso()}`;
-}
-
-function parseLockToken(content: string): { pid: number } | null {
-  const match = /^(\d+) [0-9a-f]{16} .+$/.exec(content);
-  if (!match) return null;
-  const pid = Number(match[1]);
-  return Number.isFinite(pid) ? { pid } : null;
-}
-
-/** `process.kill(pid, 0)` -- alive unless it throws `ESRCH`. */
-function isPidAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return (err as NodeJS.ErrnoException)?.code !== 'ESRCH';
-  }
-}
-
-/** A lock is stale when its mtime is more than `staleMs` away from now (past or future) AND its token's pid is not alive or its content is not a token. Never throws (a read/stat failure is "not stale" -- the caller's own rename/create errors are what surface). */
-async function isLockStale(lockPath: string, staleMs: number): Promise<boolean> {
-  let mtimeMs: number;
-  let content: string;
-  try {
-    const st = await stat(lockPath);
-    mtimeMs = st.mtimeMs;
-    content = await readFile(lockPath, 'utf8');
-  } catch {
-    return false;
-  }
-  if (Math.abs(Date.now() - mtimeMs) <= staleMs) return false;
-  const token = parseLockToken(content);
-  return token === null || !isPidAlive(token.pid);
-}
-
-/**
- * Take over a lock already judged stale by the caller. Renames `lockPath` to
- * a name only this taker uses, judges IT stale again by the same rule (a
- * race may mean what is now at that name is a fresh lock another keeper just
- * made), and either removes it (`taken: true`) or puts it back with `link`
- * and reports `taken: false`. Never rejects. Residuals: three keepers
- * meeting one stale lock within the same few milliseconds can still leave
- * two holders (needs a controller killed mid-lock-hold and three runs on one
- * login); a dead holder's pid reused by a live process keeps the lock held
- * until that process ends (the "held back" log line names the pid).
- */
-export async function takeOverStaleLock(lockPath: string, staleMs: number): Promise<{ taken: boolean; errorCode: string | null }> {
-  const takenPath = `${lockPath}.${process.pid}.${randomBytes(4).toString('hex')}`;
-  try {
-    await rename(lockPath, takenPath);
-  } catch (err) {
-    return { taken: false, errorCode: errorTag(err) };
-  }
-  let stale: boolean;
-  try {
-    stale = await isLockStale(takenPath, staleMs);
-  } catch (err) {
-    return { taken: false, errorCode: errorTag(err) };
-  }
-  if (stale) {
-    try {
-      await rm(takenPath, { force: true });
-    } catch (err) {
-      return { taken: false, errorCode: errorTag(err) };
-    }
-    return { taken: true, errorCode: null };
-  }
-  // Not stale: another keeper already took the original over and made a
-  // fresh one between this keeper's first look and this rename. Put it back.
-  try {
-    await link(takenPath, lockPath);
-  } catch (err) {
-    // link refuses to replace a lock made in between -- the taken copy is
-    // removed anyway; the fresh lock already at lockPath is left alone.
-    await rm(takenPath, { force: true }).catch(() => undefined);
-    return { taken: false, errorCode: errorTag(err) };
-  }
-  try {
-    await rm(takenPath, { force: true });
-  } catch (err) {
-    return { taken: false, errorCode: errorTag(err) };
-  }
-  return { taken: false, errorCode: null };
-}
-
-async function readLockHolderPid(lockPath: string): Promise<string> {
-  try {
-    const content = await readFile(lockPath, 'utf8');
-    const token = parseLockToken(content);
-    return token ? String(token.pid) : 'unknown';
-  } catch {
-    return 'unknown';
-  }
-}
-
-type LockAcquireResult = { acquired: true; token: string } | { acquired: false; heldByPid: string };
-
-/** Exclusive create (`open` with `wx`); on EEXIST, take over a stale lock once and retry. */
-async function acquireRenewalLock(lockPath: string, renewTimeoutMs: number): Promise<LockAcquireResult> {
-  const staleMs = renewTimeoutMs + 15_000;
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    const token = makeLockToken();
-    let handle;
-    try {
-      handle = await open(lockPath, 'wx');
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code !== 'EEXIST') {
-        return { acquired: false, heldByPid: 'unknown' };
-      }
-      const stale = await isLockStale(lockPath, staleMs);
-      if (!stale) {
-        return { acquired: false, heldByPid: await readLockHolderPid(lockPath) };
-      }
-      const takeover = await takeOverStaleLock(lockPath, staleMs);
-      if (!takeover.taken) {
-        return { acquired: false, heldByPid: await readLockHolderPid(lockPath) };
-      }
-      continue;
-    }
-    try {
-      await handle.writeFile(token, 'utf8');
-    } finally {
-      await handle.close();
-    }
-    const readBack = await readFile(lockPath, 'utf8').catch(() => '');
-    if (readBack === token) {
-      return { acquired: true, token };
-    }
-    return { acquired: false, heldByPid: await readLockHolderPid(lockPath) };
-  }
-  return { acquired: false, heldByPid: await readLockHolderPid(lockPath) };
-}
-
-async function releaseLockIfOwned(lockPath: string, token: string): Promise<void> {
-  try {
-    const content = await readFile(lockPath, 'utf8');
-    if (content === token) {
-      await rm(lockPath, { force: true });
-    }
-  } catch {
-    // Already gone, or unreadable -- nothing to release.
-  }
-}
+export { takeOverStaleLock } from './file-lock.js';
 
 // ---------------------------------------------------------------------------
 // runBounded -- a spawn that is never cut short from outside.
@@ -635,7 +493,8 @@ async function fireRenewal(
   }
 
   const lockPath = lockPathFor(lockDir, file.hostPath);
-  const lock = await acquireRenewalLock(lockPath, renewTimeoutMs);
+  const staleMs = renewTimeoutMs + 15_000;
+  const lock = await acquireLock(lockPath, staleMs);
   if (!lock.acquired) {
     await appendLogLine(opts.logPath, `${nowIso()} ${label} renewal held back: lock held by pid ${lock.heldByPid}`);
     undoAttempt(state, snapshot);

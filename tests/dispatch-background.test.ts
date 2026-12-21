@@ -10,13 +10,16 @@
  * full end-to-end proof is Wave 3's job. No personal/absolute paths appear
  * in fixtures (WK-0043 rule); all filesystem tests use temp dirs.
  */
-import { describe, expect, it, beforeEach, afterEach } from 'vitest';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { execFileSync } from 'node:child_process';
+
 import {
   checkActiveRunExists,
+  launchDispatchBackground,
   pollDispatchStartGate,
 } from '../packages/dispatch-core/src/dispatch-background.js';
 import {
@@ -28,6 +31,37 @@ import { ok, fail, type DispatchResult } from '../packages/dispatch-core/src/err
 import type { DeliveryOutcome } from '../packages/dispatch-core/src/delivery.js';
 import type { DispatchResult2 } from '../packages/dispatch-core/src/pipeline.js';
 import { writeJsonAtomic } from '../packages/dispatch-core/src/run-state.js';
+import { writeHostConfig } from './helpers/host-config-fixture.js';
+
+// The "forced order" test below needs the controller spawn
+// itself to be a fake that never writes state.json, so the start lock stays
+// held for a controlled window while a second launch tries it — every
+// other export (notably `execFileSync`, used by this file's own git
+// fixture setup) passes through to the real module untouched.
+vi.mock('node:child_process', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:child_process')>();
+  return { ...actual, spawn: vi.fn(actual.spawn) };
+});
+
+import * as childProcessModule from 'node:child_process';
+
+// No top-level await (this file resolves as a CommonJS module under the
+// root tsconfig): lazily resolved and cached on first use instead.
+let realSpawnFnPromise: Promise<typeof import('node:child_process')['spawn']> | undefined;
+async function getRealSpawn(): Promise<typeof import('node:child_process')['spawn']> {
+  realSpawnFnPromise ??= vi
+    .importActual<typeof import('node:child_process')>('node:child_process')
+    .then((actual) => actual.spawn);
+  return realSpawnFnPromise;
+}
+
+async function readdirSafe(path: string): Promise<string[]> {
+  try {
+    return await readdir(path);
+  } catch {
+    return [];
+  }
+}
 
 // An implausibly large pid: reliably not a live process on any real host,
 // used to simulate "controller is dead" / "recorded pid is dead" without
@@ -739,5 +773,224 @@ describe('controller terminal state.json write (AC4 kill diagnostics)', () => {
     expect(written).not.toHaveProperty('configured_limit_secs');
     expect(written).not.toHaveProperty('elapsed_secs');
     expect(written).not.toHaveProperty('heartbeat_age_secs');
+  });
+});
+
+
+
+// ---------------------------------------------------------------------------
+// launchDispatchBackground — start lock, one implement start per work item
+// at a time. `setupLockRepo` is the minimal fixture
+// `launchDispatchBackground` itself needs to pass admission and model
+// resolution (mirrors tests/dispatch.test.ts's setupTimeoutRepo, scoped
+// down since no worker or controller ever actually runs here).
+// ---------------------------------------------------------------------------
+
+describe('launchDispatchBackground — start lock (ACTIVE_RUN_EXISTS)', () => {
+  let roots: string[] = [];
+
+  afterEach(async () => {
+    vi.mocked(childProcessModule.spawn).mockReset();
+    vi.mocked(childProcessModule.spawn).mockImplementation(await getRealSpawn());
+    await Promise.all(roots.map((root) => rm(root, { recursive: true, force: true })));
+    roots = [];
+  });
+
+  async function lockPath(root: string, workItem: string): Promise<string> {
+    return join(root, '.agent-runs', 'locks', `start-${workItem}.lock`);
+  }
+
+  async function lockExists(root: string, workItem: string): Promise<boolean> {
+    try {
+      await readFile(await lockPath(root, workItem), 'utf8');
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function writeHandoff(root: string, hoId: string, workItem: string, mode: string): Promise<void> {
+    await mkdir(join(root, 'wiki', 'handoffs'), { recursive: true });
+    const workItemFields = mode === 'implement' ? `work_item: ${workItem}\nslice: s1\n` : '';
+    const hoContent = `---
+id: ${hoId}
+title: Lock fixture
+mode: ${mode}
+write_scope: ${mode === 'implement' ? '["src/"]' : '[]'}
+base_ref: null
+web: false
+credentials: []
+data_mounts: []
+read_first: []
+${workItemFields}acceptance:
+  - "AC-1: placeholder"
+validation: ["npm test"]
+status: draft
+---
+
+## Task
+Placeholder; spawnIsolated/controller never actually run in this test.
+`;
+    await writeFile(join(root, 'wiki', 'handoffs', `${hoId}.md`), hoContent, 'utf8');
+  }
+
+  /** A git repo whose `HO-<n>` implement handoffs of `workItem` pass admission and model resolution outright — no worker or controller ever actually runs. */
+  async function setupLockRepo(workItem: string, hoIds: string[]): Promise<string> {
+    const root = await mkdtemp(join(tmpdir(), 'kb-dispatch-lock-'));
+    roots.push(root);
+    execFileSync('git', ['init'], { cwd: root });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: root });
+    execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: root });
+
+    for (const hoId of hoIds) {
+      await writeHandoff(root, hoId, workItem, 'implement');
+    }
+    await writeFile(join(root, 'README.md'), 'fixture\n', 'utf8');
+
+    await mkdir(join(root, 'wiki', 'issues'), { recursive: true });
+    await writeFile(
+      join(root, 'wiki', 'issues', `${workItem}.md`),
+      `---\nid: "${workItem}"\ntitle: "Fixture WK"\nstatus: todo\ninitiative: IN-9000\n---\n\n# ${workItem}: Fixture\n\n` +
+        '## Slices\n\n| id | title | write_scope | depends_on | validation | status |\n' +
+        '|----|-------|-------------|------------|------------|--------|\n' +
+        '| s1 | Fixture slice | src/ | | npm test | todo |\n',
+      'utf8',
+    );
+
+    await mkdir(join(root, 'wiki', '.dispatch'), { recursive: true });
+    await writeFile(
+      join(root, 'wiki', '.dispatch', 'backends.json'),
+      JSON.stringify({ 'claude-saas': { family: 'claude', base_url: null, api_key_env: null } }, null, 2),
+      'utf8',
+    );
+    await writeFile(
+      join(root, 'wiki', '.dispatch', 'models.json'),
+      JSON.stringify({ 'claude-sonnet-5': { available_on: ['claude-saas'], model_id: 'claude-sonnet-5' } }, null, 2),
+      'utf8',
+    );
+    await writeFile(join(root, 'wiki', '.dispatch', 'profiles.json'), JSON.stringify({ schema_version: 1 }), 'utf8');
+    await writeHostConfig({ backends: { 'claude-saas': null } });
+
+    execFileSync('git', ['add', '-A'], { cwd: root });
+    execFileSync('git', ['commit', '-m', 'initial commit'], { cwd: root });
+
+    const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root }).toString().trim();
+    for (const hoId of hoIds) {
+      const hoPath = join(root, 'wiki', 'handoffs', `${hoId}.md`);
+      const stamped = (await readFile(hoPath, 'utf8')).replace('base_ref: null\n', `base_ref: null\nbase_sha: "${head}"\n`);
+      await writeFile(hoPath, stamped, 'utf8');
+    }
+    execFileSync('git', ['add', '-A'], { cwd: root });
+    execFileSync('git', ['commit', '-m', 'stamp'], { cwd: root });
+
+    return root;
+  }
+
+  it('a non-implement handoff takes no lock', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'kb-dispatch-lock-noho-'));
+    roots.push(root);
+    await writeHandoff(root, 'HO-0493', 'WK-9493', 'research');
+
+    const result = await launchDispatchBackground({ dir: root, handoff: 'wiki/handoffs/HO-0493.md' });
+    expect(result.ok).toBe(false); // this fixture has no real repo/admission setup; the point is the lock path.
+    expect(await lockExists(root, 'WK-9493')).toBe(false);
+  });
+
+  it('an implement handoff with no work_item takes no lock', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'kb-dispatch-lock-nowk-'));
+    roots.push(root);
+    await mkdir(join(root, 'wiki', 'handoffs'), { recursive: true });
+    await writeFile(
+      join(root, 'wiki', 'handoffs', 'HO-0494.md'),
+      `---
+id: HO-0494
+title: Lock fixture (no work_item)
+mode: implement
+write_scope: ["src/"]
+base_ref: null
+web: false
+credentials: []
+data_mounts: []
+read_first: []
+acceptance:
+  - "AC-1: placeholder"
+validation: ["npm test"]
+status: draft
+---
+
+## Task
+Placeholder.
+`,
+      'utf8',
+    );
+
+    const result = await launchDispatchBackground({ dir: root, handoff: 'wiki/handoffs/HO-0494.md' });
+    expect(result.ok).toBe(false); // WORK_ITEM_NOT_FOUND at admission; no lock was ever a candidate.
+    // No work_item means no lock path even applies -- nothing under .agent-runs/locks/ at all.
+    await expect(readdirSafe(join(root, '.agent-runs', 'locks'))).resolves.toEqual([]);
+  });
+
+  it('a refusal before any spawn (unknown model) leaves no lock', async () => {
+    const root = await setupLockRepo('WK-9495', ['HO-0495']);
+
+    const result = await launchDispatchBackground({
+      dir: root,
+      handoff: 'wiki/handoffs/HO-0495.md',
+      model: 'no-such-model',
+      backend: 'claude-saas',
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toBe('MODEL_NOT_FOUND');
+    expect(await lockExists(root, 'WK-9495')).toBe(false);
+  });
+
+  it('forced order: a second dispatch of an implement handoff of the same work item refuses ACTIVE_RUN_EXISTS while the first holds the start lock, naming the work item and the holder; both settle leaving no lock', async () => {
+    const root = await setupLockRepo('WK-9496', ['HO-0496', 'HO-0497']);
+
+    // The fake controller: a real, inert, detached process that never
+    // writes state.json, so pollDispatchStartGate's own timeout (not a
+    // dead pid) is what ends launch1 -- the lock is held for the whole
+    // window in between, which is what gives launch2 a forced, reliable
+    // "lock still held" moment to try against.
+    const realSpawnFn = await getRealSpawn();
+    vi.mocked(childProcessModule.spawn).mockImplementation((command: any, args?: any, options?: any) => {
+      if (Array.isArray(args) && args.some((a: unknown) => typeof a === 'string' && a.includes('dispatch-controller-entry'))) {
+        return realSpawnFn('sleep', ['5'], { detached: true, stdio: 'ignore' });
+      }
+      return realSpawnFn(command, args, options);
+    });
+
+    const launch1Promise = launchDispatchBackground({
+      dir: root,
+      handoff: 'wiki/handoffs/HO-0496.md',
+      model: 'claude-sonnet-5',
+      backend: 'claude-saas',
+      startupTimeoutMs: 600,
+    });
+
+    // Give launch1 time to clear parseHandoff/admission/model-resolution and
+    // acquire the lock + spawn its fake controller before launch2 tries.
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 150));
+    expect(await lockExists(root, 'WK-9496')).toBe(true);
+
+    const launch2 = await launchDispatchBackground({
+      dir: root,
+      handoff: 'wiki/handoffs/HO-0497.md',
+      model: 'claude-sonnet-5',
+      backend: 'claude-saas',
+      startupTimeoutMs: 600,
+    });
+    expect(launch2.ok).toBe(false);
+    if (!launch2.ok) {
+      expect(launch2.error).toBe('ACTIVE_RUN_EXISTS');
+      expect(launch2.message).toContain('WK-9496');
+      expect(launch2.message).toContain('HO-0496');
+      expect(launch2.detail).toMatchObject({ workItem: 'WK-9496', holderHandoffId: 'HO-0496' });
+    }
+
+    const launch1 = await launch1Promise;
+    expect(launch1.ok).toBe(false); // the fake controller never writes state.json, so launch1 itself times out.
+
+    expect(await lockExists(root, 'WK-9496')).toBe(false);
   });
 });

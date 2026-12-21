@@ -1049,6 +1049,30 @@ export interface SalvageMatch {
 }
 
 /**
+ * One salvage branch not taken by a resume selection, and why: the reason
+ * vocabulary is one of `parent <12 chars> is not the base <12 chars>`, `its
+ * handoff has a delivery`, `its handoff's delivery was abandoned`, `its
+ * changes fall outside the current write_scope`, in that priority order.
+ */
+export interface SalvageSkip {
+  branch: string;
+  reason: string;
+}
+
+/**
+ * shortcut: salvage and the start lock are keyed by work item and slice
+ * through the handoff files, while runs and branches are still keyed by
+ * handoff id; upgrade when one branch per work item is built, which removes
+ * this lookup and the salvage branch family.
+ *
+ * First 12 characters of a full sha, for a `SalvageSkip` parent-mismatch
+ * reason — never used to look anything up.
+ */
+function shortSha(sha: string): string {
+  return sha.slice(0, 12);
+}
+
+/**
  * Select the newest salvage branch parented on the admission `baseSha`, in
  * the mother repo, before any clone exists. Lists `refs/heads/salvage/<handoff
  * id>/` with `git for-each-ref --sort=-refname --sort=-committerdate` (git
@@ -1058,16 +1082,18 @@ export interface SalvageMatch {
  * `baseSha` (`git rev-list --parents -n 1 <commit>` prints exactly two
  * hashes, the second one the parent). A branch parented on a different base
  * (main moved, the handoff was restamped, or it chains on a different
- * `base_ref`) is skipped, not refused — `null` means no matching salvage was
- * found and the run simply starts from its base. Only a failure to run git
- * itself fails the dispatch.
+ * `base_ref`) is skipped, not refused, and recorded in `skipped` — a `null`
+ * match means no matching salvage was found and the run
+ * simply starts from its base, or falls through to the cross-handoff lookup
+ * below when the handoff carries a `work_item`/`slice`. Only a failure to
+ * run git itself fails the dispatch.
  * @internal pipeline.ts internal — exported only for direct unit testing.
  */
 export async function findLatestMatchingSalvage(opts: {
   dir: string;
   handoffId: string;
   baseSha: string;
-}): Promise<DispatchResult<SalvageMatch | null>> {
+}): Promise<DispatchResult<{ match: SalvageMatch | null; skipped: SalvageSkip[] }>> {
   const prefix = `refs/heads/salvage/${opts.handoffId}/`;
   const list = await spawnAndWait(
     'git',
@@ -1082,6 +1108,7 @@ export async function findLatestMatchingSalvage(opts: {
     .map((line) => line.trim())
     .filter((line) => line.length > 0);
 
+  const skipped: SalvageSkip[] = [];
   for (const ref of refs) {
     const branch = ref.replace(/^refs\/heads\//, '');
     const parents = await spawnAndWait(
@@ -1092,10 +1119,180 @@ export async function findLatestMatchingSalvage(opts: {
     if (parents.code !== 0) continue;
     const hashes = parents.stdout.trim().split(/\s+/).filter((hash) => hash.length > 0);
     if (hashes.length === 2 && hashes[1] === opts.baseSha) {
-      return ok({ branch, commit: hashes[0]! });
+      return ok({ match: { branch, commit: hashes[0]! }, skipped });
     }
+    const parentLabel = hashes[1] !== undefined ? shortSha(hashes[1]) : 'none';
+    skipped.push({ branch, reason: `parent ${parentLabel} is not the base ${shortSha(opts.baseSha)}` });
   }
-  return ok(null);
+  return ok({ match: null, skipped });
+}
+
+/**
+ * `has_delivery` when `dispatch/<hoId>` still exists (an unmerged delivery —
+ * a merged one deletes its branch, so this reads `none` for it, same as a
+ * handoff that never delivered: the parent test stays the only guard);
+ * `abandoned` when no `dispatch/<hoId>` branch exists but at
+ * least one `abandoned/<hoId>/` branch does (`abandon-delivery.ts`'s rename
+ * target); else `none`.
+ * shortcut: salvage and the start lock are keyed by work item and slice
+ * through the handoff files, while runs and branches are still keyed by
+ * handoff id; upgrade when one branch per work item is built, which removes
+ * this lookup and the salvage branch family.
+ * @internal pipeline.ts internal — exported only for direct unit testing.
+ */
+export async function findHandoffDeliveryStatus(
+  dir: string,
+  hoId: string,
+): Promise<DispatchResult<'has_delivery' | 'abandoned' | 'none'>> {
+  const dispatchBranch = await spawnAndWait(
+    'git',
+    [...frozenGitArgs(), 'rev-parse', '--verify', '--quiet', `refs/heads/dispatch/${hoId}`],
+    { cwd: dir },
+  );
+  if (dispatchBranch.code === 0) return ok('has_delivery');
+
+  const abandoned = await spawnAndWait(
+    'git',
+    [...frozenGitArgs(), 'for-each-ref', '--format=%(refname)', `refs/heads/abandoned/${hoId}/`],
+    { cwd: dir },
+  );
+  if (abandoned.code !== 0) {
+    return fail('PIPELINE_FAILED', `Failed to list abandoned/${hoId}/ branches.`, abandoned);
+  }
+  return ok(abandoned.stdout.trim().length > 0 ? 'abandoned' : 'none');
+}
+
+/**
+ * The cross-handoff fallback salvage lookup: run only when
+ * the handoff being run has no matching salvage of its own and carries a
+ * `work_item`/`slice`. Lists `refs/heads/salvage/` once (same ordering as
+ * `findLatestMatchingSalvage`), takes the handoff id from each ref's second
+ * path segment (leaving out `excludeHandoffId`, the handoff being run, whose
+ * own salvage was already checked), and parses each distinct handoff id at
+ * most once (`wiki/handoffs/<id>.md`, read live from disk, the model
+ * `abandon-delivery.ts`'s `findContainingChainBranches` sets). A ref whose
+ * handoff does not parse is counted in `unparsedCount`, not named. A parsed
+ * handoff that is not `mode: implement`, does not name `workItem`/`slice`, or
+ * whose `fixup_context` blankness differs from `wantFixupBlank` is left out
+ * silently — never listed as a skip, since it is not a candidate for this
+ * run at all. Of the remaining candidates, newest first, each is checked in
+ * this priority order — delivery, then abandoned, then parent, then
+ * write_scope — and the first with none of those reasons is the match,
+ * ending the scan; every candidate checked before it is recorded in
+ * `skipped` with the first reason that applied. A candidate's write_scope
+ * check runs against `writeScope` (the handoff being run's CURRENT
+ * write_scope), the same rule `checkSalvageAgainstWriteScope` applies to the
+ * handoff's own salvage — a candidate that fails it is skipped, never
+ * refused, so a narrowed slice scope never blocks a later dispatch.
+ * shortcut: salvage and the start lock are keyed by work item and slice
+ * through the handoff files, while runs and branches are still keyed by
+ * handoff id; upgrade when one branch per work item is built, which removes
+ * this lookup and the salvage branch family.
+ * @internal pipeline.ts internal — exported only for direct unit testing.
+ */
+export async function findCrossHandoffSalvageMatch(opts: {
+  dir: string;
+  excludeHandoffId: string;
+  workItem: string;
+  slice: string;
+  fixupContext: string | undefined;
+  baseSha: string;
+  writeScope: string[];
+}): Promise<DispatchResult<{ match: SalvageMatch | null; skipped: SalvageSkip[]; unparsedCount: number }>> {
+  const list = await spawnAndWait(
+    'git',
+    [...frozenGitArgs(), 'for-each-ref', '--sort=-refname', '--sort=-committerdate', '--format=%(refname)', 'refs/heads/salvage/'],
+    { cwd: opts.dir },
+  );
+  if (list.code !== 0) {
+    return fail('PIPELINE_FAILED', 'Failed to list salvage branches under refs/heads/salvage/.', list);
+  }
+  const refs = list.stdout
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+
+  const wantFixupBlank = (opts.fixupContext ?? '').trim() === '';
+  const parseCache = new Map<string, Handoff | null>();
+  const deliveryStatusCache = new Map<string, 'has_delivery' | 'abandoned' | 'none'>();
+
+  const skipped: SalvageSkip[] = [];
+  let unparsedCount = 0;
+
+  for (const ref of refs) {
+    const branch = ref.replace(/^refs\/heads\//, '');
+    const segmentMatch = /^salvage\/([^/]+)\//.exec(branch);
+    if (!segmentMatch) continue;
+    const hoId = segmentMatch[1]!;
+    if (hoId === opts.excludeHandoffId) continue;
+
+    let parsed: Handoff | null;
+    if (parseCache.has(hoId)) {
+      parsed = parseCache.get(hoId)!;
+    } else {
+      const parseResult = await parseHandoff(join(opts.dir, 'wiki', 'handoffs', `${hoId}.md`));
+      parsed = parseResult.ok ? parseResult.data : null;
+      parseCache.set(hoId, parsed);
+    }
+    if (parsed === null) {
+      unparsedCount += 1;
+      continue;
+    }
+    if (parsed.mode !== 'implement') continue;
+    if (parsed.work_item !== opts.workItem) continue;
+    if (parsed.slice !== opts.slice) continue;
+    const isFixupBlank = (parsed.fixup_context ?? '').trim() === '';
+    if (isFixupBlank !== wantFixupBlank) continue;
+
+    let deliveryStatus: 'has_delivery' | 'abandoned' | 'none';
+    if (deliveryStatusCache.has(hoId)) {
+      deliveryStatus = deliveryStatusCache.get(hoId)!;
+    } else {
+      const statusResult = await findHandoffDeliveryStatus(opts.dir, hoId);
+      if (!statusResult.ok) return statusResult;
+      deliveryStatus = statusResult.data;
+      deliveryStatusCache.set(hoId, deliveryStatus);
+    }
+    if (deliveryStatus === 'has_delivery') {
+      skipped.push({ branch, reason: 'its handoff has a delivery' });
+      continue;
+    }
+    if (deliveryStatus === 'abandoned') {
+      skipped.push({ branch, reason: "its handoff's delivery was abandoned" });
+      continue;
+    }
+
+    const parents = await spawnAndWait(
+      'git',
+      [...frozenGitArgs(), 'rev-list', '--parents', '-n', '1', ref],
+      { cwd: opts.dir },
+    );
+    if (parents.code !== 0) continue;
+    const hashes = parents.stdout.trim().split(/\s+/).filter((hash) => hash.length > 0);
+    const commit = hashes[0];
+    const parent = hashes[1];
+    if (commit === undefined || parent === undefined || parent !== opts.baseSha) {
+      const parentLabel = parent !== undefined ? shortSha(parent) : 'none';
+      skipped.push({ branch, reason: `parent ${parentLabel} is not the base ${shortSha(opts.baseSha)}` });
+      continue;
+    }
+
+    const scopeCheck = await checkSalvageAgainstWriteScope({
+      dir: opts.dir,
+      baseSha: opts.baseSha,
+      commit,
+      writeScope: opts.writeScope,
+    });
+    if (!scopeCheck.ok) return scopeCheck;
+    if (scopeCheck.data.length > 0) {
+      skipped.push({ branch, reason: 'its changes fall outside the current write_scope' });
+      continue;
+    }
+
+    return ok({ match: { branch, commit }, skipped, unparsedCount });
+  }
+
+  return ok({ match: null, skipped, unparsedCount });
 }
 
 /**
@@ -2312,33 +2509,58 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
   // in the mother repo, before step 7 (so a matched resume's prompt carries
   // the paragraph below) and before the clone at step 9 (so an out-of-scope
   // salvage refuses before it costs a clone). The actual working-tree
-  // restore happens later, after step 12e's pre-jail npm ci.
+  // restore happens later, after step 12e's pre-jail npm ci. When the
+  // handoff's own salvage is absent, and it carries a `work_item`/`slice`,
+  // `findCrossHandoffSalvageMatch` looks for a matching
+  // salvage of an earlier handoff of the same work item and slice; the 6c
+  // refusal below stays scoped to the handoff's own out-of-scope salvage
+  // only — a cross-handoff candidate that fails the scope check is skipped
+  // inside that lookup, never refused here.
   let resumedSalvage: SalvageMatch | null = null;
+  const skippedSalvage: { entries: SalvageSkip[]; unparsedCount: number } = { entries: [], unparsedCount: 0 };
   if (handoff.mode === 'implement') {
-    const salvageMatch = await findLatestMatchingSalvage({
+    const ownSalvage = await findLatestMatchingSalvage({
       dir,
       handoffId: handoff.id,
       baseSha: admission.data.baseSha,
     });
-    if (!salvageMatch.ok) return salvageMatch;
-    if (salvageMatch.data !== null) {
+    if (!ownSalvage.ok) return ownSalvage;
+    skippedSalvage.entries.push(...ownSalvage.data.skipped);
+
+    if (ownSalvage.data.match !== null) {
       const scopeCheck = await checkSalvageAgainstWriteScope({
         dir,
         baseSha: admission.data.baseSha,
-        commit: salvageMatch.data.commit,
+        commit: ownSalvage.data.match.commit,
         writeScope: handoff.write_scope,
       });
       if (!scopeCheck.ok) return scopeCheck;
       if (scopeCheck.data.length > 0) {
         return fail(
           'PIPELINE_FAILED',
-          `Salvage branch ${salvageMatch.data.branch} changes path(s) outside the current write_scope: ` +
-            `${scopeCheck.data.join(', ')}. Start fresh (git branch -D ${salvageMatch.data.branch}, then ` +
+          `Salvage branch ${ownSalvage.data.match.branch} changes path(s) outside the current write_scope: ` +
+            `${scopeCheck.data.join(', ')}. Start fresh (git branch -D ${ownSalvage.data.match.branch}, then ` +
             'dispatch again) or restore the write_scope the salvage was made under.',
-          { branch: salvageMatch.data.branch, offendingPaths: scopeCheck.data },
+          { branch: ownSalvage.data.match.branch, offendingPaths: scopeCheck.data, skippedSalvage },
         );
       }
-      resumedSalvage = salvageMatch.data;
+      resumedSalvage = ownSalvage.data.match;
+    } else if (handoff.work_item && handoff.slice) {
+      const crossSalvage = await findCrossHandoffSalvageMatch({
+        dir,
+        excludeHandoffId: handoff.id,
+        workItem: handoff.work_item,
+        slice: handoff.slice,
+        fixupContext: handoff.fixup_context,
+        baseSha: admission.data.baseSha,
+        writeScope: handoff.write_scope,
+      });
+      if (!crossSalvage.ok) return crossSalvage;
+      skippedSalvage.entries.push(...crossSalvage.data.skipped);
+      skippedSalvage.unparsedCount = crossSalvage.data.unparsedCount;
+      if (crossSalvage.data.match !== null) {
+        resumedSalvage = crossSalvage.data.match;
+      }
     }
   }
 
@@ -3873,6 +4095,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       deniedDestinations,
       hostValidation,
       ...(resumedSalvage !== null ? { resumedFrom: resumedSalvage.branch } : {}),
+      skippedSalvage,
     });
     if (!captureResult.ok) return captureResult;
 

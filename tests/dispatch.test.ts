@@ -868,6 +868,8 @@ interface TimeoutRepoOpts {
   family?: 'claude' | 'codex';
   /** Handoff mode (default `implement`); a non-implement mode is advisory and should pair with `writeScope: []`. */
   mode?: 'implement' | 'code_review' | 'redteam' | 'research' | 'explore_code';
+  /** When set, written as the fixture HO's `fixup_context` (a slice run otherwise leaves it blank). */
+  fixupContext?: string;
 }
 
 /** A clean, committed temp repo with an implement-mode HO fixture + wiki/.dispatch/ tables (claude-saas or codex-saas backend — no credential profile needed). */
@@ -878,6 +880,7 @@ async function setupTimeoutRepo(opts: TimeoutRepoOpts = {}): Promise<string> {
   execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: repoRoot });
 
   const timeoutLine = opts.timeoutSecsLine ? `\n${opts.timeoutSecsLine}` : '';
+  const fixupLine = opts.fixupContext !== undefined ? `\nfixup_context: ${JSON.stringify(opts.fixupContext)}` : '';
   const writeScopeJson = JSON.stringify(opts.writeScope ?? ['src/']);
   const mode = opts.mode ?? 'implement';
   let hoContent = `---
@@ -891,7 +894,7 @@ credentials: []
 data_mounts: []
 read_first: []
 work_item: WK-9244
-slice: s1${timeoutLine}
+slice: s1${timeoutLine}${fixupLine}
 acceptance:
   - "AC-1: placeholder — spawnIsolated is mocked, so this HO is never actually dispatched to a worker"
 validation: ["node --test test/"]
@@ -980,6 +983,8 @@ Placeholder fixture for the WK-0244 watchdog test; spawnIsolated is mocked so th
  */
 function createSalvageBranch(opts: {
   repoRoot: string;
+  /** Handoff id the salvage branch is filed under (default `HO-TIMEOUT`, this suite's own handoff). */
+  handoffId?: string;
   runId: string;
   committerDate: string;
   parentSha?: string;
@@ -988,6 +993,7 @@ function createSalvageBranch(opts: {
   symlinks?: Record<string, string>;
 }): string {
   const { repoRoot, runId } = opts;
+  const handoffId = opts.handoffId ?? 'HO-TIMEOUT';
   const parent = opts.parentSha ?? execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot }).toString().trim();
   const indexPath = join(repoRoot, '.git', `tmp-salvage-index-${runId}`);
   const indexEnv = { ...process.env, GIT_INDEX_FILE: indexPath };
@@ -1027,14 +1033,59 @@ function createSalvageBranch(opts: {
   };
   const commit = execFileSync(
     'git',
-    ['commit-tree', tree, '-p', parent, '-m', `salvage: HO-TIMEOUT ${runId}`],
+    ['commit-tree', tree, '-p', parent, '-m', `salvage: ${handoffId} ${runId}`],
     { cwd: repoRoot, env: commitEnv },
   )
     .toString()
     .trim();
-  const branch = `salvage/HO-TIMEOUT/${runId}`;
+  const branch = `salvage/${handoffId}/${runId}`;
   execFileSync('git', ['update-ref', `refs/heads/${branch}`, commit], { cwd: repoRoot });
   return branch;
+}
+
+/**
+ * A second implement handoff's file on disk, parsed live (never committed —
+ * the cross-handoff salvage lookup, pipeline.ts's `findCrossHandoffSalvageMatch`,
+ * reads `wiki/handoffs/<id>.md` straight off the working tree, the same way
+ * `abandon-delivery.ts`'s `findContainingChainBranches` reads a handoff to
+ * filter candidate branches). Defaults match `setupTimeoutRepo`'s own
+ * `HO-TIMEOUT` fixture (`work_item: WK-9244`, `slice: s1`) so a salvage
+ * branch filed under this id is a candidate for the same slice run.
+ */
+async function writeCrossHandoff(
+  repoRoot: string,
+  id: string,
+  opts: { workItem?: string; slice?: string; fixupContext?: string; mode?: string } = {},
+): Promise<void> {
+  const workItem = opts.workItem ?? 'WK-9244';
+  const slice = opts.slice ?? 's1';
+  const mode = opts.mode ?? 'implement';
+  const fixupLine = opts.fixupContext !== undefined ? `\nfixup_context: ${JSON.stringify(opts.fixupContext)}` : '';
+  const content = `---
+id: ${id}
+title: Cross-handoff fixture
+mode: ${mode}
+write_scope: ["src/"]
+base_ref: null
+web: false
+credentials: []
+data_mounts: []
+read_first: []
+work_item: ${workItem}
+slice: ${slice}${fixupLine}
+acceptance:
+  - "AC-1: placeholder — never dispatched directly in this suite"
+validation: ["node --test test/"]
+status: draft
+---
+
+## Task
+Placeholder cross-handoff fixture; never dispatched in this suite, only
+read live off disk by the cross-handoff salvage lookup.
+`;
+  const path = join(repoRoot, 'wiki', 'handoffs', `${id}.md`);
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, content, 'utf8');
 }
 
 /**
@@ -2871,11 +2922,12 @@ describe('pipeline.ts — salvage resume (same base_sha only)', () => {
     }
   });
 
-  it('a salvage branch parented on a different base is ignored: no restore, no resume paragraph', async () => {
+  it('a salvage branch parented on a different base is ignored: no restore, no resume paragraph, and the response doc names the skip and its reason', async () => {
     const repoRoot = await setupTimeoutRepo({ extraFiles: { 'src/old.ts': 'export const old = 1;\n' } });
     stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
     const initialSha = execFileSync('git', ['rev-list', '--max-parents=0', 'HEAD'], { cwd: repoRoot }).toString().trim();
-    createSalvageBranch({
+    const actualBaseSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot }).toString().trim();
+    const branch = createSalvageBranch({
       repoRoot,
       runId: 'RUN-resume-wrong-base',
       committerDate: '1700000000 +0000',
@@ -2902,6 +2954,11 @@ describe('pipeline.ts — salvage resume (same base_sha only)', () => {
       expect(sawPartial).toBe(false);
       const prompt = await readFile(promptPath(repoRoot, runId), 'utf8');
       expect(prompt).not.toContain('### Resumed work');
+      if (!result.ok) return;
+      const responseContent = await readFile(result.data.responsePath, 'utf8');
+      expect(responseContent).toContain(
+        `${branch}: parent ${initialSha.slice(0, 12)} is not the base ${actualBaseSha.slice(0, 12)}`,
+      );
     } finally {
       await rm(repoRoot, { recursive: true, force: true });
     }
@@ -3113,9 +3170,21 @@ describe('pipeline.ts — salvage resume (same base_sha only)', () => {
     }
   });
 
-  it('a salvage that changes a path outside the current write_scope refuses before the clone, naming the branch and the path', async () => {
+  it('a salvage that changes a path outside the current write_scope refuses before the clone, naming the branch and the path, with any earlier skip in the refusal detail', async () => {
     const repoRoot = await setupTimeoutRepo({ writeScope: ['src/a.ts'] });
     stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    const actualBaseSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot }).toString().trim();
+    const initialSha = execFileSync('git', ['rev-list', '--max-parents=0', 'HEAD'], { cwd: repoRoot }).toString().trim();
+    // Older, wrong-base candidate -- skipped by findLatestMatchingSalvage's
+    // own loop before it reaches the newer, in-scope-checked one below; its
+    // skip entry must still show up in the 6c refusal's own details.
+    const skippedBranch = createSalvageBranch({
+      repoRoot,
+      runId: 'RUN-resume-narrowed-newer-wrong-base',
+      committerDate: '1700001000 +0000',
+      parentSha: initialSha,
+      files: { 'src/a.ts': 'export const a = 1;\n' },
+    });
     const branch = createSalvageBranch({
       repoRoot,
       runId: 'RUN-resume-narrowed',
@@ -3146,6 +3215,17 @@ describe('pipeline.ts — salvage resume (same base_sha only)', () => {
       expect(result.message).toContain('git branch -D');
       expect(spawnSpy).not.toHaveBeenCalled();
       expect(createCloneSpy).not.toHaveBeenCalled();
+      expect(result.detail).toMatchObject({
+        skippedSalvage: {
+          entries: [
+            {
+              branch: skippedBranch,
+              reason: `parent ${initialSha.slice(0, 12)} is not the base ${actualBaseSha.slice(0, 12)}`,
+            },
+          ],
+          unparsedCount: 0,
+        },
+      });
     } finally {
       await rm(repoRoot, { recursive: true, force: true });
     }
@@ -3255,6 +3335,163 @@ describe('pipeline.ts — salvage resume (same base_sha only)', () => {
       await rm(repoRoot, { recursive: true, force: true });
     }
   });
+  it('finds no salvage of its own, then resumes the newest matching salvage of an earlier handoff of the same work item and slice', async () => {
+    const repoRoot = await setupTimeoutRepo();
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    await writeCrossHandoff(repoRoot, 'HO-XOTHR');
+    const branch = createSalvageBranch({
+      repoRoot,
+      handoffId: 'HO-XOTHR',
+      runId: 'RUN-cross-basic',
+      committerDate: '1700000000 +0000',
+      files: { 'src/partial.ts': 'export const partial = 1;\n' },
+    });
+
+    let sawPartial: string | undefined;
+    mockSpawnIsolatedInspecting(async (clonePath) => {
+      sawPartial = await readFile(join(clonePath, 'src', 'partial.ts'), 'utf8').catch(() => undefined);
+    });
+
+    const runId = 'RUN-00000000-0000-4000-8000-00000000c001';
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId,
+      });
+      expect(result.ok).toBe(true);
+      expect(sawPartial).toBe('export const partial = 1;\n');
+      if (!result.ok) return;
+      const responseContent = await readFile(result.data.responsePath, 'utf8');
+      expect(responseContent).toContain(`resumed_from: ${branch}`);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('skips an earlier handoff\'s out-of-scope salvage and still resumes an older, in-scope one of another earlier handoff, naming the skip in the response doc', async () => {
+    const repoRoot = await setupTimeoutRepo({ writeScope: ['src/a.ts'] });
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    await writeCrossHandoff(repoRoot, 'HO-XOUT');
+    await writeCrossHandoff(repoRoot, 'HO-XIN');
+    const outOfScopeBranch = createSalvageBranch({
+      repoRoot,
+      handoffId: 'HO-XOUT',
+      runId: 'RUN-cross-oos',
+      committerDate: '1700001000 +0000',
+      files: { 'src/a.ts': 'export const a = 1;\n', 'src/b.ts': 'export const b = 1;\n' },
+    });
+    const inScopeBranch = createSalvageBranch({
+      repoRoot,
+      handoffId: 'HO-XIN',
+      runId: 'RUN-cross-in',
+      committerDate: '1700000000 +0000',
+      files: { 'src/a.ts': 'export const a = 1;\n' },
+    });
+
+    let sawA: string | undefined;
+    mockSpawnIsolatedInspecting(async (clonePath) => {
+      sawA = await readFile(join(clonePath, 'src', 'a.ts'), 'utf8').catch(() => undefined);
+    });
+
+    const runId = 'RUN-00000000-0000-4000-8000-00000000c002';
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId,
+      });
+      expect(result.ok).toBe(true);
+      expect(sawA).toBe('export const a = 1;\n');
+      if (!result.ok) return;
+      const responseContent = await readFile(result.data.responsePath, 'utf8');
+      expect(responseContent).toContain(`resumed_from: ${inScopeBranch}`);
+      expect(responseContent).toContain(`${outOfScopeBranch}: its changes fall outside the current write_scope`);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('a fix-up handoff\'s salvage is never resumed into a slice run, nor the reverse', async () => {
+    // Direction 1: this run is a plain slice run (blank fixup_context); the
+    // only candidate salvage belongs to a fix-up of the same work item/slice.
+    const slicRunRepo = await setupTimeoutRepo();
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    await writeCrossHandoff(slicRunRepo, 'HO-XFIXUP', { fixupContext: 'prior review findings' });
+    createSalvageBranch({
+      repoRoot: slicRunRepo,
+      handoffId: 'HO-XFIXUP',
+      runId: 'RUN-cross-fixup',
+      committerDate: '1700000000 +0000',
+      files: { 'src/partial.ts': 'export const partial = 1;\n' },
+    });
+
+    let sawPartial1 = true;
+    mockSpawnIsolatedInspecting(async (clonePath) => {
+      sawPartial1 = await pathExists(join(clonePath, 'src', 'partial.ts'));
+    });
+
+    try {
+      const result = await runDispatch({
+        dir: slicRunRepo,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId: 'RUN-00000000-0000-4000-8000-00000000c003',
+      });
+      expect(result.ok).toBe(true);
+      expect(sawPartial1).toBe(false);
+      if (!result.ok) return;
+      const responseContent = await readFile(result.data.responsePath, 'utf8');
+      expect(responseContent).not.toContain('resumed_from:');
+    } finally {
+      await rm(slicRunRepo, { recursive: true, force: true });
+    }
+
+    // Direction 2: this run IS a fix-up (fixup_context set); the only
+    // candidate salvage belongs to a plain slice run (blank fixup_context).
+    const fixupRepo = await setupTimeoutRepo({ fixupContext: 'prior review findings for this run' });
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    await writeCrossHandoff(fixupRepo, 'HO-XSLICE');
+    createSalvageBranch({
+      repoRoot: fixupRepo,
+      handoffId: 'HO-XSLICE',
+      runId: 'RUN-cross-slice',
+      committerDate: '1700000000 +0000',
+      files: { 'src/partial.ts': 'export const partial = 1;\n' },
+    });
+
+    let sawPartial2 = true;
+    mockSpawnIsolatedInspecting(async (clonePath) => {
+      sawPartial2 = await pathExists(join(clonePath, 'src', 'partial.ts'));
+    });
+
+    try {
+      const result = await runDispatch({
+        dir: fixupRepo,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId: 'RUN-00000000-0000-4000-8000-00000000c004',
+      });
+      expect(result.ok).toBe(true);
+      expect(sawPartial2).toBe(false);
+      if (!result.ok) return;
+      const responseContent = await readFile(result.data.responsePath, 'utf8');
+      expect(responseContent).not.toContain('resumed_from:');
+    } finally {
+      await rm(fixupRepo, { recursive: true, force: true });
+    }
+  });
+
 });
 
 // ---------------------------------------------------------------------------
