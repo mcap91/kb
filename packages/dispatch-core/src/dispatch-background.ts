@@ -25,6 +25,8 @@ import { ok, fail, V2_REFUSAL_CODES } from './errors.js';
 import { parseHandoff, type Handoff } from './ho.js';
 import { checkAdmission } from './admission.js';
 import { createHandoff } from './create-handoff.js';
+import { deriveReview } from './derive-review.js';
+import type { HostValidationSummary } from './host-validation.js';
 import { resolveModelFromConfig, resolveModelByMode, resolveModelInferBackend } from './model-registry.js';
 import { getRunDir } from './paths.js';
 import { isAlive, isRunActive } from './run-state.js';
@@ -437,16 +439,29 @@ const WK_FORM_FIELDS = [
   'runtime_envs', 'data_mounts', 'export_mounts', 'timeout_secs',
 ] as const;
 
+/**
+ * Inputs refused together with `mode: code_review`: a review's envelope (write_scope, runtime_envs,
+ * web, export_mounts, credentials, data_mounts, vars) is set by `deriveReview` from the implement
+ * handoff it reviews, never passed to this call; `slice` and `fixup_context` name a build or a
+ * fix-up, neither of which a review is.
+ */
+const REVIEW_FORM_FORBIDDEN_FIELDS = [
+  'slice', 'fixup_context', 'vars', 'credentials', 'web',
+  'runtime_envs', 'data_mounts', 'export_mounts', 'timeout_secs',
+] as const;
+
 export interface DispatchCallOpts {
   dir: string;
   /** Repo-relative path to an existing HO file. Exactly one of handoff and wk is given. */
   handoff?: string;
-  /** Work item id (e.g. `WK-0123`) whose `## Slices` table holds the row to build or fix up. */
+  /** Work item id (e.g. `WK-0123`) whose `## Slices` table holds the row to build or fix up, or, with `mode: code_review`, whose chain end a review covers. */
   wk?: string;
-  /** Slice row id (e.g. `s1`); required when the table has several rows, else the table's one row is used. */
+  /** Slice row id (e.g. `s1`); required when the table has several rows, else the table's one row is used. Refused together with `mode: code_review`. */
   slice?: string;
-  /** The findings (or red-test failure) a fix-up of wk's last unmerged delivery repairs. With wk and no fixup_context, wk builds the slice form instead. */
+  /** The findings (or red-test failure) a fix-up of wk's last unmerged delivery repairs. With wk and no fixup_context, wk builds the slice form instead. Refused together with `mode: code_review`. */
   fixup_context?: string;
+  /** With wk: `code_review` starts a review of the work item's chain end instead of a slice or fix-up build (this is the only value accepted here so far). */
+  mode?: 'code_review';
   /** Model alias from the registry. With wk, also names the written handoff's `allowed_agents` (`['*']` when omitted). */
   model?: string;
   backend?: string;
@@ -454,22 +469,36 @@ export interface DispatchCallOpts {
   preflight?: boolean;
   verbose?: boolean;
   startupTimeoutMs?: number;
-  /** Grants the build may need, with wk; each starts empty when omitted (a fix-up copies it from the handoff it repairs instead). */
+  /** Grants the build may need, with wk; each starts empty when omitted (a fix-up copies it from the handoff it repairs instead). Refused together with `mode: code_review`. */
   credentials?: string[];
   web?: boolean;
   runtime_envs?: string[];
   data_mounts?: string[];
   export_mounts?: string[];
   timeout_secs?: number;
+  /** Not used by the slice or fix-up form; refused together with `mode: code_review`, whose envelope is set from the implement handoff. */
+  vars?: string[];
   /** Test seam: replaces the real background launcher. Defaults to `launchDispatchBackground`. */
   launch?: (opts: DispatchBackgroundOpts) => Promise<DispatchResult<DispatchBackgroundResult>>;
+}
+
+/** The `mode: code_review` form's own result fields, besides the run fields and `handoffRelativePath` — what `deriveReview` returns, minus the identifiers already folded into `handoffRelativePath`/`handoffId`. */
+export interface DispatchReviewFields {
+  hostValidation: HostValidationSummary;
+  evidenceRelativePath: string;
+  kind: 'whole_chain' | 'fixup';
+  range: string;
+  earlierReviewId?: string;
+  droppedReadFirst: string[];
 }
 
 export interface DispatchOutcome extends DispatchBackgroundResult {
   /** Repo-relative path of the handoff this run uses. */
   handoffRelativePath: string;
-  /** The write scope written into the handoff; present only when this call wrote it (the wk-driven slice or fix-up form) — a caller-supplied handoff (or, later, a review) carries none. */
+  /** The write scope written into the handoff; present only when this call wrote it (the wk-driven slice or fix-up form) — a caller-supplied handoff or a review carries none. */
   writeScope?: string[];
+  /** Present only for the `mode: code_review` form. */
+  review?: DispatchReviewFields;
 }
 
 /**
@@ -520,11 +549,93 @@ async function resolveWorkItemSliceRow(
 }
 
 /**
+ * The `mode: code_review` form: finds `wk`'s own chain end (`findWorkItemChainHead`), hands its
+ * id to `deriveReview` (unchanged — the whole-chain/fix-up split, the range, the evidence and the
+ * `SLICES_UNDELIVERED`/`SLICE_NOT_READY`/already-covered refusals all stay its own, with the same
+ * codes), then starts the review handoff it writes exactly as `dispatch` does for a caller-supplied
+ * `handoff` path. `handoff` given alongside `mode: code_review` is refused `INVALID_HANDOFF`, naming
+ * both; no `wk` is refused `MISSING_FIELD`, naming `wk`; any of `REVIEW_FORM_FORBIDDEN_FIELDS` given
+ * is refused `INVALID_HANDOFF`, naming every one given.
+ *
+ * No chain end at all (`findWorkItemChainHead` gives `null`) is refused `BAD_RECORD`, naming `wk`
+ * and saying it has nothing unmerged to review; two chain ends come back as `findWorkItemChainHead`'s
+ * own `SLICE_NOT_READY`/`two_chain_heads` refusal, unchanged. A refusal from the launch step removes
+ * the review handoff `deriveReview` wrote; its id is not reused.
+ */
+async function dispatchCodeReview(opts: DispatchCallOpts): Promise<DispatchResult<DispatchOutcome>> {
+  if (opts.handoff !== undefined) {
+    return fail(
+      'INVALID_HANDOFF',
+      'mode: code_review takes wk, not handoff: a review is derived from the work item\'s own chain ' +
+        'end, never a caller-supplied handoff path. Got mode and handoff.',
+    );
+  }
+
+  if (opts.wk === undefined) {
+    return fail('MISSING_FIELD', 'mode: code_review needs wk: the work item whose chain end it reviews.');
+  }
+
+  const extra = REVIEW_FORM_FORBIDDEN_FIELDS.filter((field) => opts[field] !== undefined);
+  if (extra.length > 0) {
+    return fail(
+      'INVALID_HANDOFF',
+      'mode: code_review derives its envelope from the implement handoff it reviews; its only other ' +
+        `inputs are wk, model, backend, effort, preflight and verbose. Got also: ${extra.join(', ')}.`,
+    );
+  }
+
+  const targetDir = resolve(opts.dir);
+
+  const head = await findWorkItemChainHead(targetDir, opts.wk);
+  if (!head.ok) return head;
+  if (head.data === null) {
+    return fail(
+      'BAD_RECORD',
+      `${opts.wk} has nothing unmerged to review: no implement delivery of this work item is still unmerged.`,
+    );
+  }
+
+  const derived = await deriveReview({ dir: opts.dir, handoff_id: head.data.hoId });
+  if (!derived.ok) return derived;
+
+  const launch = opts.launch ?? launchDispatchBackground;
+  const launched = await launch({
+    dir: opts.dir,
+    handoff: derived.data.reviewRelativePath,
+    model: opts.model,
+    backend: opts.backend,
+    effort: opts.effort,
+    preflight: opts.preflight,
+    verbose: opts.verbose,
+    startupTimeoutMs: opts.startupTimeoutMs,
+  });
+
+  if (!launched.ok) {
+    await rm(derived.data.reviewPath, { force: true });
+    return launched;
+  }
+
+  return ok({
+    ...launched.data,
+    handoffRelativePath: derived.data.reviewRelativePath,
+    review: {
+      hostValidation: derived.data.hostValidation,
+      evidenceRelativePath: derived.data.evidenceRelativePath,
+      kind: derived.data.kind,
+      range: derived.data.range,
+      ...(derived.data.earlierReviewId !== undefined ? { earlierReviewId: derived.data.earlierReviewId } : {}),
+      droppedReadFirst: derived.data.droppedReadFirst,
+    },
+  });
+}
+
+/**
  * The one function that picks what a `dispatch` call means and runs it: `handoff` runs
  * that file; `wk` writes the handoff `createHandoff` would write for the work item's row
  * (the slice form, as `dispatchFromWorkItem` did before this), or, with `fixup_context`
  * also given, a fix-up of the work item's last unmerged delivery — then starts the run
- * exactly as it does for a caller-supplied `handoff` path.
+ * exactly as it does for a caller-supplied `handoff` path. `wk` with `mode: code_review`
+ * (`dispatchCodeReview`, above) starts a review of the work item's chain end instead.
  *
  * `handoff` accepts no other input than `model`, `backend`, `effort`, `preflight` and
  * `verbose`: it is refused `INVALID_HANDOFF`, naming every other field given, because
@@ -547,6 +658,10 @@ async function resolveWorkItemSliceRow(
  * the handoff id it used is not reused, which is acceptable.
  */
 export async function dispatch(opts: DispatchCallOpts): Promise<DispatchResult<DispatchOutcome>> {
+  if (opts.mode === 'code_review') {
+    return dispatchCodeReview(opts);
+  }
+
   const fixupGiven = opts.fixup_context !== undefined;
 
   if (fixupGiven && opts.wk === undefined) {

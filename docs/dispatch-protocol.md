@@ -110,11 +110,34 @@ Grants (`credentials`, `web`, `runtime_envs`, `data_mounts`, `export_mounts`, `t
 fix-up rule `create-handoff` already follows: one given here, even empty or false, replaces the copied
 value whole; one omitted is copied from the handoff the fix-up repairs.
 
+`wk` with `mode: code_review` starts a code review of the work item's own chain end instead of a slice or
+fix-up build: `dispatch` finds the chain end itself (`findWorkItemChainHead`), hands its id to
+`derive-review`, then starts the review handoff `derive-review` writes exactly as it does for a
+caller-supplied `handoff` path — one call where `derive-review` followed by `dispatch` on its own output
+takes two today. The whole-chain/fix-up split, the range, the evidence, and the `SLICES_UNDELIVERED`,
+`SLICE_NOT_READY` (`conflicts_with_head`), and already-covered-head refusals all stay `derive-review`'s
+own, with the same codes; `dispatch` adds only the chain-end lookup and the launch. A work item with no
+unmerged delivery at all is refused `BAD_RECORD`, naming the work item and saying it has nothing unmerged
+to review, and writes no file; two chain ends come back as `findWorkItemChainHead`'s own `SLICE_NOT_READY`
+refusal with `detail.reason` `two_chain_heads`. The call waits for `derive-review`'s own validation run —
+reusing the delivery's stored passing evidence, or running the registered commands when none matches,
+bounded by the registry's own limits (the setup's and each command's `timeout_ms` in
+`wiki/.dispatch/validation.json`) — before the review handoff is written and its run started; the reviewer
+starts whether that evidence is green or red, as it does today. `mode: code_review`'s only other inputs
+are `wk`, `model`, `backend`, `effort`, `preflight` and `verbose`: `slice`, `fixup_context`, `vars`, or any
+grant given with it is refused `INVALID_HANDOFF`, naming every one given, because `derive-review` sets a
+review's envelope from the implement handoff it reviews, never from this call. No `wk` is refused
+`MISSING_FIELD`, naming `wk`; `handoff` given with it is refused `INVALID_HANDOFF`, naming both. A refusal
+after the review handoff is written removes it, the same as any other form; a second call writes a new
+review handoff, as `derive-review` does today.
+
 Every successful `dispatch` result carries `handoffRelativePath`, the repository-relative path of the
 handoff the run uses. A call that wrote the handoff (the `wk` form, slice or fix-up) also carries
 `writeScope`, the write scope written into it — the MCP server adds its scope-overlap warnings to that
 result the same way it does to `create-handoff`'s, under the same `warnings` key, from the same
-`writeScope` field.
+`writeScope` field. A `mode: code_review` call carries no `writeScope`; instead its result carries
+`review`, holding what `derive-review` itself returns besides the handoff identifiers: `hostValidation`,
+`evidenceRelativePath`, `kind`, `range`, `earlierReviewId` when there is one, and `droppedReadFirst`.
 
 `--timeout-secs <n>` (MCP: `timeout_secs`) writes the `timeout_secs` field on either path; it must be
 a positive integer, and `create-handoff` refuses anything else.

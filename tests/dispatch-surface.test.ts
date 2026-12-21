@@ -87,7 +87,7 @@ describe('dispatch MCP tool', () => {
     expect(Object.keys(shape).sort()).toEqual(
       [
         'backend', 'credentials', 'data_mounts', 'dir', 'effort', 'export_mounts', 'fixup_context',
-        'handoff', 'model', 'preflight', 'runtime_envs', 'slice', 'timeout_secs', 'verbose', 'web', 'wk',
+        'handoff', 'mode', 'model', 'preflight', 'runtime_envs', 'slice', 'timeout_secs', 'verbose', 'web', 'wk',
       ].sort(),
     );
   });
@@ -160,6 +160,22 @@ describe('dispatch MCP tool', () => {
       const dispatchStart = helpText.indexOf('  dispatch                   Run the v2 dispatch pipeline (always backgrounds)');
       const dispatchSection = helpText.slice(dispatchStart, helpText.indexOf('  wait-for-run', dispatchStart));
       expect(dispatchSection).toContain('--fixup-context');
+    } finally {
+      errorSpy.mockRestore();
+      logSpy.mockRestore();
+    }
+  });
+
+  it('the CLI help shows --mode code_review under the dispatch command', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    try {
+      const runDispatchCli = await loadDispatchCliRun();
+      await runDispatchCli(['--help']);
+      const helpText = logSpy.mock.calls.map((call) => String(call[0])).join('\n');
+      const dispatchStart = helpText.indexOf('  dispatch                   Run the v2 dispatch pipeline (always backgrounds)');
+      const dispatchSection = helpText.slice(dispatchStart, helpText.indexOf('  wait-for-run', dispatchStart));
+      expect(dispatchSection).toContain('--mode code_review');
     } finally {
       errorSpy.mockRestore();
       logSpy.mockRestore();

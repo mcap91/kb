@@ -146,15 +146,30 @@ Command Options:
                              --verbose; any other flag given with it (a grant included) is refused
     --wk <WK-id>             Work item id in place of --handoff: writes the handoff from its "## Slices"
                              row, then starts the run (exactly one of --handoff and --wk is given). With
-                             --fixup-context, a fix-up of its last unmerged delivery instead of a new build
+                             --fixup-context, a fix-up of its last unmerged delivery instead of a new build.
+                             With --mode code_review, a review of its chain end instead
     --slice <id>             Slice row id (e.g. s1), with --wk; required when the table has several
-                             rows, else the table's one row is used
+                             rows, else the table's one row is used. Refused together with --mode code_review
     --fixup-context <text>   With --wk: the findings (or red-test failure) a fix-up of the work item's
                              last unmerged delivery repairs, any length; needs --wk. The base it repairs
                              is found automatically (the work item's chain end); a work item with no
                              unmerged delivery is refused. On the fix-up's implement handoff they are the
-                             task of the fix-up; they grant no write scope or other authority.
+                             task of the fix-up; they grant no write scope or other authority. Refused
+                             together with --mode code_review.
                              ${FIXUP_AUTHORING_RULES}
+    --mode code_review       With --wk: start a code review of the work item's chain end instead of a slice
+                             or fix-up build — one call where derive-review + dispatch takes two today. Its
+                             only other inputs are --wk, --model, --backend, --effort, --no-preflight and
+                             --verbose; --slice, --fixup-context, or a grant given with it is refused
+                             INVALID_HANDOFF, naming every one given. No --wk is refused MISSING_FIELD,
+                             naming wk; --handoff given with it is refused INVALID_HANDOFF, naming both. A
+                             work item with no unmerged delivery is refused BAD_RECORD, naming the work
+                             item; two chain ends are refused SLICE_NOT_READY (detail.reason
+                             two_chain_heads). The call waits for derive-review's own validation run
+                             (bounded by the registered commands' own timeout_ms) before the review handoff
+                             is written and its run started; a successful result carries review:
+                             { hostValidation, evidenceRelativePath, kind, range, earlierReviewId?,
+                             droppedReadFirst } in place of writeScope.
     --model <alias>          Model alias from registry (optional — resolved by HO mode when omitted).
                              With --wk, also names the written handoff's allowed_agents ('*' when omitted)
     --backend <name>         Backend name from registry, e.g. openrouter, ollama (optional — resolved by HO mode when omitted)
@@ -163,12 +178,12 @@ Command Options:
     --wait                   Block until the run reaches terminal status
     --json                   Print machine-readable output
     --verbose                Verbose stderr progress
-    --credentials <csv>      With --wk: credential names granted to the written handoff, comma-separated (empty when omitted; a fix-up copies it from the handoff it repairs instead)
-    --web                    With --wk: flag, the written handoff's worker needs web access (a fix-up copies it from the handoff it repairs instead)
-    --runtime-envs <csv>     With --wk: runtime env root paths granted to the written handoff, comma-separated (empty when omitted; a fix-up copies it from the handoff it repairs instead)
-    --data-mounts <csv>      With --wk: data mount paths granted to the written handoff, comma-separated (empty when omitted; a fix-up copies it from the handoff it repairs instead)
-    --export-mounts <csv>    With --wk: export mount paths granted to the written handoff, comma-separated (empty when omitted; a fix-up copies it from the handoff it repairs instead)
-    --timeout-secs <n>       With --wk: worker watchdog override in seconds for the written handoff (a fix-up copies it from the handoff it repairs instead)
+    --credentials <csv>      With --wk: credential names granted to the written handoff, comma-separated (empty when omitted; a fix-up copies it from the handoff it repairs instead). Refused together with --mode code_review
+    --web                    With --wk: flag, the written handoff's worker needs web access (a fix-up copies it from the handoff it repairs instead). Refused together with --mode code_review
+    --runtime-envs <csv>     With --wk: runtime env root paths granted to the written handoff, comma-separated (empty when omitted; a fix-up copies it from the handoff it repairs instead). Refused together with --mode code_review
+    --data-mounts <csv>      With --wk: data mount paths granted to the written handoff, comma-separated (empty when omitted; a fix-up copies it from the handoff it repairs instead). Refused together with --mode code_review
+    --export-mounts <csv>    With --wk: export mount paths granted to the written handoff, comma-separated (empty when omitted; a fix-up copies it from the handoff it repairs instead). Refused together with --mode code_review
+    --timeout-secs <n>       With --wk: worker watchdog override in seconds for the written handoff (a fix-up copies it from the handoff it repairs instead). Refused together with --mode code_review
 
   wait-for-run
     --dir <path>             Repository root directory (required)
@@ -425,6 +440,7 @@ async function cmdDispatch(args: string[]): Promise<number> {
   const wk = getFlagValue(args, '--wk');
   const slice = getFlagValue(args, '--slice');
   const fixupContext = getFlagValue(args, '--fixup-context');
+  const mode = getFlagValue(args, '--mode');
   const model = getFlagValue(args, '--model') || undefined;
   const backend = getFlagValue(args, '--backend') || undefined;
   const effort = getFlagValue(args, '--effort');
@@ -438,9 +454,14 @@ async function cmdDispatch(args: string[]): Promise<number> {
     console.error('Error: --dir is required');
     return 1;
   }
+  if (mode !== undefined && mode !== 'code_review') {
+    console.error(`Error: --mode must be code_review; got ${mode}`);
+    return 1;
+  }
 
   const result = await runDispatch({
     dir, handoff, wk, slice, fixup_context: fixupContext,
+    mode: mode as 'code_review' | undefined,
     model, backend, effort,
     preflight: !noPreflight, verbose,
     credentials: parseCsvFlag(args, '--credentials'),

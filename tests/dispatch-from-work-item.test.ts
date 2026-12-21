@@ -2,7 +2,9 @@
  * `dispatch`: the one function `wk` (or `handoff`) drives. With `wk` and no `fixup_context` it
  * writes the handoff `createHandoff` would write for a work item's `## Slices` row, then starts
  * the run the same way `launchDispatchBackground` does for a caller-supplied handoff path. With
- * `wk` and `fixup_context` it is a fix-up of the work item's last unmerged delivery instead.
+ * `wk` and `fixup_context` it is a fix-up of the work item's last unmerged delivery instead. With
+ * `wk` and `mode: code_review` it finds the work item's own chain end, derives the review handoff
+ * `deriveReview` would write for it, and starts that run instead.
  */
 import { describe, expect, it, beforeEach, afterEach } from 'vitest';
 import { execFileSync } from 'node:child_process';
@@ -13,6 +15,7 @@ import { join } from 'node:path';
 import { bootstrap } from '@kb/wiki-core';
 import { dispatch, type DispatchBackgroundOpts, type DispatchBackgroundResult } from '../packages/dispatch-core/src/dispatch-background.js';
 import { createHandoff } from '../packages/dispatch-core/src/create-handoff.js';
+import { deriveReview } from '../packages/dispatch-core/src/derive-review.js';
 import { MAX_FIXUPS_PER_CHAIN } from '../packages/dispatch-core/src/work-item-chain.js';
 import type { DispatchResult } from '../packages/dispatch-core/src/errors.js';
 import { writeSliceWorkItem } from './helpers/slice-fixture.js';
@@ -57,6 +60,69 @@ async function registerModel(repo: string): Promise<void> {
     join(repo, 'wiki', '.dispatch', 'backends.json'),
     JSON.stringify({ openrouter: { family: 'pi', base_url: 'https://openrouter.ai/api/v1', api_key_env: null } }, null, 2),
   );
+}
+
+/** What a delivered implement run leaves behind for `deriveReview` to find it delivered. */
+async function writeResponseDoc(repo: string, handoffId: string): Promise<void> {
+  await writeFile(
+    join(repo, 'wiki', 'handoffs', `${handoffId}.response.md`),
+    '---\nhandoff_id: ' + handoffId + '\noutcome: delivered\n---\n\n# Response\n',
+    'utf-8',
+  );
+}
+
+/** The response doc a finished review leaves (capture.ts's own stamp), so a later fix-up derives `kind: 'fixup'`. */
+async function finishReview(repo: string, reviewId: string): Promise<void> {
+  await writeFile(
+    join(repo, 'wiki', 'handoffs', `${reviewId}.response.md`),
+    [
+      '---',
+      `handoff_id: ${reviewId}`,
+      'outcome: delivered',
+      'recovery_outcome: no_findings',
+      'recovery_valid: true',
+      'worker_report_chars: 500',
+      '---',
+      '',
+      '# Response: Code review',
+      '',
+    ].join('\n'),
+    'utf-8',
+  );
+}
+
+/** A work item whose `## Slices` table has one row per `rows` entry (id + title), for the SLICES_UNDELIVERED fixtures. */
+async function writeTwoRowWorkItem(repo: string, wk: string, rows: { id: string; title: string }[]): Promise<void> {
+  const text = [
+    '---',
+    `id: "${wk}"`,
+    'title: "Fixture work item"',
+    'type: feature',
+    'status: todo',
+    '---',
+    '',
+    `# ${wk}: Fixture work item`,
+    '',
+    '## Objective',
+    '',
+    'Make the fixture do the thing.',
+    '',
+    '## Slices',
+    '',
+    '| id | title | write_scope | depends_on | validation | status |',
+    '|----|-------|-------------|------------|------------|--------|',
+    ...rows.map((row) => `| ${row.id} | ${row.title} | src/${row.id}.ts | | npm test | todo |`),
+    '',
+  ].join('\n');
+  await mkdir(join(repo, 'wiki', 'issues'), { recursive: true });
+  await writeFile(join(repo, 'wiki', 'issues', `${wk}.md`), text);
+}
+
+/** Matches a review's own `handoffRelativePath` (e.g. `wiki/handoffs/HO-0003.md`) and captures its id. */
+function reviewIdFromRelativePath(relativePath: string): string {
+  const match = /HO-\d+/.exec(relativePath);
+  if (!match) throw new Error(`not a handoff path: ${relativePath}`);
+  return match[0];
 }
 
 /** Raw frontmatter scalar/array readers — `parseHandoff` (ho.ts) does not parse `subject`/`allowed_agents` at all (authoring-only fields). */
@@ -398,6 +464,205 @@ describe('dispatch (wk + fixup_context form)', () => {
     expect(result.error).toBe('MISSING_FIELD');
     expect(result.message).toContain('fixup_context');
     expect(await listHandoffFiles(repo)).toEqual([]);
+  });
+});
+
+describe('dispatch (wk + mode: code_review form)', () => {
+  it('on a chain of two delivered slices, writes a review handoff whose range ends at the second slice\'s delivery, and starts one run', async () => {
+    await bootstrapRepo(repo);
+    await writeTwoRowWorkItem(repo, WK_ID, [
+      { id: 's1', title: 'First slice' },
+      { id: 's2', title: 'Second slice' },
+    ]);
+    await commitAll(repo);
+
+    const first = await makeDeliveredHead({ dir: repo, hoId: 'HO-0001', workItem: WK_ID, slice: 's1' });
+    await writeResponseDoc(repo, first.hoId);
+    const second = await makeDeliveredHead({ dir: repo, hoId: 'HO-0002', workItem: WK_ID, slice: 's2', fromRef: first.branch });
+    await writeResponseDoc(repo, second.hoId);
+
+    const { launch, calls } = mockLaunch();
+
+    const result = await dispatch({ dir: repo, wk: WK_ID, mode: 'code_review', launch });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.handoff).toBe(result.data.handoffRelativePath);
+    expect(result.data.handoffRelativePath).toMatch(/^wiki\/handoffs\/HO-\d+\.md$/);
+    expect(result.data.writeScope).toBeUndefined();
+    expect(result.data.review?.kind).toBe('whole_chain');
+    expect(result.data.review?.range.endsWith(`..${second.sha}`)).toBe(true);
+
+    const reviewId = reviewIdFromRelativePath(result.data.handoffRelativePath);
+    const written = await readFile(join(repo, 'wiki', 'handoffs', `${reviewId}.md`), 'utf-8');
+    expect(written).toContain('mode: code_review');
+  });
+
+  it('on a chain of one delivered slice and one fix-up after it, with no review yet, the range ends at the fix-up\'s delivery — where a review derived from the slice\'s own handoff id ends at the slice\'s delivery', async () => {
+    await bootstrapRepo(repo);
+    await writeSliceWorkItem(repo, WK_ID, { title: 'One-row direct build' });
+    await commitAll(repo);
+
+    const head = await makeDeliveredHead({ dir: repo, hoId: 'HO-0001', workItem: WK_ID, slice: 's1' });
+    await writeResponseDoc(repo, head.hoId);
+    const fixup = await makeDeliveredHead({
+      dir: repo, hoId: 'HO-0002', workItem: WK_ID, slice: 's1', fromRef: head.branch,
+      handoffExtra: { fixup_context: 'F1: fix it' },
+    });
+    await writeResponseDoc(repo, fixup.hoId);
+
+    const { launch, calls } = mockLaunch();
+    const result = await dispatch({ dir: repo, wk: WK_ID, mode: 'code_review', launch });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(calls).toHaveLength(1);
+    expect(result.data.review?.range.endsWith(`..${fixup.sha}`)).toBe(true);
+
+    const direct = await deriveReview({ dir: repo, handoff_id: head.hoId });
+    expect(direct.ok).toBe(true);
+    if (!direct.ok) return;
+    expect(direct.data.range.endsWith(`..${head.sha}`)).toBe(true);
+    expect(direct.data.range).not.toBe(result.data.review?.range);
+  });
+
+  it('after a finished review and one fix-up, writes a review of kind fixup', async () => {
+    await bootstrapRepo(repo);
+    await writeSliceWorkItem(repo, WK_ID, { title: 'One-row direct build' });
+    await commitAll(repo);
+
+    const head = await makeDeliveredHead({ dir: repo, hoId: 'HO-0001', workItem: WK_ID, slice: 's1' });
+    await writeResponseDoc(repo, head.hoId);
+
+    const firstReview = await dispatch({ dir: repo, wk: WK_ID, mode: 'code_review', launch: mockLaunch().launch });
+    expect(firstReview.ok).toBe(true);
+    if (!firstReview.ok) return;
+    expect(firstReview.data.review?.kind).toBe('whole_chain');
+    const firstReviewId = reviewIdFromRelativePath(firstReview.data.handoffRelativePath);
+    await finishReview(repo, firstReviewId);
+
+    const fixup = await makeDeliveredHead({
+      dir: repo, hoId: 'HO-0003', workItem: WK_ID, slice: 's1', fromRef: head.branch,
+      handoffExtra: { fixup_context: 'F1: fix it' },
+    });
+    await writeResponseDoc(repo, fixup.hoId);
+
+    const result = await dispatch({ dir: repo, wk: WK_ID, mode: 'code_review', launch: mockLaunch().launch });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data.review?.kind).toBe('fixup');
+    expect(result.data.review?.earlierReviewId).toBe(firstReviewId);
+  });
+
+  it('on a work item with one delivered slice and one slice with no delivery, the call is refused SLICES_UNDELIVERED and writes no file', async () => {
+    await bootstrapRepo(repo);
+    await writeTwoRowWorkItem(repo, WK_ID, [
+      { id: 's1', title: 'First slice' },
+      { id: 's2', title: 'Second slice' },
+    ]);
+    await commitAll(repo);
+
+    const head = await makeDeliveredHead({ dir: repo, hoId: 'HO-0001', workItem: WK_ID, slice: 's1' });
+    await writeResponseDoc(repo, head.hoId);
+    const before = await listHandoffFiles(repo);
+
+    const result = await dispatch({ dir: repo, wk: WK_ID, mode: 'code_review' });
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('SLICES_UNDELIVERED');
+    expect(await listHandoffFiles(repo)).toEqual(before);
+  });
+
+  it('a work item with no unmerged delivery is refused BAD_RECORD and writes no file', async () => {
+    await bootstrapRepo(repo);
+    await writeSliceWorkItem(repo, WK_ID, { title: 'One-row direct build' });
+    await commitAll(repo);
+
+    const result = await dispatch({ dir: repo, wk: WK_ID, mode: 'code_review' });
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('BAD_RECORD');
+    expect(result.message).toContain(WK_ID);
+    expect(await listHandoffFiles(repo)).toEqual([]);
+  });
+
+  it('a launch refusal after the review handoff was written removes the file (real launchDispatchBackground, no mock)', async () => {
+    await bootstrapRepo(repo);
+    await writeSliceWorkItem(repo, WK_ID, { title: 'One-row direct build' });
+    await commitAll(repo);
+
+    const head = await makeDeliveredHead({ dir: repo, hoId: 'HO-0001', workItem: WK_ID, slice: 's1' });
+    await writeResponseDoc(repo, head.hoId);
+    const before = await listHandoffFiles(repo);
+
+    const result = await dispatch({
+      dir: repo, wk: WK_ID, mode: 'code_review', model: 'no-such-model', backend: 'no-such-backend',
+    });
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('MODEL_NOT_FOUND');
+    expect(await listHandoffFiles(repo)).toEqual(before);
+  });
+
+  it('the result holds review.hostValidation and review.evidenceRelativePath', async () => {
+    await bootstrapRepo(repo);
+    await writeSliceWorkItem(repo, WK_ID, { title: 'One-row direct build' });
+    await commitAll(repo);
+
+    const head = await makeDeliveredHead({ dir: repo, hoId: 'HO-0001', workItem: WK_ID, slice: 's1' });
+    await writeResponseDoc(repo, head.hoId);
+
+    const result = await dispatch({ dir: repo, wk: WK_ID, mode: 'code_review', launch: mockLaunch().launch });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data.review?.hostValidation).toBeDefined();
+    expect(result.data.review?.hostValidation.status).toBe('pass');
+    expect(typeof result.data.review?.evidenceRelativePath).toBe('string');
+    expect(result.data.review?.evidenceRelativePath.length).toBeGreaterThan(0);
+  });
+
+  it('mode: code_review with slice, with fixup_context, or with credentials is refused INVALID_HANDOFF naming the input; with no wk, MISSING_FIELD naming wk', async () => {
+    const withSlice = await dispatch({ dir: repo, wk: WK_ID, mode: 'code_review', slice: 's1' });
+    expect(withSlice.ok).toBe(false);
+    if (!withSlice.ok) {
+      expect(withSlice.error).toBe('INVALID_HANDOFF');
+      expect(withSlice.message).toContain('slice');
+    }
+
+    const withFixupContext = await dispatch({ dir: repo, wk: WK_ID, mode: 'code_review', fixup_context: 'F1: fix it' });
+    expect(withFixupContext.ok).toBe(false);
+    if (!withFixupContext.ok) {
+      expect(withFixupContext.error).toBe('INVALID_HANDOFF');
+      expect(withFixupContext.message).toContain('fixup_context');
+    }
+
+    const withCredentials = await dispatch({ dir: repo, wk: WK_ID, mode: 'code_review', credentials: ['prod'] });
+    expect(withCredentials.ok).toBe(false);
+    if (!withCredentials.ok) {
+      expect(withCredentials.error).toBe('INVALID_HANDOFF');
+      expect(withCredentials.message).toContain('credentials');
+    }
+
+    const withNoWk = await dispatch({ dir: repo, mode: 'code_review' });
+    expect(withNoWk.ok).toBe(false);
+    if (!withNoWk.ok) {
+      expect(withNoWk.error).toBe('MISSING_FIELD');
+      expect(withNoWk.message).toContain('wk');
+    }
+
+    const withHandoff = await dispatch({ dir: repo, wk: WK_ID, mode: 'code_review', handoff: 'wiki/handoffs/HO-0001.md' });
+    expect(withHandoff.ok).toBe(false);
+    if (!withHandoff.ok) {
+      expect(withHandoff.error).toBe('INVALID_HANDOFF');
+      expect(withHandoff.message).toContain('mode');
+      expect(withHandoff.message).toContain('handoff');
+    }
   });
 });
 
