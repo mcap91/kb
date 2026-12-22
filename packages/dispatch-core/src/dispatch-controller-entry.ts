@@ -265,7 +265,7 @@ export interface V2RunState {
   run_id: string;
   handoff_id: string;
   /**
-   * WK-0461 s3: the handoff's own `work_item` declaration, recorded at this run's first write —
+   * The handoff's own `work_item` declaration, recorded at this run's first write —
    * `null` when the handoff declares none (every mode but implement, and an implement handoff
    * with no work_item, which admission refuses before a run ever starts). Read directly by
    * `findActiveWorkItemRun` (work-item-chain.ts), which checks run states alone for an active

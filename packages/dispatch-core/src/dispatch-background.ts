@@ -147,7 +147,7 @@ function parseRecordedRefusal(
  * `error` keeps the original failure text. Every path carries `runId` and
  * `controllerPid` in `detail` — the run id is the parent directory of the
  * deterministic state path the launcher minted pre-spawn — plus `controllerSpawned:
- * true` (WK-0461 s3): the controller process was spawned before it exited, so the caller
+ * true`: the controller process was spawned before it exited, so the caller
  * (`controllerWasSpawned`, below) keeps the handoff file as this run's own record instead
  * of removing it.
  */
@@ -182,7 +182,7 @@ async function controllerExitFailure(
  * Poll for the controller's `state.json` at the exact known path (the
  * launcher mints the run id pre-spawn, so the path is deterministic).
  * Exported for direct unit testing. The timeout failure's `detail` carries
- * `controllerSpawned: true` (WK-0461 s3) alongside `timeoutMs` and `runId` — a timeout only
+ * `controllerSpawned: true` alongside `timeoutMs` and `runId` — a timeout only
  * ever fires while the controller's pid is still alive (a dead pid takes the
  * `controllerExitFailure` path above instead), so the run this handoff started may still be
  * live when the caller sees this refusal.
@@ -241,7 +241,7 @@ export function controllerWasSpawned(result: DispatchResult<unknown>): boolean {
 
 /**
  * What every `dispatch`/`dispatchCodeReview`/`dispatchJob` call site (below) does with a
- * launch failure (WK-0461 s3). Before a controller was spawned, the handoff file this call
+ * launch failure. Before a controller was spawned, the handoff file this call
  * wrote is removed — the id was never claimed by a run, so `allocate` can hand it out again.
  * Once a controller was spawned, the file stays as that run's own record, whatever the start
  * gate said (a timeout, or a controller that failed before the gate); the refusal returned

@@ -505,7 +505,11 @@ describe('abandon-delivery (fake-tier pipeline)', () => {
     await mkdir(runDir, { recursive: true });
     await writeFile(
       join(runDir, 'state.json'),
-      `${JSON.stringify({ status: 'running', heartbeat_at: new Date().toISOString(), pid: 999999999 }, null, 2)}\n`,
+      `${JSON.stringify(
+        { status: 'running', heartbeat_at: new Date().toISOString(), pid: 999999999, work_item: WK_ID, slice: 's2', mode: 'implement' },
+        null,
+        2,
+      )}\n`,
       'utf-8',
     );
     await mkdir(join(repoRoot, 'wiki', 'handoffs'), { recursive: true });

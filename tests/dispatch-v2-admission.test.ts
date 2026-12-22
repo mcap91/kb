@@ -1153,7 +1153,7 @@ ${slicesSection()}`, 'utf8');
     expect(result.ok).toBe(true);
   });
 
-  it('an active run of another implement handoff of the same work item refuses ACTIVE_RUN_EXISTS naming it, with no handoff file on disk at all (WK-0461 s3: run states alone)', async () => {
+  it('an active run of another implement handoff of the same work item refuses ACTIVE_RUN_EXISTS naming it, with no handoff file on disk at all (run states alone)', async () => {
     const runDir = join(repo, '.agent-runs', 'runs', 'HO-9403', 'RUN-0001');
     await mkdir(runDir, { recursive: true });
     await writeFile(

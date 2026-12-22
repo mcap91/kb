@@ -82,7 +82,7 @@ export async function trialMerge(
  * Refuses when `branch` no longer merges clean with `HEAD` — the one place this message is written;
  * every caller (a later slice, a fix-up, a review, or dispatch admission of a chained handoff) uses
  * it. `label` is the caller's own short description of the step being refused (e.g. `Slice s2 of
- * WK-0001`, `A fix-up of WK-0001`, `A review of HO-0001`, `Handoff HO-0002`). Clean: `ok(null)`. A
+ * <work item>`, `A fix-up of <work item>`, `A review of <handoff>`, `Handoff <handoff>`). Clean: `ok(null)`. A
  * `trialMerge` failure is returned unchanged. A conflict: `fail('SLICE_NOT_READY', ...)` with
  * `detail.reason` `conflicts_with_head`.
  */
@@ -296,7 +296,7 @@ export async function findWorkItemChainHead(
 }
 
 /**
- * WK-0461 s3: run states alone, never a handoff file read — a run's own `state.json` records its
+ * Run states alone, never a handoff file read — a run's own `state.json` records its
  * `work_item` and `mode` from its first write (`buildRunningState`, dispatch-controller-entry.ts),
  * so this never parses `wiki/handoffs/<id>.md` and finds a match even once that file is gone (a
  * refused start before its controller spawned removes it; see `dispatch-background.ts`). `excludeRunId`

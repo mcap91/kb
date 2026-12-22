@@ -1,14 +1,14 @@
 /**
- * WK-0461 s3 — runs keyed by work item and slice.
+ * Runs keyed by work item and slice.
  *
- * Covers the three plumbing changes this slice makes: a run's `state.json` records
+ * Covers three plumbing changes: a run's `state.json` records
  * `work_item`/`slice`/`mode` from its first write (`buildRunningState`,
  * dispatch-controller-entry.ts); `findActiveWorkItemRun` (work-item-chain.ts) reads those
  * fields from run states alone, excluding one run by run id rather than by handoff id; and a
  * post-spawn launch failure keeps its handoff file instead of removing it
  * (`handleLaunchFailure`/`controllerWasSpawned`, dispatch-background.ts). The heartbeat/pid
  * liveness matrix that used to live on the now-removed per-handoff active-run guard lives here now,
- * against `isRunActive` directly — no personal/absolute paths in fixtures (WK-0043 rule).
+ * against `isRunActive` directly — no personal/absolute paths in fixtures.
  */
 import { describe, expect, it, beforeEach, afterEach } from 'vitest';
 import { execFileSync } from 'node:child_process';
@@ -61,7 +61,7 @@ describe('buildRunningState', () => {
     const state = buildRunningState({
       runId: 'RUN-abc',
       handoffId: 'HO-0004',
-      workItem: 'WK-0123',
+      workItem: 'WK-0099',
       slice: 's2',
       mode: 'implement',
       model: 'deepseek',
@@ -70,7 +70,7 @@ describe('buildRunningState', () => {
       heartbeatAt: '2026-09-07T00:00:00.000Z',
     });
 
-    expect(state.work_item).toBe('WK-0123');
+    expect(state.work_item).toBe('WK-0099');
     expect(state.slice).toBe('s2');
     expect(state.mode).toBe('implement');
   });

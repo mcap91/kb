@@ -365,7 +365,7 @@ describe('dispatch (work_item form)', () => {
       await writeHostConfig({ backends: { openrouter: null } });
       await commitAll(repo);
 
-      // WK-0461 s3: findActiveWorkItemRun reads work_item/mode from the run's own state.json,
+      // findActiveWorkItemRun reads work_item/mode from the run's own state.json,
       // never a handoff file — a run dir named for the id the next createHandoff call will
       // allocate (HO-0001, fresh repo, first allocation) stands in for "another implement run
       // of this work item is active" without needing a real second handoff on disk.
