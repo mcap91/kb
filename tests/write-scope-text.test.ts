@@ -8,11 +8,15 @@ const repoRoot = path.resolve(__dirname, '..');
 const dispatchBlockPath = path.join(repoRoot, 'contract/agent-instructions/dispatch.md');
 const protocolPath = path.join(repoRoot, 'docs/dispatch-protocol.md');
 const plannerPath = path.join(repoRoot, 'contract/roles/planner.md');
+const orchestratorPath = path.join(repoRoot, 'contract/roles/orchestrator.md');
+const issueTemplatePath = path.join(repoRoot, 'contract/templates/issue.md');
 
 const REFERENCE_PARAGRAPH =
   'An entry that ends with `/` is a directory: the worker may create, edit, delete, rename and move ' +
   'files under it. Any other entry is one file, edited in place only: it is bound as one file under a ' +
-  'read-only parent, so the worker cannot delete, rename or move it. A directory written without `/`, or ' +
+  'read-only parent, so the worker cannot delete, rename or move it. A file entry may name a new file: ' +
+  'it is created empty before the worker starts, and left out of the delivery if the worker never ' +
+  'writes it. A directory written without `/`, or ' +
   'a file written with one, refuses `STALE_WRITE_SCOPE`. A slice that deletes, renames or moves a file ' +
   'lists the narrowest directory that holds it, with the `/`, and does not list the file again as an ' +
   'entry of its own (that binds the file alone again); both ends of a rename or move sit under directory ' +
@@ -21,6 +25,44 @@ const REFERENCE_PARAGRAPH =
   'cannot be an entry: delete or move it as a host step in the work item, outside dispatch. A directory a ' +
   'slice empties still exists in the jail as an empty mount point, so a validation command checks tracked ' +
   'files (`git ls-files`), never that a directory is gone.';
+
+const NEW_FILE_ENTRY_SENTENCE =
+  'A file entry may name a new file: it is created empty before the worker starts, and left out of the ' +
+  'delivery if the worker never writes it.';
+
+const PLANNER_TEST_SCOPE_PARAGRAPH =
+  "A slice's `write_scope` names each test file and fixture it creates or edits: the tests of the code " +
+  'it changes, and every existing test that pins a text or a behavior it changes, found by search ' +
+  'before the build. A file entry may name a file that does not exist yet: it is created empty before ' +
+  'the worker starts, and the worker writes it in place. A test directory is an entry only when the ' +
+  'slice deletes, renames or moves a file under it, or edits the hits of a search the worker runs and ' +
+  "the slice section names; the section says which. The work item's own `write_scope` field follows " +
+  'the same rule. `parallel-check` compares these entries: a test directory in one work item conflicts ' +
+  'with every other work item that writes a test, so the two do not build at once.';
+
+const TEMPLATE_WRITE_SCOPE_SENTENCE =
+  '`write_scope` names each file the slice creates or edits, its test files included; a test directory ' +
+  '(with `/`) only when the slice deletes, renames or moves a file under it, or edits the hits of a ' +
+  "search its section names.";
+
+const ORCHESTRATOR_PARALLEL_SENTENCE =
+  'Two work items build at once only when `parallel-check` passes for them; the slices of one work ' +
+  'item are always sequential.';
+
+const ORCHESTRATOR_WIDENING_SENTENCE_1 =
+  "When the host's run of a delivery is red on a test file outside its slice row, add that file to the " +
+  "row's `write_scope` and, in the same edit, to the work item's own `write_scope` field, with a Notes " +
+  'entry that names the file and the failing test, then send the fix-up; this is not a change outside ' +
+  'the write scope.';
+
+const ORCHESTRATOR_WIDENING_SENTENCE_2 =
+  'This widening is the one exception to the condition that the scope does not change.';
+
+const ORCHESTRATOR_WIDENING_SENTENCE_3 =
+  "Before that fix-up, run `parallel-check` for the work item against every other work item whose build " +
+  'chain has not merged; when it fails, the two build one at a time: dispatch nothing more for this work ' +
+  'item until the other has merged, and when the other already waits on this one, stop and report to ' +
+  'the operator.';
 
 const MANAGED_BLOCK_SENTENCES =
   'An entry that ends with `/` is a directory; any other entry is one file, which a worker can edit in ' +
@@ -56,5 +98,57 @@ describe('the write_scope deletion rule in the texts a worker, an orchestrator a
   it('states the deletion rule in the planner role, in Author acceptance', () => {
     const plannerText = fs.readFileSync(plannerPath, 'utf-8');
     expect(plannerText).toContain(PLANNER_PARAGRAPH);
+  });
+
+  // Why: REFERENCE is what an orchestrator (or a client with no server instructions) reads for the full rule,
+  // and must say a new write_scope file entry is created empty and dropped if the worker never writes it.
+  it('states the new-file-entry sentence in REFERENCE', () => {
+    expect(REFERENCE).toContain(NEW_FILE_ENTRY_SENTENCE);
+  });
+
+  // Why: the protocol doc's Wall 1 bullet is the deep-dive a reader follows from the managed block.
+  it('states the new-file-entry sentence in the protocol doc', () => {
+    const protocolText = fs.readFileSync(protocolPath, 'utf-8').replace(/\s+/g, ' ');
+    expect(protocolText).toContain(NEW_FILE_ENTRY_SENTENCE);
+  });
+});
+
+describe('a slice names the test files it writes', () => {
+  // Why: a slice whose write_scope omits its own tests lets two work items that write different tests
+  // collide on a shared tests/ directory entry (parallel-check's reason for existing).
+  it('states the test-write-scope paragraph in the planner role, directly after the deletion-rule paragraph', () => {
+    const plannerText = fs.readFileSync(plannerPath, 'utf-8');
+    expect(plannerText).toContain(PLANNER_PARAGRAPH + '\n\n' + PLANNER_TEST_SCOPE_PARAGRAPH);
+  });
+
+  // Why: a template that does not say write_scope covers test files leaves a slice author guessing.
+  it('states the write_scope sentence in the issue template Slices guide, and names a test file in both example rows', () => {
+    const templateText = fs.readFileSync(issueTemplatePath, 'utf-8');
+    expect(templateText).toContain(TEMPLATE_WRITE_SCOPE_SENTENCE);
+    expect(templateText).toContain('| s1 | _first slice_ | path/to/file.ts, path/to/file.test.ts |');
+    expect(templateText).toContain('| s2 | _second slice_ | path/to/other.ts, path/to/other.test.ts | s1 |');
+  });
+
+  // Why: the orchestrator role must say parallel-check, not seat judgment, decides whether two work items build at once.
+  it('states the parallel-check sentence in the orchestrator role, and drops the judgment-call sentence it replaces', () => {
+    const orchestratorText = fs.readFileSync(orchestratorPath, 'utf-8');
+    expect(orchestratorText).toContain(ORCHESTRATOR_PARALLEL_SENTENCE);
+    expect(orchestratorText).not.toContain('Decide which work items can be dispatched in parallel');
+  });
+
+  // Why: each widening sentence is its own pin, so a planted removal of just one fails only that pin.
+  it('states the first widening sentence (widen the row and the work item write_scope together) in the orchestrator role', () => {
+    const orchestratorText = fs.readFileSync(orchestratorPath, 'utf-8');
+    expect(orchestratorText).toContain(ORCHESTRATOR_WIDENING_SENTENCE_1);
+  });
+
+  it('states the second widening sentence (the one exception to "the scope does not change") in the orchestrator role', () => {
+    const orchestratorText = fs.readFileSync(orchestratorPath, 'utf-8');
+    expect(orchestratorText).toContain(ORCHESTRATOR_WIDENING_SENTENCE_2);
+  });
+
+  it('states the third widening sentence (parallel-check against every unmerged work item, fail builds one at a time) in the orchestrator role', () => {
+    const orchestratorText = fs.readFileSync(orchestratorPath, 'utf-8');
+    expect(orchestratorText).toContain(ORCHESTRATOR_WIDENING_SENTENCE_3);
   });
 });

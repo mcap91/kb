@@ -82,15 +82,15 @@ Do NOT read other WK files for examples. This template is self-contained.
 <!--
 "## Slices" body table: in a repo where dispatch is set up, every work item that will be built declares it, one row included; in a wiki-only repo it is optional. Uncomment and fill it in. Header is
 fixed. `write_scope` and `depends_on` are comma-separated; `depends_on` holds row ids
-from this same table. `status` reuses the WK status enum; `merge-delivery` writes `done` into each row the chain delivered when it merges. No dispatch gate reads `done` from this cell: a row is delivered only by its delivery. A closed status, set on the operator's ruling, drops the row. With more than one slice, each slice needs its own
+from this same table. `write_scope` names each file the slice creates or edits, its test files included; a test directory (with `/`) only when the slice deletes, renames or moves a file under it, or edits the hits of a search its section names. `status` reuses the WK status enum; `merge-delivery` writes `done` into each row the chain delivered when it merges. No dispatch gate reads `done` from this cell: a row is delivered only by its delivery. A closed status, set on the operator's ruling, drops the row. With more than one slice, each slice needs its own
 "### Slice <id>" section; a handoff generated from the slice copies it verbatim. A slice's `validation` cell holds the focused commands for that slice, not the repository's registered validation, which the host runs on every delivery.
 
 ## Slices
 
 | id | title | write_scope | depends_on | validation | status |
 |----|-------|-------------|------------|------------|--------|
-| s1 | _first slice_ | path/to/file.ts | | npm test -- path/to/file.test.ts | todo |
-| s2 | _second slice_ | path/to/other.ts | s1 | npm test -- path/to/other.test.ts | todo |
+| s1 | _first slice_ | path/to/file.ts, path/to/file.test.ts | | npm test -- path/to/file.test.ts | todo |
+| s2 | _second slice_ | path/to/other.ts, path/to/other.test.ts | s1 | npm test -- path/to/other.test.ts | todo |
 
 ### Slice s1
 

@@ -367,7 +367,9 @@ any), and the HO's declared `data_mounts`/`export_mounts`. There is no whole-roo
   The rename refusal above is for an exact-file entry. An entry that ends with `/` is a
   directory: the worker may create, edit, delete, rename and move files under it. Any other entry
   is one file, edited in place only: it is bound as one file under a read-only parent, so the
-  worker cannot delete, rename or move it. A directory written without `/`, or a file written
+  worker cannot delete, rename or move it. A file entry may name a new file: it is created
+  empty before the worker starts, and left out of the delivery if the worker never writes it.
+  A directory written without `/`, or a file written
   with one, refuses `STALE_WRITE_SCOPE`. A slice that deletes, renames or moves a file lists the
   narrowest directory that holds it, with the `/`, and does not list the file again as an entry
   of its own (that binds the file alone again); both ends of a rename or move sit under directory
