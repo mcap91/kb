@@ -2468,11 +2468,14 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       // config.toml, so every non-granted case must turn it off explicitly
       // or the default would hold. `-c key=value` sets a config key directly;
       // the value is TOML-quoted (`web_search="live"` / `web_search="disabled"`)
-      // and passed through shQuote, never spliced raw. A captured run proved
-      // the flag must sit BEFORE the `exec` subcommand for Codex to apply it
-      // (a trailing `-c web_search=...` after `exec "$PROMPT"` left the
-      // config unset), so it is placed right after the resolved CLI path
-      // below, not appended with the rest of the invocation's flags.
+      // and passed through shQuote, never spliced raw. A captured run
+      // launched with the flag placed before the `exec` subcommand was
+      // accepted and made no web search, where the same run without the
+      // flag searched; the trailing form (`-c web_search=...` after `exec
+      // "$PROMPT"`) was never run. So the flag sits before `exec`,
+      // TOML-quoted and through shQuote, placed right after the resolved
+      // CLI path below, not appended with the rest of the invocation's
+      // flags.
       const codexWebSearchFlag = `-c ${shQuote(`web_search="${webToolsGranted(handoff.mode, handoff.web) ? 'live' : 'disabled'}"`)}`;
       // WK-0174: exec by the resolve-first absolute path, never bare `codex`
       // — a bare-name exec relies on the jail's inherited PATH, which points
