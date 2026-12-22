@@ -269,12 +269,15 @@ Before this upgrade, a stopped run's kept work landed on its own per-run branch,
 `salvage/<handoff id>/<run id>`, and a later dispatch of the same handoff restored it into a fresh
 clone. After it, kept work lands directly as an `unfinished:` commit on the work item's one branch, and
 nothing reads a `salvage/` branch any more: not a resume, not `abandon-delivery`, not the kept-clone
-recovery, nothing. Before updating kb, dispatch again any stopped slice whose work still sits on a
-`salvage/` branch (`git for-each-ref 'refs/heads/salvage/*'` lists them): the same `dispatch` call
-(`work_item` and `slice`, or with `fixup_context` for a fix-up) builds a fresh clone and, finding no
-kept work for it on the new one branch, starts over from the work item's current chain end. After the
-update, a `salvage/` branch left behind is not read and not deleted by anything here; dispose of it by
-hand.
+recovery, nothing. So finish kept work before updating kb: `git for-each-ref 'refs/heads/salvage/*'`
+lists the `salvage/` branches. For each one whose slice has not yet reached a delivery, run the same
+`dispatch` call again on the old kb (`work_item` and `slice`, or with `fixup_context` for a fix-up) and
+take it to a delivery; the old kb restores a `salvage/` branch only when its parent is the new run's
+base, so when the base has moved since the stop, rebuild the kept tree on the current base first. Do not
+split or rewrite a slice row that has kept work: its work then falls outside the slice's write scope.
+After the update, a slice whose kept work sat only on a `salvage/` branch starts over from the work
+item's chain end; a `salvage/` branch left behind is not read and not deleted by anything here; dispose
+of it by hand.
 
 <!-- one-branch-text: migration section ends -->
 
