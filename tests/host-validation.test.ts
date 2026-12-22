@@ -1361,7 +1361,7 @@ describe.skipIf(!BWRAP_FUNCTIONAL)('derive-review -> merge-delivery with a real 
     await writeFile(join(repo, 'wiki', 'handoffs', `${id}.response.md`), `---\nhandoff_id: ${id}\n---\n\nDone.\n`);
     git(repo, 'add', '-A');
     git(repo, 'commit', '-q', '-m', 'implement delivered');
-    git(repo, 'checkout', '-q', '-b', `dispatch/${id}`);
+    git(repo, 'checkout', '-q', '-b', 'dispatch/WK-9294');
     await mkdir(join(repo, 'src'), { recursive: true });
     await writeFile(join(repo, 'src', 'feature.ts'), 'export const f = 1;\n');
     git(repo, 'add', '-A');
@@ -1372,10 +1372,10 @@ describe.skipIf(!BWRAP_FUNCTIONAL)('derive-review -> merge-delivery with a real 
     await mkdir(runDir, { recursive: true });
     await writeFile(
       join(runDir, 'state.json'),
-      JSON.stringify({ schema_version: 2, status: 'delivered', outcome: 'delivered', branch: `dispatch/${id}`, completed_at: '2026-11-09T00:00:00.000Z' }),
+      JSON.stringify({ schema_version: 2, status: 'delivered', outcome: 'delivered', branch: 'dispatch/WK-9294', completed_at: '2026-11-09T00:00:00.000Z' }),
     );
 
-    const derived = await deriveReview({ dir: repo, handoff_id: id });
+    const derived = await deriveReview({ dir: repo, work_item: 'WK-9294' });
     expect(derived.ok).toBe(true);
     if (!derived.ok) return;
     expect(derived.data.hostValidation).toMatchObject({ status: 'fail', failedCommands: ['fails'] });

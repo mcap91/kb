@@ -24,7 +24,31 @@ import { checkAdmission } from '../packages/dispatch-core/src/admission.js';
 import { assemblePrompt } from '../packages/dispatch-core/src/assemble.js';
 import { SLICE_ID, slicesSection } from './helpers/slice-fixture.js';
 import { writeHostConfig } from './helpers/host-config-fixture.js';
-import { makeDeliveredHead } from './helpers/delivered-head.js';
+import { makeDeliveredHead as makeDeliveredHandoffBranch, type DeliveredHead, type DeliveredHeadOpts } from './helpers/delivered-head.js';
+
+/**
+ * `makeDeliveredHead` cuts `dispatch/<hoId>`; this repo has one branch per work item, so each
+ * call folds that commit onto `dispatch/<workItem>` instead (creating it the first time,
+ * fast-forwarding it on every later call whose `fromRef` names the previous call's `.branch`)
+ * and returns the same shape with `branch` renamed.
+ */
+async function makeDeliveredHead(opts: DeliveredHeadOpts): Promise<DeliveredHead> {
+  const head = await makeDeliveredHandoffBranch(opts);
+  const workBranch = `dispatch/${opts.workItem}`;
+  let exists = true;
+  try {
+    execFileSync('git', ['rev-parse', '--verify', '--quiet', `refs/heads/${workBranch}`], { cwd: opts.dir, stdio: 'ignore' });
+  } catch {
+    exists = false;
+  }
+  if (exists) {
+    execFileSync('git', ['update-ref', `refs/heads/${workBranch}`, head.branch], { cwd: opts.dir });
+  } else {
+    execFileSync('git', ['branch', workBranch, head.branch], { cwd: opts.dir });
+  }
+  execFileSync('git', ['branch', '-D', head.branch], { cwd: opts.dir });
+  return { ...head, branch: workBranch };
+}
 
 /**
  * A deterministic snapshot of every path under `root` (relative path, kind,
@@ -727,7 +751,7 @@ describe('admission.ts — attrSha is admission-time mother HEAD', () => {
     execFileSync('git', ['commit', '-qm', 'author HO-0001'], { cwd: repoRoot });
 
     const originalBranch = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: repoRoot }).toString().trim();
-    execFileSync('git', ['checkout', '-q', '-b', 'dispatch/HO-0001'], { cwd: repoRoot });
+    execFileSync('git', ['checkout', '-q', '-b', 'dispatch/WK-9003'], { cwd: repoRoot });
     await writeFile(join(repoRoot, 'HO-0001.delivered'), 'delivered\n', 'utf8');
     execFileSync('git', ['add', '-A'], { cwd: repoRoot });
     execFileSync('git', ['commit', '-qm', 'dispatch: HO-0001'], { cwd: repoRoot });
@@ -741,7 +765,7 @@ describe('admission.ts — attrSha is admission-time mother HEAD', () => {
     const headSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot }).toString().trim();
     expect(headSha).not.toBe(branchSha);
 
-    const result = await checkAdmission(makeSliceHandoff({ base_ref: 'dispatch/HO-0001' }), repoRoot);
+    const result = await checkAdmission(makeSliceHandoff({ base_ref: 'dispatch/WK-9003' }), repoRoot);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.data.baseSha).toBe(branchSha);
@@ -1119,23 +1143,6 @@ ${slicesSection()}`, 'utf8');
     expect(result.error).toBe('SLICE_NOT_READY');
     expect((result.detail as { reason: string }).reason).toBe('not_on_chain_end');
     expect((result.detail as { chain_end: string }).chain_end).toBe(head.branch);
-  });
-
-  it("one whose base_ref names an older chain member refuses the same", async () => {
-    const first = await makeDeliveredHead({ dir: repo, hoId: 'HO-0001', workItem: WK, slice: SLICE_ID });
-    const second = await makeDeliveredHead({ dir: repo, hoId: 'HO-0002', workItem: WK, slice: SLICE_ID, fromRef: first.branch });
-    const result = await checkAdmission(chainHandoff({ id: 'HO-9401', base_ref: first.branch }), repo);
-    expect(result.ok).toBe(false);
-    if (result.ok) return;
-    expect(result.error).toBe('SLICE_NOT_READY');
-    expect((result.detail as { reason: string }).reason).toBe('not_on_chain_end');
-    expect((result.detail as { chain_end: string }).chain_end).toBe(second.branch);
-  });
-
-  it('the chain end\'s own handoff dispatched again (its own branch exists) is admitted', async () => {
-    await makeDeliveredHead({ dir: repo, hoId: 'HO-9401', workItem: WK, slice: SLICE_ID });
-    const result = await checkAdmission(chainHandoff({ id: 'HO-9401', base_ref: null, base_sha: headSha() }), repo);
-    expect(result.ok).toBe(true);
   });
 
   it('a code_review handoff is not checked', async () => {

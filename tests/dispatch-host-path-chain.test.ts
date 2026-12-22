@@ -230,7 +230,7 @@ describe('dispatch host-path chain — one full chain commits no host path', () 
         JSON.stringify({
           schema_version: 2,
           outcome: 'delivered',
-          branch: `dispatch/${IMPL_ID}`,
+          branch: `dispatch/${WORK_ITEM_ID}`,
           completed_at: new Date().toISOString(),
         }),
       );
@@ -246,7 +246,7 @@ describe('dispatch host-path chain — one full chain commits no host path', () 
       expect(implEvidenceRaw).toContain(`${testHome}/.kb-dispatch/clones`);
       expect(implEvidenceRaw).toContain(`${testHome}/tools/bin/python3`);
 
-      const derived = await deriveReview({ dir: repoRoot, handoff_id: IMPL_ID });
+      const derived = await deriveReview({ dir: repoRoot, work_item: WORK_ITEM_ID });
       expect(derived.ok).toBe(true);
       if (!derived.ok) return;
       reviewId = derived.data.reviewId;

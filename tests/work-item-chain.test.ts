@@ -370,6 +370,29 @@ describe('mergedSliceDeliveries', () => {
   });
 });
 
+/** Commits a marker file onto `dispatch/<workItem>` (one branch per work item), creating it from `fromRef` the first time, or extending its current tip otherwise. Returns the new tip sha. */
+function cutOntoWorkItemBranch(dir: string, workItem: string, hoId: string, fromRef: string): string {
+  const current = git(dir, 'rev-parse', '--abbrev-ref', 'HEAD');
+  const branch = `dispatch/${workItem}`;
+  let exists = true;
+  try {
+    execFileSync('git', ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], { cwd: dir, stdio: 'ignore' });
+  } catch {
+    exists = false;
+  }
+  if (exists) {
+    git(dir, 'checkout', '-q', branch);
+  } else {
+    git(dir, 'checkout', '-q', '-b', branch, fromRef);
+  }
+  execFileSync('bash', ['-c', `echo delivered > ${JSON.stringify(`${hoId}.delivered`)}`], { cwd: dir });
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-q', '-m', `dispatch: ${hoId}`);
+  const sha = git(dir, 'rev-parse', 'HEAD');
+  git(dir, 'checkout', '-q', current);
+  return sha;
+}
+
 describe('findWorkItemChainHead', () => {
   let repo: string;
 
@@ -394,42 +417,47 @@ describe('findWorkItemChainHead', () => {
     }
   });
 
-  it('a two-member chain gives the newer handoff', async () => {
+  it('an unmerged branch gives its tip sha and the newest commit\'s handoff id', async () => {
     await setup();
     try {
       await writeHandoff(repo, 'HO-0001', { workItem: WK });
       git(repo, 'add', '-A');
       git(repo, 'commit', '-q', '-m', 'author HO-0001');
-      cutDeliveryBranch(repo, 'HO-0001', 'HEAD');
+      cutOntoWorkItemBranch(repo, WK, 'HO-0001', 'HEAD');
 
       await writeHandoff(repo, 'HO-0002', { workItem: WK });
       git(repo, 'add', '-A');
       git(repo, 'commit', '-q', '-m', 'author HO-0002');
-      const sha2 = cutDeliveryBranch(repo, 'HO-0002', 'dispatch/HO-0001');
+      const sha2 = cutOntoWorkItemBranch(repo, WK, 'HO-0002', `dispatch/${WK}`);
 
       const result = await findWorkItemChainHead(repo, WK);
       expect(result.ok).toBe(true);
       if (!result.ok) return;
-      expect(result.data).toEqual({ hoId: 'HO-0002', branch: 'dispatch/HO-0002', sha: sha2 });
+      expect(result.data).toEqual({ hoId: 'HO-0002', branch: `dispatch/${WK}`, sha: sha2 });
     } finally {
       await teardown();
     }
   });
 
-  it('a branch of another work item, a branch whose handoff is code_review, and a branch with no handoff file are skipped', async () => {
+  it('a branch whose handoff id has five digits (past HO-9999) is found as the tip', async () => {
     await setup();
     try {
-      await writeHandoff(repo, 'HO-0001', { workItem: 'WK-9999' });
-      git(repo, 'add', '-A');
-      git(repo, 'commit', '-q', '-m', 'author HO-0001');
-      cutDeliveryBranch(repo, 'HO-0001', 'HEAD');
+      const sha = cutOntoWorkItemBranch(repo, WK, 'HO-10006', 'HEAD');
 
-      await writeHandoff(repo, 'HO-0002', { workItem: WK, mode: 'code_review' });
-      git(repo, 'add', '-A');
-      git(repo, 'commit', '-q', '-m', 'author HO-0002');
-      cutDeliveryBranch(repo, 'HO-0002', 'HEAD');
+      const result = await findWorkItemChainHead(repo, WK);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.data).toEqual({ hoId: 'HO-10006', branch: `dispatch/${WK}`, sha });
+    } finally {
+      await teardown();
+    }
+  });
 
-      cutDeliveryBranch(repo, 'HO-0003', 'HEAD');
+  it('a branch whose commits are all reachable from HEAD counts as no branch', async () => {
+    await setup();
+    try {
+      cutOntoWorkItemBranch(repo, WK, 'HO-0001', 'HEAD');
+      git(repo, 'merge', '--ff-only', `dispatch/${WK}`);
 
       const result = await findWorkItemChainHead(repo, WK);
       expect(result.ok).toBe(true);
@@ -440,69 +468,21 @@ describe('findWorkItemChainHead', () => {
     }
   });
 
-  it('two branches of the same work item that do not contain each other refuse SLICE_NOT_READY and the message names both', async () => {
+  it('a tip commit whose subject is not a dispatch delivery fails BAD_RECORD', async () => {
     await setup();
     try {
-      await writeHandoff(repo, 'HO-0001', { workItem: WK });
+      const current = git(repo, 'rev-parse', '--abbrev-ref', 'HEAD');
+      git(repo, 'checkout', '-q', '-b', `dispatch/${WK}`);
+      await writeFile(join(repo, 'marker.txt'), 'x\n', 'utf-8');
       git(repo, 'add', '-A');
-      git(repo, 'commit', '-q', '-m', 'author HO-0001');
-      cutDeliveryBranch(repo, 'HO-0001', 'HEAD');
-
-      await writeHandoff(repo, 'HO-0002', { workItem: WK });
-      git(repo, 'add', '-A');
-      git(repo, 'commit', '-q', '-m', 'author HO-0002');
-      cutDeliveryBranch(repo, 'HO-0002', 'HEAD');
+      git(repo, 'commit', '-q', '-m', 'not a delivery');
+      git(repo, 'checkout', '-q', current);
 
       const result = await findWorkItemChainHead(repo, WK);
       expect(result.ok).toBe(false);
       if (result.ok) return;
-      expect(result.error).toBe('SLICE_NOT_READY');
-      expect(result.message).toContain('dispatch/HO-0001');
-      expect(result.message).toContain('dispatch/HO-0002');
-      expect(result.message).toContain('abandon-delivery');
-      expect(result.message).not.toContain('git branch -D');
-      expect((result.detail as { reason: string }).reason).toBe('two_chain_heads');
-    } finally {
-      await teardown();
-    }
-  });
-
-  it('excludeHoId skips that branch as if it did not exist, turning two ends into one', async () => {
-    await setup();
-    try {
-      await writeHandoff(repo, 'HO-0001', { workItem: WK });
-      git(repo, 'add', '-A');
-      git(repo, 'commit', '-q', '-m', 'author HO-0001');
-      cutDeliveryBranch(repo, 'HO-0001', 'HEAD');
-
-      await writeHandoff(repo, 'HO-0002', { workItem: WK });
-      git(repo, 'add', '-A');
-      git(repo, 'commit', '-q', '-m', 'author HO-0002');
-      const sha2 = cutDeliveryBranch(repo, 'HO-0002', 'HEAD');
-
-      const excluded = await findWorkItemChainHead(repo, WK, 'HO-0001');
-      expect(excluded.ok).toBe(true);
-      if (!excluded.ok) return;
-      expect(excluded.data).toEqual({ hoId: 'HO-0002', branch: 'dispatch/HO-0002', sha: sha2 });
-    } finally {
-      await teardown();
-    }
-  });
-
-  it('a branch whose handoff id has five digits (past HO-9999) is found as the chain head; a three-digit id is skipped', async () => {
-    await setup();
-    try {
-      cutDeliveryBranch(repo, 'HO-006', 'HEAD');
-
-      await writeHandoff(repo, 'HO-10006', { workItem: WK });
-      git(repo, 'add', '-A');
-      git(repo, 'commit', '-q', '-m', 'author HO-10006');
-      const sha = cutDeliveryBranch(repo, 'HO-10006', 'HEAD');
-
-      const result = await findWorkItemChainHead(repo, WK);
-      expect(result.ok).toBe(true);
-      if (!result.ok) return;
-      expect(result.data).toEqual({ hoId: 'HO-10006', branch: 'dispatch/HO-10006', sha });
+      expect(result.error).toBe('BAD_RECORD');
+      expect(result.message).toContain(`dispatch/${WK}`);
     } finally {
       await teardown();
     }

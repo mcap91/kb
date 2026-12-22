@@ -2323,36 +2323,58 @@ describe('pipeline.ts — salvage on every failed run end (mocked spawnIsolated,
   it('(f) a land CONFLICT stays an ok result and salvages the clone before removing it (no resume: the next base differs)', async () => {
     const repoRoot = await setupTimeoutRepo();
     stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
-    const base = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot }).toString().trim();
-    const indexPath = join(repoRoot, '.git', 'tmp-conflict-index');
-    const indexEnv = { ...process.env, GIT_INDEX_FILE: indexPath };
-    execFileSync('git', ['read-tree', base], { cwd: repoRoot, env: indexEnv });
-    const blobSha = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: repoRoot, input: 'export const other = 1;\n' })
-      .toString()
-      .trim();
-    execFileSync('git', ['update-index', '--add', '--cacheinfo', `100644,${blobSha},src/other.ts`], { cwd: repoRoot, env: indexEnv });
-    const tree = execFileSync('git', ['write-tree'], { cwd: repoRoot, env: indexEnv }).toString().trim();
-    unlinkSync(indexPath);
-    const commitEnv = {
-      ...process.env,
-      GIT_AUTHOR_NAME: 'kb-dispatch-test',
-      GIT_AUTHOR_EMAIL: 'test@example.com',
-      GIT_COMMITTER_NAME: 'kb-dispatch-test',
-      GIT_COMMITTER_EMAIL: 'test@example.com',
-      GIT_AUTHOR_DATE: '1700002000 +0000',
-      GIT_COMMITTER_DATE: '1700002000 +0000',
-    };
-    const preExistingCommit = execFileSync(
-      'git',
-      ['commit-tree', tree, '-p', base, '-m', 'pre-existing dispatch commit'],
-      { cwd: repoRoot, env: commitEnv },
-    )
-      .toString()
-      .trim();
-    execFileSync('git', ['update-ref', 'refs/heads/dispatch/HO-TIMEOUT', preExistingCommit], { cwd: repoRoot });
-
+    // One branch per work item means admission itself refuses a handoff whose base_ref does not
+    // name an already-unmerged dispatch/<work item> branch — so the race this test needs (the
+    // branch moves AFTER admission reads its base, BEFORE the land) can no longer be staged before
+    // the run starts; it is staged inside the worker mock instead, which fires after admission.
     const removeCloneSpy = vi.spyOn(cloneModule, 'removeClone');
-    const { getClonePath } = mockSpawnIsolatedForSalvageEnd({});
+    let capturedClonePath: string | undefined;
+    vi.spyOn(spawnIsolatedModule, 'spawnIsolated').mockImplementation(async (plan, spawnOpts) => {
+      capturedClonePath = plan.cwd;
+      const base = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot }).toString().trim();
+      const indexPath = join(repoRoot, '.git', 'tmp-conflict-index');
+      const indexEnv = { ...process.env, GIT_INDEX_FILE: indexPath };
+      execFileSync('git', ['read-tree', base], { cwd: repoRoot, env: indexEnv });
+      const blobSha = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: repoRoot, input: 'export const other = 1;\n' })
+        .toString()
+        .trim();
+      execFileSync('git', ['update-index', '--add', '--cacheinfo', `100644,${blobSha},src/other.ts`], { cwd: repoRoot, env: indexEnv });
+      const tree = execFileSync('git', ['write-tree'], { cwd: repoRoot, env: indexEnv }).toString().trim();
+      unlinkSync(indexPath);
+      const commitEnv = {
+        ...process.env,
+        GIT_AUTHOR_NAME: 'kb-dispatch-test',
+        GIT_AUTHOR_EMAIL: 'test@example.com',
+        GIT_COMMITTER_NAME: 'kb-dispatch-test',
+        GIT_COMMITTER_EMAIL: 'test@example.com',
+        GIT_AUTHOR_DATE: '1700002000 +0000',
+        GIT_COMMITTER_DATE: '1700002000 +0000',
+      };
+      const racingCommit = execFileSync(
+        'git',
+        ['commit-tree', tree, '-p', base, '-m', 'a race landed on the branch while this run was in flight'],
+        { cwd: repoRoot, env: commitEnv },
+      )
+        .toString()
+        .trim();
+      execFileSync('git', ['update-ref', 'refs/heads/dispatch/WK-9244', racingCommit], { cwd: repoRoot });
+
+      await mkdir(join(plan.cwd, 'src'), { recursive: true });
+      await writeFile(join(plan.cwd, 'src', 'partial.ts'), 'export const partial = 1;\n', 'utf8');
+      if (spawnOpts?.stdoutLogPath) {
+        await writeFile(spawnOpts.stdoutLogPath, FAKE_CLAUDE_JSON, 'utf8');
+      }
+      return dispatchOk({
+        stdout: '',
+        stderr: '',
+        exitCode: 0,
+        signal: null as never,
+        truncated: false,
+        timedOut: false,
+        streamDrainTimedOut: false,
+      });
+    });
+    const getClonePath = (): string | undefined => capturedClonePath;
     try {
       const result = await runDispatch({
         dir: repoRoot,
@@ -3593,6 +3615,7 @@ describe('pipeline.ts — recovery of kept clones (mocked spawnIsolated, fixed r
     parentSha: string,
     files: Record<string, string>,
     committerDate = '1700000000 +0000',
+    message = 'test commit',
   ): string {
     const indexPath = join(repoRoot, '.git', `tmp-recovery-index-${randomUUID()}`);
     const indexEnv = { ...process.env, GIT_INDEX_FILE: indexPath };
@@ -3617,7 +3640,7 @@ describe('pipeline.ts — recovery of kept clones (mocked spawnIsolated, fixed r
       GIT_AUTHOR_DATE: committerDate,
       GIT_COMMITTER_DATE: committerDate,
     };
-    const commit = execFileSync('git', ['commit-tree', tree, '-p', parentSha, '-m', 'test commit'], {
+    const commit = execFileSync('git', ['commit-tree', tree, '-p', parentSha, '-m', message], {
       cwd: repoRoot,
       env: commitEnv,
     })
@@ -3935,7 +3958,7 @@ describe('pipeline.ts — recovery of kept clones (mocked spawnIsolated, fixed r
     }
   });
 
-  it('(i): skips a run with worker_exit_confirmed: false, a delivered run, and a run superseded by an existing dispatch/<handoff id>', async () => {
+  it('(i): skips a run with worker_exit_confirmed: false, a delivered run, and a run superseded by an existing dispatch/<work item>', async () => {
     const RUN7 = 'RUN-00000000-0000-4000-8000-0000000000e8'; // worker_exit_confirmed: false
     const RUN8 = 'RUN-00000000-0000-4000-8000-0000000000e9'; // delivered
     const RUN9 = 'RUN-00000000-0000-4000-8000-0000000000ea'; // superseded
@@ -3987,9 +4010,18 @@ describe('pipeline.ts — recovery of kept clones (mocked spawnIsolated, fixed r
     };
     await writeEarlierRunState(repoRoot, RUN8, run8StateBefore);
 
-    // superseded: the kept clone's own HEAD equals the parent of an existing dispatch/<handoff id>.
+    // superseded: the kept clone's own HEAD equals the parent of an existing dispatch/<work item>.
     const run9ClonePath = await makeKeptClone(RUN9, repoRoot, baseSha, {});
-    createCommitOnRef(repoRoot, 'refs/heads/dispatch/HO-TIMEOUT', baseSha, { 'README.md': 'delivered content\n' });
+    createCommitOnRef(repoRoot, 'refs/heads/dispatch/WK-9244', baseSha, { 'README.md': 'delivered content\n' }, '1700000000 +0000', 'dispatch: HO-9999');
+    // dispatch/WK-9244 is now a real unmerged chain end, so THIS run's own admission needs a
+    // matching base_ref to be let through at all (one branch per work item gates every handoff of
+    // it, this run's own re-dispatch of HO-TIMEOUT included) — its own delivery outcome stays
+    // irrelevant to this test, only the (i)-skipped recovery candidates above are under test.
+    await writeFile(
+      join(repoRoot, 'wiki', 'handoffs', 'HO-TIMEOUT.md'),
+      (await readFile(join(repoRoot, 'wiki', 'handoffs', 'HO-TIMEOUT.md'), 'utf8')).replace('base_ref: null\n', 'base_ref: dispatch/WK-9244\n'),
+      'utf8',
+    );
     const run9StateBefore = {
       schema_version: 2,
       run_id: RUN9,
@@ -4034,6 +4066,7 @@ describe('pipeline.ts — recovery of kept clones (mocked spawnIsolated, fixed r
         preflight: false,
         runId: THIS_RUN,
       });
+      if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
       expect(result.ok).toBe(true);
 
       const run7After = await readEarlierRunState(repoRoot, RUN7);

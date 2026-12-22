@@ -1435,6 +1435,7 @@ describe('delivery.ts — stage -> check -> land over one tree', () => {
         baseSha: fixture.baseSha,
         attrSha: fixture.baseSha,
         tree: run.stage.tree,
+        branch: `dispatch/${handoffId}`,
       });
       const first = await execBash({ scriptContent: landScript.scriptContent, timeoutMs: 120_000 });
       expect(first.ok).toBe(true);
@@ -1468,6 +1469,7 @@ describe('delivery.ts — stage -> check -> land over one tree', () => {
         baseSha: fixture.baseSha,
         attrSha: fixture.baseSha,
         tree: run2.stage.tree,
+        branch: `dispatch/${handoffId}`,
       });
       const third = await execBash({ scriptContent: conflictScript.scriptContent, timeoutMs: 120_000 });
       expect(third.ok).toBe(true);
@@ -1712,6 +1714,7 @@ describe('delivery.ts — stage/land/quarantine script text', () => {
       baseSha: sha,
       attrSha: attr,
       tree: sha,
+      branch: 'dispatch/HO-0002',
     });
     expect(scriptName).toBe('dispatch-land.sh');
     expect(scriptContent).toContain(`'--attr-source=${attr}'`);
@@ -1780,6 +1783,7 @@ describe('delivery.ts — stage keeps worker-created zero-byte files', () => {
         baseSha: fixture.baseSha,
         attrSha: fixture.baseSha,
         tree: run.stage.tree,
+        branch: 'dispatch/HO-ZERO',
       });
       const res = await execBash({ scriptContent: script.scriptContent, timeoutMs: 120_000 });
       expect(res.ok).toBe(true);
@@ -1844,6 +1848,7 @@ describe('delivery.ts — a diff that deletes marker-looking lines still deliver
         baseSha: fixture.baseSha,
         attrSha: fixture.baseSha,
         tree: run.stage.tree,
+        branch: 'dispatch/HO-MARKER',
       });
       const res = await execBash({ scriptContent: script.scriptContent, timeoutMs: 120_000 });
       expect(res.ok).toBe(true);

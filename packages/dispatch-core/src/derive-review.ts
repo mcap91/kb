@@ -26,7 +26,7 @@
  * `initiative` line.
  *
  * WK-0270 Slice 2 (Specification 1, 2, 5, and the multi-member half of 4):
- * the chain is walked as `HEAD..dispatch/<handoff_id>` in the mother
+ * the chain is walked as `HEAD..dispatch/<work item>` in the mother
  * checkout — exactly the range `merge-delivery` ships (`walkChain`). Every
  * member's `wiki/handoffs/<HO-id>.md` is read from disk, never from a
  * commit's git tree: the wiki layer is live-bound (DEC-0039), not
@@ -62,7 +62,7 @@ import type { DispatchResult } from './errors.js';
 import { ok, fail } from './errors.js';
 import { evidenceForDelivery, renderValidationEvidence, summarizeValidation, validationEvidencePath, type HostValidationSummary } from './host-validation.js';
 import { loadValidationRegistry } from './repo-config.js';
-import { DISPATCH_COMMIT_SUBJECT, latestDeliveredRun, refuseConflictsWithHead, undeliveredSlices, walkChain, type ChainMember } from './work-item-chain.js';
+import { DISPATCH_COMMIT_SUBJECT, findWorkItemChainHead, latestDeliveredRun, refuseConflictsWithHead, undeliveredSlices, walkChain, type ChainMember } from './work-item-chain.js';
 
 const execFile = promisify(execFileCb);
 
@@ -236,7 +236,7 @@ async function buildFilteredReadFirst(
 }
 export interface DeriveReviewOpts {
   dir: string;
-  handoff_id: string;
+  work_item: string;
 }
 
 export interface DeriveReviewResult {
@@ -261,7 +261,19 @@ export interface DeriveReviewResult {
 
 export async function deriveReview(opts: DeriveReviewOpts): Promise<DispatchResult<DeriveReviewResult>> {
   const targetDir = resolve(opts.dir);
-  const implementRelativePath = `wiki/handoffs/${opts.handoff_id}.md`;
+
+  const head = await findWorkItemChainHead(targetDir, opts.work_item);
+  if (!head.ok) return head;
+  if (head.data === null) {
+    return fail(
+      'BAD_RECORD',
+      `${opts.work_item} has nothing unmerged to review: no implement delivery of this work item is still unmerged.`,
+    );
+  }
+  const deliveryBranch = head.data.branch;
+  const deliverySha = head.data.sha;
+
+  const implementRelativePath = `wiki/handoffs/${head.data.hoId}.md`;
   const implementPath = join(targetDir, implementRelativePath);
 
   try {
@@ -298,22 +310,14 @@ export async function deriveReview(opts: DeriveReviewOpts): Promise<DispatchResu
     );
   }
 
-  const deliveryBranch = `dispatch/${implement.id}`;
-  let deliverySha: string;
-  try {
-    const { stdout } = await execFile('git', ['rev-parse', '--verify', `refs/heads/${deliveryBranch}^{commit}`], { cwd: targetDir });
-    deliverySha = stdout.trim();
-  } catch (err) {
-    return fail('BAD_RECORD', `Delivery branch ${deliveryBranch} does not exist in ${targetDir}.`, err);
-  }
-
-  // WK-0270 Specification 1: the chain is HEAD..deliveryBranch — exactly what merge-delivery ships.
-  const chainResult = await walkChain(targetDir, deliveryBranch, implement.id);
+  // WK-0270 Specification 1 / WK-0461 s2: the chain is HEAD..deliveryBranch (dispatch/<work item>)
+  // — exactly what merge-delivery ships.
+  const chainResult = await walkChain(targetDir, deliveryBranch);
   if (!chainResult.ok) return chainResult;
   const { membersNewestFirst, rangeBase } = chainResult.data;
   const membersOldestFirst = [...membersNewestFirst].reverse();
 
-  const conflictCheck = await refuseConflictsWithHead(targetDir, deliveryBranch, `A review of ${implement.id}`);
+  const conflictCheck = await refuseConflictsWithHead(targetDir, deliveryBranch, `A review of ${opts.work_item}`);
   if (!conflictCheck.ok) return conflictCheck;
 
   // A review covers the whole work item: every slice row must have a delivery in the chain first.

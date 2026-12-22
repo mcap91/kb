@@ -31,7 +31,6 @@ import { resolveModelFromConfig, resolveModelByMode, resolveModelInferBackend } 
 import { getRunDir } from './paths.js';
 import { isAlive, isRunActive } from './run-state.js';
 import { acquireLock, releaseLockIfOwned } from './file-lock.js';
-import { findWorkItemChainHead } from './work-item-chain.js';
 
 // Re-exported: pipeline.ts imports isRunActive from this module.
 export { isRunActive };
@@ -580,17 +579,17 @@ async function resolveWorkItemSlice(
 }
 
 /**
- * The `mode: code_review` form: finds `work_item`'s own chain end (`findWorkItemChainHead`), hands its
- * id to `deriveReview` (unchanged — the whole-chain/fix-up split, the range, the evidence and the
- * `SLICES_UNDELIVERED`/`SLICE_NOT_READY`/already-covered refusals all stay its own, with the same
- * codes), then starts the review handoff it writes, the same way the `work_item` slice/fix-up form starts
- * the handoff it writes. No `work_item` is refused `MISSING_FIELD`, naming `work_item`; any of
- * `REVIEW_FORM_FORBIDDEN_FIELDS` given is refused `INVALID_HANDOFF`, naming every one given.
+ * The `mode: code_review` form: hands `work_item` straight to `deriveReview`, which finds the work
+ * item's own chain end itself (`findWorkItemChainHead`) and reviews `HEAD..dispatch/<work item>`
+ * (the whole-chain/fix-up split, the range, the evidence and the
+ * `SLICES_UNDELIVERED`/`SLICE_NOT_READY`/already-covered refusals all stay `deriveReview`'s own, with
+ * the same codes), then starts the review handoff it writes, the same way the `work_item` slice/fix-up
+ * form starts the handoff it writes. No `work_item` is refused `MISSING_FIELD`, naming `work_item`;
+ * any of `REVIEW_FORM_FORBIDDEN_FIELDS` given is refused `INVALID_HANDOFF`, naming every one given.
  *
- * No chain end at all (`findWorkItemChainHead` gives `null`) is refused `BAD_RECORD`, naming `work_item`
- * and saying it has nothing unmerged to review; two chain ends come back as `findWorkItemChainHead`'s
- * own `SLICE_NOT_READY`/`two_chain_heads` refusal, unchanged. A refusal from the launch step removes
- * the review handoff `deriveReview` wrote; `allocate` can hand its id out again.
+ * No chain end at all is `deriveReview`'s own `BAD_RECORD` refusal, naming `work_item` and saying it
+ * has nothing unmerged to review. A refusal from the launch step removes the review handoff
+ * `deriveReview` wrote; `allocate` can hand its id out again.
  */
 async function dispatchCodeReview(opts: DispatchCallOpts): Promise<DispatchResult<DispatchOutcome>> {
   if (opts.work_item === undefined) {
@@ -606,18 +605,7 @@ async function dispatchCodeReview(opts: DispatchCallOpts): Promise<DispatchResul
     );
   }
 
-  const targetDir = resolve(opts.dir);
-
-  const head = await findWorkItemChainHead(targetDir, opts.work_item);
-  if (!head.ok) return head;
-  if (head.data === null) {
-    return fail(
-      'BAD_RECORD',
-      `${opts.work_item} has nothing unmerged to review: no implement delivery of this work item is still unmerged.`,
-    );
-  }
-
-  const derived = await deriveReview({ dir: opts.dir, handoff_id: head.data.hoId });
+  const derived = await deriveReview({ dir: opts.dir, work_item: opts.work_item });
   if (!derived.ok) return derived;
 
   const launch = opts.launch ?? launchDispatchBackground;
@@ -739,8 +727,8 @@ async function dispatchJob(opts: DispatchCallOpts & { mode: JobMode }): Promise<
  * chain-end lookup of its own: `createHandoff` (`resolveSliceOpts`) finds the chain end
  * itself and is the only place that does. A blank `fixup_context` is refused
  * `MISSING_FIELD`, naming the input, before the call. Every other fix-up refusal
- * (`FIXUP_LIMIT`, `SLICE_NOT_READY` — `conflicts_with_head`, `two_chain_heads` — and the
- * rest) comes from `createHandoff` itself.
+ * (`FIXUP_LIMIT`, `SLICE_NOT_READY` — `conflicts_with_head` and the rest) comes from
+ * `createHandoff` itself.
  *
  * No refused call leaves a handoff file behind: a refusal from the launch step (an unknown
  * model, an active run, admission) removes the file the earlier `createHandoff` call wrote;

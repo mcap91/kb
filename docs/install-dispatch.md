@@ -190,7 +190,7 @@ terminal status:
 npm run dispatch -- wait-for-run --dir "$MY_REPO" --run-id RUN-<uuid>
 ```
 
-For `implement` mode, a successful run lands a scope-checked commit onto `refs/heads/dispatch/HO-XXXX`
+For `implement` mode, a successful run lands a scope-checked commit onto `refs/heads/dispatch/<work item>`
 and writes the result to `wiki/handoffs/HO-XXXX.response.md` (both auto-committed). Advisory modes
 (`code_review`/`redteam`/`research`/`explore_code`) never deliver a commit — the worker's response is the deliverable.
 

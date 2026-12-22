@@ -190,12 +190,12 @@ describe('a fix-up generated through the slice path', () => {
     const original = await createHandoff({ dir: repo, work_item: WK, slice: SLICE_ID });
     if (!original.ok) throw new Error(original.message);
     commitAll(repo, 'original handoff');
-    // dispatch/HO-0001 must be a REAL unmerged chain head (a bare branch cut
-    // at HEAD, with no delivery commit of its own, is merged into HEAD by construction and
-    // so is not a chain head at all) — cut it with its own `dispatch: HO-0001` commit ahead
+    // dispatch/WK-9300 (the work item's one branch) must be a REAL unmerged chain head (a bare
+    // branch cut at HEAD, with no delivery commit of its own, is merged into HEAD by construction
+    // and so is not a chain head at all) — cut it with its own `dispatch: HO-0001` commit ahead
     // of the current branch, then return to it.
     const originalBranch = git(repo, 'rev-parse', '--abbrev-ref', 'HEAD');
-    git(repo, 'checkout', '-b', 'dispatch/HO-0001');
+    git(repo, 'checkout', '-b', `dispatch/${WK}`);
     await writeFile(join(repo, 'HO-0001.delivered'), 'delivered\n');
     commitAll(repo, 'dispatch: HO-0001');
     git(repo, 'checkout', originalBranch);
@@ -219,7 +219,7 @@ describe('a fix-up generated through the slice path', () => {
       mode: 'implement',
       work_item: WK,
       slice: SLICE_ID,
-      base_ref: 'dispatch/HO-0001',
+      base_ref: `dispatch/${WK}`,
       fixup_context: 'F1: the parser drops digits',
       write_scope: ['src/app.ts'],
     });

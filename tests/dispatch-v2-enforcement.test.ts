@@ -454,6 +454,7 @@ directly against a real temp git repo and a real WSL2 clone.
           baseSha,
           attrSha: baseSha,
           tree: stageRun.stage.tree,
+          branch: `dispatch/${handoffId}`,
         });
         const landExec = await runWsl(runDir, landScript.scriptContent, landScript.scriptName);
         expect(landExec.exitCode).toBe(0);
@@ -493,6 +494,7 @@ directly against a real temp git repo and a real WSL2 clone.
           baseSha,
           attrSha: baseSha,
           tree: stageRun.stage.tree,
+          branch: `dispatch/${handoffId}`,
         });
         const landExec = await runWsl(runDir, landScript.scriptContent, `${landScript.scriptName}-redeliver`);
         expect(landExec.exitCode).toBe(0);
@@ -528,6 +530,7 @@ directly against a real temp git repo and a real WSL2 clone.
           baseSha,
           attrSha: baseSha,
           tree: stageRun.stage.tree,
+          branch: `dispatch/${handoffId}`,
         });
         const landExec = await runWsl(runDir, landScript.scriptContent, `${landScript.scriptName}-conflict`);
         expect(landExec.exitCode).toBe(0);

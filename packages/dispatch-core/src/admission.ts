@@ -877,18 +877,18 @@ export async function checkWorkItemExists(
 
 /**
  * v2 one-chain-per-work-item gate, extending the work-item-existence gate:
- * an `implement`-mode HO must be built on its work item's current chain end — the
- * unmerged `dispatch/` branch `findWorkItemChainHead` returns, excluding this handoff's
- * own branch — and no other implement handoff of the same work item may be actively
- * running. Non-implement modes skip this entirely (`ok(null)`).
+ * an `implement`-mode HO must be built on its work item's current chain end —
+ * `dispatch/<work item>` when that branch is unmerged, else `HEAD` (no `base_ref`) —
+ * and no other implement handoff of the same work item may be actively running.
+ * Non-implement modes skip this entirely (`ok(null)`).
  */
 export async function checkWorkItemChain(handoff: Handoff, repoRoot: string): Promise<DispatchResult<null>> {
   if (handoff.mode !== 'implement') return ok(null);
 
-  const head = await findWorkItemChainHead(repoRoot, handoff.work_item!, handoff.id);
+  const head = await findWorkItemChainHead(repoRoot, handoff.work_item!);
   if (!head.ok) return head;
 
-  const chainEnd = head.data ? `dispatch/${head.data.hoId}` : null;
+  const chainEnd = head.data ? head.data.branch : null;
   const declaredBaseRef = handoff.base_ref === null || handoff.base_ref === '' ? null : handoff.base_ref;
 
   if (declaredBaseRef !== chainEnd) {

@@ -331,10 +331,10 @@ describe('WK-0272 full path — create/derive then dispatch with no manual commi
       `---\nhandoff_id: ${implement.data.handoffId}\noutcome: delivered\n---\n\n# Response\n`,
     );
     commitAll(repo, 'implement delivered');
-    // WK-0270 Specification 1: the chain is HEAD..dispatch/<id> — a real delivery commit ahead of
+    // WK-0270 Specification 1: the chain is HEAD..dispatch/<work item> — a real delivery commit ahead of
     // HEAD, subject "dispatch: HO-XXXX" (was a bare `git branch` at HEAD followed by commits that
     // advanced HEAD past it, which makes the range empty and invalid under the new chain walk).
-    const branch = `dispatch/${implement.data.handoffId}`;
+    const branch = 'dispatch/WK-9272';
     git(repo, 'checkout', '-b', branch);
     await writeFile(join(repo, 'src', 'app.ts'), 'export const v = 2;\n');
     commitAll(repo, `dispatch: ${implement.data.handoffId}`);
@@ -346,10 +346,10 @@ describe('WK-0272 full path — create/derive then dispatch with no manual commi
     await mkdir(runDir, { recursive: true });
     await writeFile(
       join(runDir, 'state.json'),
-      JSON.stringify({ schema_version: 2, status: 'delivered', outcome: 'delivered', branch: `dispatch/${implement.data.handoffId}`, completed_at: '2026-11-09T00:00:00.000Z' }),
+      JSON.stringify({ schema_version: 2, status: 'delivered', outcome: 'delivered', branch, completed_at: '2026-11-09T00:00:00.000Z' }),
     );
 
-    const derived = await deriveReview({ dir: repo, handoff_id: implement.data.handoffId });
+    const derived = await deriveReview({ dir: repo, work_item: 'WK-9272' });
     if (!derived.ok) throw new Error(derived.message);
     expect(git(repo, 'status', '--porcelain')).toContain(derived.data.reviewRelativePath);
 

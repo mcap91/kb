@@ -285,7 +285,7 @@ export interface DispatchResult2 {
   hostValidation?: HostValidationSummary;
   /**
    * The salvage attempted when the delivery outcome is `conflict` — a
-   * conflict's own commit never reaches `dispatch/<handoff id>`, so
+   * conflict's own commit never reaches the work item's branch, so
    * the clone's tree is salvaged the same way a watchdog kill does. Set only
    * on that outcome; `kept_clone` is set only when `status` is `failed`.
    */
@@ -387,8 +387,8 @@ export interface CancelHandle {
 /**
  * Stage the clone's uncommitted working tree through the same stage ->
  * check -> land protocol delivery.ts's implement branch uses, and land it on
- * `salvage/<handoffId>/<runId>` instead of `dispatch/<handoffId>` — never a
- * branch anything merges. Called only from the watchdog kill helper below,
+ * `salvage/<handoffId>/<runId>` instead of the work item's own branch —
+ * never a branch anything merges. Called only from the watchdog kill helper below,
  * before the clone is torn down: the worker cannot commit (`.git` is
  * read-only in the jail), so this is the only way a killed run's unfinished
  * work survives past clone removal. The gate is all-or-nothing, like
@@ -461,7 +461,7 @@ async function salvageClone(opts: {
     return { status: 'secret_in_diff', branch: null };
   }
 
-  // clean: land on the salvage branch, never dispatch/<handoffId>.
+  // clean: land on the salvage branch, never the work item's own branch.
   const branch = `salvage/${opts.handoffId}/${opts.runId}`;
   const landScript = buildLandScript({
     clonePath: opts.clonePath,
@@ -1128,62 +1128,29 @@ export async function findLatestMatchingSalvage(opts: {
 }
 
 /**
- * `has_delivery` when `dispatch/<hoId>` still exists (an unmerged delivery —
- * a merged one deletes its branch, so this reads `none` for it, same as a
- * handoff that never delivered: the parent test stays the only guard);
- * `abandoned` when no `dispatch/<hoId>` branch exists but at
- * least one `abandoned/<hoId>/` branch does (`abandon-delivery.ts`'s rename
- * target); else `none`.
- * shortcut: salvage and the start lock are keyed by work item and slice
- * through the handoff files, while runs and branches are still keyed by
- * handoff id; upgrade when one branch per work item is built, which removes
- * this lookup and the salvage branch family.
- * @internal pipeline.ts internal — exported only for direct unit testing.
- */
-export async function findHandoffDeliveryStatus(
-  dir: string,
-  hoId: string,
-): Promise<DispatchResult<'has_delivery' | 'abandoned' | 'none'>> {
-  const dispatchBranch = await spawnAndWait(
-    'git',
-    [...frozenGitArgs(), 'rev-parse', '--verify', '--quiet', `refs/heads/dispatch/${hoId}`],
-    { cwd: dir },
-  );
-  if (dispatchBranch.code === 0) return ok('has_delivery');
-
-  const abandoned = await spawnAndWait(
-    'git',
-    [...frozenGitArgs(), 'for-each-ref', '--format=%(refname)', `refs/heads/abandoned/${hoId}/`],
-    { cwd: dir },
-  );
-  if (abandoned.code !== 0) {
-    return fail('PIPELINE_FAILED', `Failed to list abandoned/${hoId}/ branches.`, abandoned);
-  }
-  return ok(abandoned.stdout.trim().length > 0 ? 'abandoned' : 'none');
-}
-
-/**
  * The cross-handoff fallback salvage lookup: run only when
  * the handoff being run has no matching salvage of its own and carries a
  * `work_item`/`slice`. Lists `refs/heads/salvage/` once (same ordering as
  * `findLatestMatchingSalvage`), takes the handoff id from each ref's second
  * path segment (leaving out `excludeHandoffId`, the handoff being run, whose
  * own salvage was already checked), and parses each distinct handoff id at
- * most once (`wiki/handoffs/<id>.md`, read live from disk, the model
- * `abandon-delivery.ts`'s `findContainingChainBranches` sets). A ref whose
+ * most once (`wiki/handoffs/<id>.md`, read live from disk). A ref whose
  * handoff does not parse is counted in `unparsedCount`, not named. A parsed
  * handoff that is not `mode: implement`, does not name `workItem`/`slice`, or
  * whose `fixup_context` blankness differs from `wantFixupBlank` is left out
  * silently — never listed as a skip, since it is not a candidate for this
- * run at all. Of the remaining candidates, newest first, each is checked in
- * this priority order — delivery, then abandoned, then parent, then
- * write_scope — and the first with none of those reasons is the match,
- * ending the scan; every candidate checked before it is recorded in
- * `skipped` with the first reason that applied. A candidate's write_scope
- * check runs against `writeScope` (the handoff being run's CURRENT
- * write_scope), the same rule `checkSalvageAgainstWriteScope` applies to the
- * handoff's own salvage — a candidate that fails it is skipped, never
- * refused, so a narrowed slice scope never blocks a later dispatch.
+ * run at all. Of the remaining candidates, newest first, each is checked
+ * against the parent, then write_scope, and the first with neither reason is
+ * the match, ending the scan; every candidate checked before it is recorded
+ * in `skipped` with the first reason that applied. Neither branch
+ * `findHandoffDeliveryStatus` used to read (a per-handoff `dispatch/` branch,
+ * an `abandoned/` branch) is made any more — one branch per work item means
+ * the parent test is the only guard now, as it already is for a merged
+ * handoff. A candidate's write_scope check runs against `writeScope` (the
+ * handoff being run's CURRENT write_scope), the same rule
+ * `checkSalvageAgainstWriteScope` applies to the handoff's own salvage — a
+ * candidate that fails it is skipped, never refused, so a narrowed slice
+ * scope never blocks a later dispatch.
  * shortcut: salvage and the start lock are keyed by work item and slice
  * through the handoff files, while runs and branches are still keyed by
  * handoff id; upgrade when one branch per work item is built, which removes
@@ -1214,7 +1181,6 @@ export async function findCrossHandoffSalvageMatch(opts: {
 
   const wantFixupBlank = (opts.fixupContext ?? '').trim() === '';
   const parseCache = new Map<string, Handoff | null>();
-  const deliveryStatusCache = new Map<string, 'has_delivery' | 'abandoned' | 'none'>();
 
   const skipped: SalvageSkip[] = [];
   let unparsedCount = 0;
@@ -1243,24 +1209,6 @@ export async function findCrossHandoffSalvageMatch(opts: {
     if (parsed.slice !== opts.slice) continue;
     const isFixupBlank = (parsed.fixup_context ?? '').trim() === '';
     if (isFixupBlank !== wantFixupBlank) continue;
-
-    let deliveryStatus: 'has_delivery' | 'abandoned' | 'none';
-    if (deliveryStatusCache.has(hoId)) {
-      deliveryStatus = deliveryStatusCache.get(hoId)!;
-    } else {
-      const statusResult = await findHandoffDeliveryStatus(opts.dir, hoId);
-      if (!statusResult.ok) return statusResult;
-      deliveryStatus = statusResult.data;
-      deliveryStatusCache.set(hoId, deliveryStatus);
-    }
-    if (deliveryStatus === 'has_delivery') {
-      skipped.push({ branch, reason: 'its handoff has a delivery' });
-      continue;
-    }
-    if (deliveryStatus === 'abandoned') {
-      skipped.push({ branch, reason: "its handoff's delivery was abandoned" });
-      continue;
-    }
 
     const parents = await spawnAndWait(
       'git',
@@ -1498,6 +1446,7 @@ async function writeRecoveredRunState(
 async function recoverOneKeptClone(opts: {
   dir: string;
   handoffId: string;
+  workItem: string;
   thisRunId: string;
   attrSha: string;
   writeScope: string[];
@@ -1505,7 +1454,7 @@ async function recoverOneKeptClone(opts: {
   candidate: RecoveryCandidate;
   scanListResult: DispatchResult<SecretValue[]>;
 }): Promise<void> {
-  const { dir, handoffId, thisRunId, attrSha, writeScope, verbose, candidate, scanListResult } = opts;
+  const { dir, handoffId, workItem, thisRunId, attrSha, writeScope, verbose, candidate, scanListResult } = opts;
 
   let state: Record<string, unknown>;
   try {
@@ -1541,7 +1490,7 @@ async function recoverOneKeptClone(opts: {
 
     const dispatchParent = await spawnAndWait(
       'git',
-      [...frozenGitArgs(), 'rev-parse', '--verify', `refs/heads/dispatch/${handoffId}^`],
+      [...frozenGitArgs(), 'rev-parse', '--verify', `refs/heads/dispatch/${workItem}^`],
       { cwd: dir },
     );
     if (dispatchParent.code === 0 && dispatchParent.stdout.trim() === cloneHead) {
@@ -1612,6 +1561,7 @@ async function recoverOneKeptClone(opts: {
 async function recoverKeptClones(opts: {
   dir: string;
   handoffId: string;
+  workItem: string;
   thisRunId: string;
   attrSha: string;
   writeScope: string[];
@@ -2498,6 +2448,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
     await recoverKeptClones({
       dir,
       handoffId: handoff.id,
+      workItem: handoff.work_item!,
       thisRunId: runId,
       attrSha: admission.data.attrSha,
       writeScope: handoff.write_scope,
@@ -3934,8 +3885,11 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
           delivery = { status: 'secret_in_diff', names: verdict.names, quarantinePath: quarantine.data };
         }
       } else {
-        // 18. Land exactly the checked tree.
+        // 18. Land exactly the checked tree — every implement handoff has a
+        // work_item (admission's checkWorkItemExists), so the one branch for
+        // the land is always dispatch/<work item>.
         logVerbose(verbose, 'landing the checked tree');
+        const workItemBranch = `dispatch/${handoff.work_item}`;
         const landScript = buildLandScript({
           clonePath,
           motherRepoWsl: dir,
@@ -3943,6 +3897,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
           baseSha: admission.data.baseSha,
           attrSha: admission.data.attrSha,
           tree: stage.tree,
+          branch: workItemBranch,
         });
         const landLimitMs = DELIVERY_STEP_TIMEOUT_SECONDS * 1000;
         const landExec = await execBash({
@@ -3964,7 +3919,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
         if (land.outcome.status === 'delivered') {
           delivery = {
             status: 'delivered',
-            branch: `dispatch/${handoff.id}`,
+            branch: workItemBranch,
             commitSha: land.outcome.commitSha,
             changedFiles: stage.changedFiles,
             ...(ignoredFiles ? { ignoredFiles } : {}),
@@ -3972,10 +3927,9 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
         } else if (land.outcome.status === 'idempotent') {
           delivery = { status: 'no_changes' };
         } else {
-          // A conflict's own commit never reaches
-          // `dispatch/<handoff id>` (the land script refused it), so the
-          // clone's tree salvages the same way a watchdog kill's does,
-          // before it is removed below.
+          // A conflict's own commit never reaches the work item's branch
+          // (the land script refused it), so the clone's tree salvages the
+          // same way a watchdog kill's does, before it is removed below.
           const conflictEndResult = await salvageAtRunEnd(salvageEndCtx);
           if (conflictEndResult.status !== undefined) {
             conflictSalvage = {

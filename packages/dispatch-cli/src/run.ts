@@ -136,9 +136,8 @@ Command Options:
                              --no-preflight and --verbose; --slice, --fixup-context, --vars, or a
                              grant given with it is refused INVALID_HANDOFF, naming every one given.
                              No --work-item is refused MISSING_FIELD, naming work_item. A work item with no
-                             unmerged delivery is refused BAD_RECORD, naming the work item; two
-                             chain ends are refused SLICE_NOT_READY (detail.reason
-                             two_chain_heads). The call waits for its own validation run
+                             unmerged delivery is refused BAD_RECORD, naming the work item.
+                             The call waits for its own validation run
                              (bounded by the registered commands' own timeout_ms) before the review handoff
                              is written and its run started; a successful result carries review:
                              { hostValidation, evidenceRelativePath, kind, range, earlierReviewId?,
