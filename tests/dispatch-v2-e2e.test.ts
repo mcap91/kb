@@ -1917,14 +1917,22 @@ describe('dispatch v2 e2e (fake-tier) — WK-0156 relay cleanup (mocked spawnIso
 
       // WK-0174: exec'd by its resolve-first ABSOLUTE path, not bare `codex`
       // — matched on the subcommand's own flag shape, not the CLI name.
+      // Old assertion (stale: encoded the path and `exec` as adjacent, before
+      // the web_search flag was inserted between them):
+      //   script.indexOf('exec "$PROMPT" --sandbox')
+      //   /'\/\S+' exec "\$PROMPT" --sandbox/
+      // New assertion: the web_search `-c` flag now sits between the quoted
+      // absolute path and the inner `exec` subcommand on every Codex run
+      // (this fixture's default handoff is mode=implement, web=false, so the
+      // flag here is always `-c 'web_search="disabled"'`).
       const promptIdx = script.indexOf('PROMPT=$(cat');
-      const workerIdx = script.indexOf('exec "$PROMPT" --sandbox');
+      const workerIdx = script.indexOf('-c \'web_search="disabled"\' exec "$PROMPT" --sandbox');
       const workerPidIdx = script.indexOf('WORKER_PID=$!');
       expect(promptIdx).toBeGreaterThan(-1);
       expect(workerIdx).toBeGreaterThan(promptIdx);
       expect(workerPidIdx).toBeGreaterThan(workerIdx);
       // Same leading-`exec `-stripped contract as the claude case above.
-      expect(script).toMatch(/'\/\S+' exec "\$PROMPT" --sandbox/);
+      expect(script).toMatch(/'\/\S+' -c 'web_search="disabled"' exec "\$PROMPT" --sandbox/);
     } finally {
       await rm(repoRoot, { recursive: true, force: true });
     }
@@ -2370,9 +2378,12 @@ describe('dispatch v2 e2e (fake-tier) — WK-0125 implement-mode constrained dec
 // its mode is "research" and its handoff carries web: true. Codex has no
 // settings.json allow/deny list (that's Claude's own mechanism, covered in
 // tests/dispatch-v2-claude-settings.test.ts); instead the exec line itself
-// turns Codex CLI 0.166.0's default-on live web search off explicitly via
-// `-c web_search=disabled`, in every combination except research+web:true,
-// which turns it on via `-c web_search=live`.
+// turns Codex CLI 0.166.0's default-on live web search off explicitly via a
+// `-c` flag placed between the quoted absolute codex path and the inner
+// `exec` subcommand — `-c 'web_search="disabled"'` in every combination
+// except research+web:true, which turns it on via `-c 'web_search="live"'`.
+// A captured run proved the flag must sit there, before `exec "$PROMPT"`,
+// not appended after the rest of the invocation's flags.
 // ---------------------------------------------------------------------------
 
 describe('dispatch v2 e2e (fake-tier) — Codex web_search config key (mocked spawnIsolated)', () => {
@@ -2387,7 +2398,7 @@ describe('dispatch v2 e2e (fake-tier) — Codex web_search config key (mocked sp
     'gpt-5.5': { available_on: ['codex-saas'], model_id: 'gpt-5.5' },
   };
 
-  it('research + web:true turns live web search on (-c web_search=live) — fails on the code at this slice\'s base', async () => {
+  it('research + web:true turns live web search on (-c \'web_search="live"\' exec "$PROMPT") — fails on the code at this slice\'s base', async () => {
     const repoRoot = await setupS3Repo({ backends: CODEX_BACKENDS, models: CODEX_MODELS, mode: 'research', web: true });
     const { getInnerScript } = mockSpawnIsolated(readFixtureFile('codex-exec-output-stream-json.jsonl'));
     stubToolchainProbes({ name: 'codex', path: '/usr/bin/codex' });
@@ -2403,8 +2414,14 @@ describe('dispatch v2 e2e (fake-tier) — Codex web_search config key (mocked sp
       if (!result.ok) return;
 
       const innerScript = getInnerScript();
-      expect(innerScript).toContain('-c web_search=live');
-      expect(innerScript).not.toContain('-c web_search=disabled');
+      expect(innerScript).toBeDefined();
+      const script = innerScript!;
+      // The flag sits immediately after the quoted absolute codex path, and
+      // immediately before the inner `exec "$PROMPT"` — never spliced after
+      // the rest of the invocation's flags.
+      expect(script).toMatch(/'\/\S+' -c 'web_search="live"' exec "\$PROMPT"/);
+      const afterPrompt = script.slice(script.indexOf('exec "$PROMPT"') + 'exec "$PROMPT"'.length);
+      expect(afterPrompt).not.toContain('-c web_search=');
     } finally {
       await rm(repoRoot, { recursive: true, force: true });
     }
@@ -2433,8 +2450,11 @@ describe('dispatch v2 e2e (fake-tier) — Codex web_search config key (mocked sp
       if (!result.ok) return;
 
       const innerScript = getInnerScript();
-      expect(innerScript).toContain('-c web_search=disabled');
-      expect(innerScript).not.toContain('-c web_search=live');
+      expect(innerScript).toBeDefined();
+      const script = innerScript!;
+      expect(script).toMatch(/'\/\S+' -c 'web_search="disabled"' exec "\$PROMPT"/);
+      const afterPrompt = script.slice(script.indexOf('exec "$PROMPT"') + 'exec "$PROMPT"'.length);
+      expect(afterPrompt).not.toContain('-c web_search=');
     } finally {
       await rm(repoRoot, { recursive: true, force: true });
     }

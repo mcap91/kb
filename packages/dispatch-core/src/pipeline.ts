@@ -2466,11 +2466,14 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       // webToolsGranted(mode, web) above is the one rule. Codex CLI 0.166.0
       // has live web search on by default and the jail gives it no
       // config.toml, so every non-granted case must turn it off explicitly
-      // or the default would hold. `-c web_search=<value>` sets the config
-      // key directly (`"live"` | `"disabled"`), the same form for both
-      // cases, so it needs no `--search`-style positional placement before
-      // the `exec` subcommand.
-      const codexWebSearchSuffix = ` -c web_search=${webToolsGranted(handoff.mode, handoff.web) ? 'live' : 'disabled'}`;
+      // or the default would hold. `-c key=value` sets a config key directly;
+      // the value is TOML-quoted (`web_search="live"` / `web_search="disabled"`)
+      // and passed through shQuote, never spliced raw. A captured run proved
+      // the flag must sit BEFORE the `exec` subcommand for Codex to apply it
+      // (a trailing `-c web_search=...` after `exec "$PROMPT"` left the
+      // config unset), so it is placed right after the resolved CLI path
+      // below, not appended with the rest of the invocation's flags.
+      const codexWebSearchFlag = `-c ${shQuote(`web_search="${webToolsGranted(handoff.mode, handoff.web) ? 'live' : 'disabled'}"`)}`;
       // WK-0174: exec by the resolve-first absolute path, never bare `codex`
       // — a bare-name exec relies on the jail's inherited PATH, which points
       // at symlink-farm dirs (e.g. fnm multishell's /run/user/.../bin) that
@@ -2483,7 +2486,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       execLines = [
         `PROMPT=$(cat ${shQuote(promptPath)})`,
         buildJailPathExport(toolchainResult, admission.data.runtimeEnvPaths),
-        `exec ${shQuote(toolchainResult.cliRealPath)} exec "$PROMPT" --sandbox ${sandbox} --json -o ${shQuote(codexOutputPath)} --model ${shQuote(model.modelId)}${codexEffortSuffix}${codexSchemaSuffix}${codexWebSearchSuffix}`,
+        `exec ${shQuote(toolchainResult.cliRealPath)} ${codexWebSearchFlag} exec "$PROMPT" --sandbox ${sandbox} --json -o ${shQuote(codexOutputPath)} --model ${shQuote(model.modelId)}${codexEffortSuffix}${codexSchemaSuffix}`,
       ];
       if (recoverySchemaContent !== undefined) {
         bwrapInjectedFiles = [{ content: recoverySchemaContent, dest: RECOVERY_SCHEMA_JAIL_PATH }];

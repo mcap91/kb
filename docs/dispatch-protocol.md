@@ -261,7 +261,7 @@ here is a persisted review state — it all re-runs, every time, against the liv
 | Check | Refusal code |
 |-------|--------------|
 | Handoff parses (required fields, valid `mode`) | `BAD_RECORD` |
-| `write_scope` empty outside `implement`, or `web: true` for `code_review`/`redteam` | `ENVELOPE_EXCEEDS_MODE` |
+| `write_scope` empty outside `implement`, or `web: true` for `code_review`/`redteam`/`explore_code` | `ENVELOPE_EXCEEDS_MODE` |
 | `implement` with empty `write_scope` | `MISSING_WRITE_SCOPE` |
 | Every `write_scope` entry is repo-relative and resolves inside the repo; no entry has a `.git` path segment or resolves (plain string form, `""`/`.`/`./`/`/`) to the repo root; resolving the entry through its nearest EXISTING ancestor's realpath (joined with the not-yet-existing remainder) must not land on the repo root or touch `.git` either — for every family, naming only the entry, and before anything is created from it; an entry whose trailing slash disagrees with its existing path (a directory without `/`, a file with one) — checked on the clone before the skeleton is created, and at authoring and admission for a handoff with no `base_ref` | `STALE_WRITE_SCOPE` |
 | No `write_scope` entry is at or under a path the jail masks (`.env` or `.claude` at the repo root), as written or through a symlinked ancestor: a worker's write there lands in the mask and never reaches delivery. Checked with the entry-shape rule, at authoring and again at dispatch. Make such a change as a host step in the work item, outside dispatch. No entry is gitignored either: delivery's `git add -A` never stages it (checked at dispatch). | `WRITE_SCOPE_UNCAPTURABLE` |
