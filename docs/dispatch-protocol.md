@@ -711,7 +711,7 @@ written, naming the entry, where it is listed, and the base; kb's default missin
 no refusal. A derived review looks every entry up at its delivery branch instead, and never refuses a
 missing one — the chain under review may itself delete or move a listed doc, so a missing `standing` or
 `docs` entry is left out and named in `droppedReadFirst` (kb's default missing there is left out and
-never reported). See "read_first (Specification 4)" above for the review's exact rule.
+never reported). See the derived review's "read_first" paragraph above for the review's exact rule.
 
 A handoff may declare `timeout_secs` to override the pipeline's worker watchdog. The effective
 bound resolves in three steps, in order: the handoff's own `timeout_secs`; else `wiki/.dispatch/limits.json`'s

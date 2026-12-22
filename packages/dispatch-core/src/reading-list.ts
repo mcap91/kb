@@ -4,8 +4,8 @@
  * standing docs for the kind (`wiki/.dispatch/reading.json`), and the work
  * item's `docs` frontmatter entries, in that order, each path once at its
  * first place. Every handoff `dispatch` writes carries this list after its
- * own first entries (`already`): a slice/fix-up (create-handoff.ts), a
- * derived review (derive-review.ts), and a job (createHandoff's explicit
+ * own first entries (`already`): the slice/fix-up writer, the derived-review
+ * writer, and a job (createHandoff's explicit
  * path). `index.ts` does not export this yet -- s2 adds the seat-facing
  * export alongside the read-only call.
  */
@@ -34,7 +34,7 @@ export interface BuildReadingListOpts {
   /**
    * `refuse` (the default -- a slice, a fix-up, a job): a `standing` or `docs`
    * entry missing at the base refuses `MISSING_READ_FIRST` and nothing is
-   * written. `report` (derive-review only): the entry is left out and named
+   * written. `report` (a derived review only): the entry is left out and named
    * in `dropped` instead of refusing -- the chain under review may itself
    * delete or move a listed doc. kb's default is always left out silently on
    * either mode, never refused and never reported.

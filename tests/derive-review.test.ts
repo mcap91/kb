@@ -496,7 +496,7 @@ describe('deriveReview — WK-0132 Slice 2', () => {
 
       const created = await createFixtureHandoff(baseImplementOpts({ dir: tempDir }));
       if (!created.ok) throw new Error(created.message);
-      const wkPath = join(tempDir, 'wiki', 'issues', 'WK-0132.md');
+      const wkPath = join(tempDir, 'wiki', 'issues', `${baseImplementOpts().work_item}.md`);
       const wkText = await readFile(wkPath, 'utf-8');
       await writeFile(wkPath, wkText.replace(/^---\n/, '---\ndocs: [docs/deleted-on-branch.md]\n'), 'utf-8');
       execFileSync('git', ['add', '-A'], { cwd: tempDir });
