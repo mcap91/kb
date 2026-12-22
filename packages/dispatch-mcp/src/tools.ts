@@ -194,7 +194,7 @@ export function buildTools(opts: BuildToolsOpts = {}): ToolDef[] {
           z.object({
             review: z.string().optional().describe('The review handoff id; optional only when exactly one review on the chain has findings. Omit judgments when no finished review on the chain has a finding.'),
             finding: z.string().describe('The finding id from the review.'),
-            judgment: z.enum(FINDING_JUDGMENTS).describe('fix: a delivery after the review fixes it. Which judgment a finding gets follows the judgment rule in the server instructions.'),
+            judgment: z.enum(FINDING_JUDGMENTS).describe('fix: a delivery after the review fixes it. Which judgment a finding gets follows the judgment rule in the orchestrator role.'),
             reason: z.string().optional().describe('Required for dismiss and defer.'),
           }),
         )

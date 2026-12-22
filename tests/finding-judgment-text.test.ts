@@ -1,7 +1,7 @@
 /**
- * The orchestrator judges a code-review finding by one rule, stated in the same words in
- * INSTRUCTIONS and the orchestrator role file; every reviewer-facing text asks for a failing
- * case or the broken rule quoted with its doc.
+ * The orchestrator judges a code-review finding by one rule that lives in one place, the
+ * orchestrator role file; INSTRUCTIONS points at that rule and holds none of its phrases. Every
+ * reviewer-facing text asks for a failing case or the broken rule quoted with its doc.
  */
 import { describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
@@ -23,13 +23,36 @@ const guidelinesText = fs.readFileSync(guidelinesPath, 'utf-8');
 // The MCP client delivers only the first 2,048 characters of the server instructions.
 const DELIVERED_CHARS = 2048;
 
-// The one rule sentence for the failing-case and rule clauses, held once here and checked against both texts it must
-// appear in, word for word.
-const JUDGMENT_SENTENCE =
-  "A finding that states a failing case (input or call, wrong result) or quotes a rule from a " +
-  "doc in the review's `read_first` and the file breaking it gets `fix`, or `dismiss` if your " +
-  'read refutes it, that read as the reason; never `defer`. Other findings are advice: ' +
-  '`dismiss` or `defer`, with a reason.';
+// The pointer every other text now uses instead of copying the rule.
+const JUDGMENT_POINTER = 'the judgment rule in the orchestrator role';
+
+// One key phrase per point of the rule, from the strictest evidence to scope, held once here and
+// checked against the role file; INSTRUCTIONS must hold none of them.
+const ROLE_RULE_PHRASES = [
+  // First: a failing case or a quoted rule on the reading list gets `fix`, unless a read refutes it.
+  'states a failing case (input or call, wrong result)',
+  'quotes a rule from a doc on the review\'s reading list and the file breaking it',
+  'your read of the code refutes it, in which case it is `dismiss`, that read as the reason',
+  // Then: any other finding is checked in the code; a confirmed defect gets `fix`, an unconfirmed
+  // one gets `dismiss` and stays visible in the report and the work item's Notes; a confirmed
+  // broken rule counts whatever doc holds it.
+  'Any other finding is checked against the code: a defect you confirm gets `fix`; one you cannot confirm gets `dismiss`',
+  'it goes into both your report and the work item\'s Notes, so a real but unproven defect stays visible',
+  'A rule you confirm broken counts as a confirmed defect, whatever doc holds it, on the reading list or not',
+  // Then: scope, for a `fix` only — `defer` when every fix would change the spec, a path outside
+  // write_scope among the reasons; a fix-up's own-row write_scope keeps a multi-row fix as `fix`;
+  // an item-didn't-introduce-it defect is judged the same way; `defer` is used for nothing else.
+  'the `fix` becomes `defer`, its reason naming the work item that takes it or saying a new work item is needed',
+  'A fix that needs a path outside the work item\'s `write_scope` changes its scope the same way',
+  'A fix-up carries only the `write_scope` of the slice row it names, so a fix inside the work item\'s `write_scope` that spans several rows is still `fix`, sent as one fix-up per row',
+  'A defect the work item did not introduce is judged the same way: inside the scope it gets `fix`',
+  '`defer` is used for nothing else',
+  // Last: unclear scope goes to the resolve skill (interactive) or ends the run as an escalation
+  // (headless); a design choice inside the scope still falls to the general "design decision is open" stop.
+  'settle it with the resolve skill before you ask the operator',
+  'a headless orchestrator, which that skill excludes, ends its run with the scope question as an escalation',
+  'the scope step comes first, so a fix outside the scope is deferred, never stopped',
+];
 
 async function createTempDir(prefix: string): Promise<string> {
   return mkdtemp(join(tmpdir(), prefix));
@@ -58,11 +81,14 @@ Sample context.
 }
 
 describe('finding-judgment rule texts', () => {
-  // Why: an orchestrator reading only INSTRUCTIONS (the client-capped text) must still receive
-  // the full judgment rule, in the same words the role file carries, or the two drift apart.
-  it('carries the judgment sentence, word for word, in INSTRUCTIONS within the first 2,048 characters and in the role file', () => {
-    expect(INSTRUCTIONS.slice(0, DELIVERED_CHARS)).toContain(JUDGMENT_SENTENCE);
-    expect(orchestratorText).toContain(JUDGMENT_SENTENCE);
+  // Why: the rule now lives in one place, the role file; INSTRUCTIONS must point at it instead of
+  // restating it, or the two drift apart the moment either one changes.
+  it('holds the rule in the role file, and only the pointer, within the first 2,048 characters, in INSTRUCTIONS', () => {
+    expect(INSTRUCTIONS.slice(0, DELIVERED_CHARS)).toContain(JUDGMENT_POINTER);
+    for (const phrase of ROLE_RULE_PHRASES) {
+      expect(orchestratorText, phrase).toContain(phrase);
+      expect(INSTRUCTIONS, phrase).not.toContain(phrase);
+    }
   });
 
   // Why: a finding with no concrete failing case and no quoted rule must never collect a `fix`
@@ -75,37 +101,106 @@ describe('finding-judgment rule texts', () => {
   // reading list, and names the file that breaks it — the clause must say all three.
   it('pins the rule clause in the role file', () => {
     expect(orchestratorText).toContain(
-      "quotes a rule from a doc in the review's `read_first` and the file breaking it",
+      "quotes a rule from a doc on the review's reading list and the file breaking it",
     );
   });
 
   // Why: dismissing a failing-case or rule finding is only valid when the reason says what the
   // orchestrator's own read found — "refutes" and "reason" must sit in the same clause.
   it('pins the dismiss clause holding both "refutes" and "reason" in the role file', () => {
-    expect(orchestratorText).toContain('if your read refutes it, that read as the reason');
+    expect(orchestratorText).toContain(
+      'your read of the code refutes it, in which case it is `dismiss`, that read as the reason',
+    );
   });
 
-  // Why: a failing-case or rule finding is fixed or dismissed, never shelved — deferring one
-  // would let a real defect slip past the merge gate unaddressed.
-  it('pins the clause ruling out defer for those findings in the role file', () => {
-    expect(orchestratorText).toContain('never `defer`');
+  // Why: a defect the orchestrator cannot confirm still needs a visible trail — the report and the
+  // work item's Notes — so a real but unproven defect is not silently lost.
+  it('pins the checked-in-code clause and its visibility requirement in the role file', () => {
+    expect(orchestratorText).toContain(
+      'Any other finding is checked against the code: a defect you confirm gets `fix`; one you cannot confirm gets `dismiss`',
+    );
+    expect(orchestratorText).toContain(
+      "it goes into both your report and the work item's Notes, so a real but unproven defect stays visible",
+    );
   });
 
-  // Why: every other finding stays advice the orchestrator can dismiss or defer with a reason —
-  // the sentence must keep that escape valve for non-rule, non-failing-case findings.
-  it('pins the advice clause in the role file', () => {
-    expect(orchestratorText).toContain('Other findings are advice: `dismiss` or `defer`, with a reason.');
+  // Why: a confirmed broken rule is a confirmed defect regardless of which doc holds it — the
+  // reading list bounds what a reviewer must check, not what counts as a defect.
+  it('pins the confirmed-rule clause, whatever doc holds it, in the role file', () => {
+    expect(orchestratorText).toContain(
+      'A rule you confirm broken counts as a confirmed defect, whatever doc holds it, on the reading list or not',
+    );
+  });
+
+  // Why: `defer` is reserved for the scope step alone — a fix that would change the work item's
+  // own objective, scope or acceptance criteria, never a way to shelve a plain unconfirmed finding.
+  it('pins the scope clause reserving defer to a fix that would change the spec, naming the work item or a new one', () => {
+    expect(orchestratorText).toContain(
+      "the `fix` becomes `defer`, its reason naming the work item that takes it or saying a new work item is needed",
+    );
+    expect(orchestratorText).toContain('`defer` is used for nothing else');
+  });
+
+  // Why: a path outside write_scope changes scope the same way a spec change does, so the rule
+  // must say so explicitly instead of leaving it to be inferred.
+  it('pins the write_scope clause as a scope change in the role file', () => {
+    expect(orchestratorText).toContain("A fix that needs a path outside the work item's `write_scope` changes its scope the same way");
+  });
+
+  // Why: a fix-up only ever carries its own slice row's write_scope, so a fix spanning several
+  // rows must stay `fix`, sent once per row, never pushed to `defer` for a scope reason that
+  // does not apply to it.
+  it('pins the multi-row fix-up clause in the role file', () => {
+    expect(orchestratorText).toContain(
+      "A fix-up carries only the `write_scope` of the slice row it names, so a fix inside the work item's `write_scope` that spans several rows is still `fix`, sent as one fix-up per row",
+    );
+  });
+
+  // Why: a defect the work item did not introduce is judged by the same scope test as any other,
+  // not given its own carve-out to advice or to a stop.
+  it('pins the not-introduced-by-this-item clause in the role file', () => {
+    expect(orchestratorText).toContain(
+      'A defect the work item did not introduce is judged the same way: inside the scope it gets `fix`',
+    );
+  });
+
+  // Why: unclear scope goes through the resolve skill before the operator, for an interactive
+  // orchestrator, and ends a headless run as an escalation instead — the role must say both, and
+  // say the skill by name, with no path (a consuming repository has the synced skill, not `contract/`).
+  it('pins the unclear-scope clause for an interactive and a headless orchestrator in the role file', () => {
+    expect(orchestratorText).toContain('settle it with the resolve skill before you ask the operator');
+    expect(orchestratorText).toContain(
+      'a headless orchestrator, which that skill excludes, ends its run with the scope question as an escalation',
+    );
+    expect(orchestratorText).not.toContain('contract/skills/resolve');
+  });
+
+  // Why: the scope step runs before the general "a design decision is open" stop, so a fix outside
+  // the scope is always deferred, never stopped; and that general stop itself must still be there.
+  it('keeps the scope step ahead of the general design-decision stop in the role file', () => {
+    expect(orchestratorText).toContain('the scope step comes first, so a fix outside the scope is deferred, never stopped');
+    expect(orchestratorText).toContain('a design decision is open');
+  });
+
+  // Why: the rule's removed escape hatches must actually be gone from the role file, not merely
+  // replaced alongside dead leftover text.
+  it('no longer holds the removed stop-on-spec-change sentence or "Do not defer the finding"', () => {
+    expect(orchestratorText).not.toContain(
+      'quote the line of the Objective, the Scope or the Acceptance criteria that the fix would change',
+    );
+    expect(orchestratorText).not.toContain('Do not defer the finding');
   });
 
   // Why: naming a specific doc file in the rule itself would freeze the rule to today's doc set;
   // the rule must stay doc-set-agnostic.
-  it('holds no file name that ends in .md', () => {
-    expect(orchestratorText).toContain(JUDGMENT_SENTENCE);
-    expect(JUDGMENT_SENTENCE).not.toContain('.md');
+  it('holds no file name that ends in .md in any phrase of the rule', () => {
+    for (const phrase of ROLE_RULE_PHRASES) {
+      expect(phrase).not.toContain('.md');
+    }
   });
 
   // Why: the old one-line judgment sentence must be fully retired from INSTRUCTIONS, not left
-  // alongside the new rule as dead duplicate text.
+  // alongside the new pointer as dead duplicate text.
   it('INSTRUCTIONS no longer holds the old judgment sentence', () => {
     expect(INSTRUCTIONS).not.toContain('Judge every finding: `fix`, `dismiss` or `defer`, with a reason for either.');
   });
@@ -124,14 +219,6 @@ describe('finding-judgment rule texts', () => {
     expect(orchestratorText).toContain('`write_scope`');
   });
 
-  // Why: the stop clause is the escape hatch for a fix that would change what the work item promises;
-  // without the exact quoting instruction, a session could silently widen scope instead of stopping.
-  it('states the stop: quote the line that the fix would change and report an open design decision', () => {
-    expect(orchestratorText).toContain(
-      'quote the line of the Objective, the Scope or the Acceptance criteria that the fix would change',
-    );
-  });
-
   // Why: guideline 34 is the reviewer-facing form of the failing-case and rule clauses; it must ask for the same two
   // alternatives the rule allows.
   it('guideline 34 ends asking for a failing case or the rule quoted with its doc', () => {
@@ -140,6 +227,7 @@ describe('finding-judgment rule texts', () => {
     );
   });
 });
+
 
 describe('finding-judgment rule texts — assembled prompt', () => {
   // Why: the worker-facing prompt must carry the same reviewer-facing wording as the docs, must

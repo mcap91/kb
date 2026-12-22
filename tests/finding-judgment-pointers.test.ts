@@ -1,6 +1,6 @@
 /**
  * Every other text that states how a review finding is judged points at the judgment rule
- * now stated once in INSTRUCTIONS/REFERENCE, instead of restating or contradicting it; and
+ * now stated once in the orchestrator role file, instead of restating or contradicting it; and
  * no refusal remedy offers `defer` for a finding the orchestrator judged `fix`.
  */
 import { describe, expect, it, beforeEach, afterEach } from 'vitest';
@@ -20,12 +20,15 @@ const execFile = promisify(execFileCallback);
 
 const repoRoot = path.resolve(__dirname, '..');
 
-// The rule sentence itself (from finding-judgment-text.test.ts): no pointer text may restate it.
-const JUDGMENT_SENTENCE =
-  "A finding that states a failing case (input or call, wrong result) or quotes a rule from a " +
-  "doc in the review's `read_first` and the file breaking it gets `fix`, or `dismiss` if your " +
-  'read refutes it, that read as the reason; never `defer`. Other findings are advice: ' +
-  '`dismiss` or `defer`, with a reason.';
+// Key phrases of the rule itself (from finding-judgment-text.test.ts): no pointer text may restate any of them.
+const ROLE_RULE_PHRASES = [
+  "quotes a rule from a doc on the review's reading list and the file breaking it",
+  'your read of the code refutes it, in which case it is `dismiss`, that read as the reason',
+  'Any other finding is checked against the code: a defect you confirm gets `fix`; one you cannot confirm gets `dismiss`',
+  "the `fix` becomes `defer`, its reason naming the work item that takes it or saying a new work item is needed",
+  '`defer` is used for nothing else',
+  'settle it with the resolve skill before you ask the operator',
+];
 
 const toolsText = fs.readFileSync(path.join(repoRoot, 'packages/dispatch-mcp/src/tools.ts'), 'utf-8');
 const createServerText = fs.readFileSync(path.join(repoRoot, 'packages/dispatch-mcp/src/create-server.ts'), 'utf-8');
@@ -38,7 +41,7 @@ describe('finding-judgment pointer texts', () => {
   // instead of restating which judgment a finding gets.
   it('points at the judgment rule from REFERENCE recipe step 5 (merge)', () => {
     expect(REFERENCE).toContain(
-      '5. Merge: which judgment a finding gets follows the judgment rule in the server instructions.',
+      '5. Merge: which judgment a finding gets follows the judgment rule in the orchestrator role.',
     );
   });
 
@@ -48,7 +51,7 @@ describe('finding-judgment pointer texts', () => {
   it('points at the judgment rule from the tools.ts judgment field description', () => {
     expect(toolsText).toContain(
       "judgment: z.enum(FINDING_JUDGMENTS).describe('fix: a delivery after the review fixes it. " +
-        "Which judgment a finding gets follows the judgment rule in the server instructions.'),",
+        "Which judgment a finding gets follows the judgment rule in the orchestrator role.'),",
     );
   });
 
@@ -56,7 +59,7 @@ describe('finding-judgment pointer texts', () => {
   // must not imply the three judgments are interchangeable.
   it('points at the judgment rule from the protocol doc flow-table judgment line', () => {
     expect(protocolText).toContain(
-      'orchestrator judges each finding → fix | dismiss | defer, per the judgment rule in the server instructions',
+      'orchestrator judges each finding → fix | dismiss | defer, per the judgment rule in the orchestrator role',
     );
   });
 
@@ -65,7 +68,7 @@ describe('finding-judgment pointer texts', () => {
   it('points at the judgment rule from the protocol doc "Judgments" section', () => {
     expect(protocolText).toContain(
       'Judgments cover `code_review` findings only; `redteam` handoffs are not judged at merge.\n' +
-        'Which judgment a finding gets follows the judgment rule in the server instructions; the gate here checks\n' +
+        'Which judgment a finding gets follows the judgment rule in the orchestrator role; the gate here checks\n' +
         'only that each finding has a judgment.',
     );
   });
@@ -74,7 +77,7 @@ describe('finding-judgment pointer texts', () => {
   // (judge every finding, then merge) must point at the rule it is judging by.
   it('points at the judgment rule from the install-dispatch.md workflow step', () => {
     expect(installText).toContain(
-      '5. Judge every finding, per the judgment rule in the server instructions, then merge the chain once with `merge-delivery` on the last HO.',
+      '5. Judge every finding, per the judgment rule in the orchestrator role, then merge the chain once with `merge-delivery` on the last HO.',
     );
   });
 
@@ -82,7 +85,7 @@ describe('finding-judgment pointer texts', () => {
   // merge-delivery tool; it must carry the same pointer, not its own account of the judgments.
   it('points at the judgment rule from the mcp-tools.md merge-delivery row', () => {
     expect(mcpToolsText).toContain(
-      'one judgment per review finding (which judgment a finding gets follows the judgment rule in the server instructions)',
+      'one judgment per review finding (which judgment a finding gets follows the judgment rule in the orchestrator role)',
     );
   });
 
@@ -97,14 +100,16 @@ describe('finding-judgment pointer texts', () => {
   });
 
   // Why: `tools.ts` used to give `dismiss`/`defer` their own meanings, including "defer: real,
-  // not fixed now" — the rule's own wording, if copied elsewhere, could drift from the rule.
-  // `createServerText` is excluded here: INSTRUCTIONS (inside create-server.ts) is the one place
-  // the rule sentence is canonically stated (finding-judgment-text.test.ts pins it there); this
-  // test checks every *other* text never grew its own copy.
-  it('holds no copy of the dropped three-meanings text or the rule sentence itself, in any pointer text', () => {
-    for (const text of [toolsText, protocolText, installText, mcpToolsText]) {
+  // not fixed now" — the rule's own wording, if copied elsewhere, could drift from the rule. The
+  // rule now lives only in the role file, so every text here, `create-server.ts` included, must
+  // hold none of its phrases and none of the old pointer to the server instructions.
+  it('holds no copy of the dropped three-meanings text or the rule itself, and no pointer to the server instructions, in any pointer text', () => {
+    for (const text of [toolsText, createServerText, protocolText, installText, mcpToolsText]) {
       expect(text).not.toContain('real, not fixed now');
-      expect(text).not.toContain(JUDGMENT_SENTENCE);
+      expect(text).not.toContain('the judgment rule in the server instructions');
+      for (const phrase of ROLE_RULE_PHRASES) {
+        expect(text, phrase).not.toContain(phrase);
+      }
     }
   });
 });
@@ -389,7 +394,7 @@ afterEach(async () => {
 
 describe('merge-delivery refusal remedies: no remedy offers defer for a finding judged fix', () => {
   // Why: a finding with a failing case or a quoted rule gets `fix` or `dismiss`, never `defer`
-  // (the judgment rule in the server instructions); a refusal that tells the orchestrator to
+  // (the judgment rule in the orchestrator role); a refusal that tells the orchestrator to
   // judge the same finding `defer` instead would reopen the escape that rule closes.
   it('names no defer when no delivery follows the review', async () => {
     await writeAndCommit(

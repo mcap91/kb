@@ -39,8 +39,6 @@ describe('kb-dispatch MCP instructions', () => {
     for (const phrase of [
       'merge-delivery',
       '`fix`',
-      '`dismiss`',
-      '`defer`',
       'Do not ask the operator to approve a fix-up',
       'Never run tests yourself',
       'Each fix adds a test that fails before the fix and passes after it.',

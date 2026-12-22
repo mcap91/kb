@@ -1600,7 +1600,7 @@ is reported in the result's `sliceStatus: { written, commit, error }`; no dispat
 from these cells either way.
 
 **Judgments.** Judgments cover `code_review` findings only; `redteam` handoffs are not judged at merge.
-Which judgment a finding gets follows the judgment rule in the server instructions; the gate here checks
+Which judgment a finding gets follows the judgment rule in the orchestrator role; the gate here checks
 only that each finding has a judgment.
 The findings to judge are the findings of every finished `code_review` on the chain (its `base_ref` is a
 chain member's branch) whose response has a valid structured block. Deriving another review hides
@@ -1789,7 +1789,7 @@ pipeline auto-commits artifacts  → automatic
 orchestrator reads result        → HO-XXXX.response.md (the orchestrator never runs tests)
 orchestrator chains next slice   → back to the first line, on a green delivery; a red one gets a fix-up first, a timed-out one gets the gate called again
 orchestrator reviews the chain    → dispatch --work-item --mode code_review, once, after the last slice (derives the review handoff and starts it in one call, reusing the delivery's evidence)
-orchestrator judges each finding → fix | dismiss | defer, per the judgment rule in the server instructions (reason required for dismiss and defer)
+orchestrator judges each finding → fix | dismiss | defer, per the judgment rule in the orchestrator role (reason required for dismiss and defer)
 orchestrator sends one fix-up    → dispatch --work-item --fixup-context (the findings to fix); writes the fix-up handoff on the chain end automatically and starts the run in one call
 orchestrator reviews the fix-up  → dispatch --work-item --mode code_review (covers only the fix-up)
 orchestrator merges the chain    → merge-delivery on the last HO, once, with a judgment for every finding of every review on the chain
