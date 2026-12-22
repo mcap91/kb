@@ -50,6 +50,7 @@ import { loadValidationRegistry, validationRegistryFingerprint, type ValidationR
 import { writeJsonAtomic } from './run-state.js';
 import { loadKnownSecretValues, type SecretValue } from './secret-scrub.js';
 import { spawnIsolated } from './spawn-isolated.js';
+import { DISPATCH_COMMIT_SUBJECT } from './work-item-chain.js';
 
 const execFile = promisify(execFileCb);
 
@@ -799,21 +800,42 @@ export interface StagedReviewEvidence {
  * evidence JSON and the implement response into the fresh review run dir —
  * already bound into every jail — so the reviewer reads them in both wiki
  * shapes without touching the clone tree. Applies to a derived review only
- * (code_review with a `dispatch/` base_ref and a `reviewed_run` stamp);
- * anything else returns `ok(null)`. A derived review whose evidence or
- * response is gone fails closed: dispatching it would ask for a review
- * without the facts the derivation promised. The copies are the reviewer's;
- * the merge gate reads only the host original.
+ * (code_review with a `reviewed_run` and a `reviewed_sha` stamp); anything
+ * else returns `ok(null)`. The implement handoff is found from the subject
+ * of the `reviewed_sha` commit (`dispatch: <handoff id>`), never from
+ * `base_ref`. A derived review whose evidence or response is gone, or whose
+ * `reviewed_sha` commit's subject is not a dispatch delivery, fails closed:
+ * dispatching it would ask for a review without the facts the derivation
+ * promised. The copies are the reviewer's; the merge gate reads only the
+ * host original.
  */
 export async function stageReviewEvidence(opts: {
   dir: string;
-  handoff: { mode: string; base_ref: string | null; reviewed_run?: string };
+  handoff: { mode: string; base_ref: string | null; reviewed_run?: string; reviewed_sha?: string };
   runDir: string;
 }): Promise<DispatchResult<StagedReviewEvidence | null>> {
   const { handoff } = opts;
-  if (handoff.mode !== 'code_review' || handoff.reviewed_run === undefined) return ok(null);
-  if (handoff.base_ref === null || !handoff.base_ref.startsWith('dispatch/')) return ok(null);
-  const implementId = handoff.base_ref.slice('dispatch/'.length);
+  if (handoff.mode !== 'code_review' || handoff.reviewed_run === undefined || handoff.reviewed_sha === undefined) return ok(null);
+
+  let subject: string;
+  try {
+    const { stdout } = await execFile('git', ['log', '-1', '--format=%s', handoff.reviewed_sha], { cwd: opts.dir });
+    subject = stdout.trim();
+  } catch (err) {
+    return fail(
+      'BAD_RECORD',
+      `Derived review's reviewed_sha ${handoff.reviewed_sha} could not be read in ${opts.dir}. Next step: run dispatch (work_item and mode: code_review) again.`,
+      err,
+    );
+  }
+  const subjectMatch = DISPATCH_COMMIT_SUBJECT.exec(subject);
+  if (!subjectMatch) {
+    return fail(
+      'BAD_RECORD',
+      `Derived review's reviewed_sha ${handoff.reviewed_sha} commit subject "${subject}" is not a dispatch delivery. Next step: run dispatch (work_item and mode: code_review) again.`,
+    );
+  }
+  const implementId = subjectMatch[1]!;
 
   const sourceCheck = validationEvidencePath(opts.dir, implementId, handoff.reviewed_run);
   if (!sourceCheck.ok) return sourceCheck;
@@ -937,7 +959,7 @@ export function validationGateRefusal(branch: string, problems: string[], eviden
   }
   const baseline = summary.status === 'fail' ? summary.baseline : undefined;
   if (baseline?.status === 'ran' && baseline.alsoFailing.length === 0) {
-    return `${head}${timedOutNote} The base commit passes the same commands, so this delivery introduced the failure. Next step: dispatch a fix-up handoff with base_ref: ${branch}, then call merge-delivery on the fix-up handoff. ${override}`;
+    return `${head}${timedOutNote} The base commit passes the same commands, so this delivery introduced the failure. Next step: dispatch with work_item, slice and fixup_context, then call merge-delivery with work_item. ${override}`;
   }
   const cause =
     baseline?.status === 'ran'
@@ -999,8 +1021,8 @@ export function mergeResultGateRefusal(opts: {
     const sinceWhat = opts.mergeBaseSha === null ? "main's commits since the branch was cut" : `main's commits since ${opts.mergeBaseSha.slice(0, 12)}`;
     return (
       `${head}${timedOutNote} Main's head ${h12} passes the same commands, so the failure comes from combining this branch with ${sinceWhat}. ` +
-      `Next step: dispatch a fix-up handoff with base_ref: ${branch} whose fixup_context names the failing steps and those commits, ` +
-      `then call merge-delivery on the fix-up handoff; when the fix belongs on main, report to the operator. ${override}`
+      'Next step: dispatch with work_item, slice and fixup_context naming the failing steps and those commits, ' +
+      `then call merge-delivery with work_item; when the fix belongs on main, report to the operator. ${override}`
     );
   }
   return `${head}${timedOutNote} Main's head ${h12} also fails ${alsoFailing.join(', ')}, so main is red without this branch. Next step: report to the operator, and call merge-delivery again once main is green. ${override}`;

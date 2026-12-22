@@ -71,6 +71,14 @@ async function headSha(dir: string): Promise<string> {
   return stdout.trim();
 }
 
+/** `merge-delivery` takes `work_item`, not `handoff_id`; tests resolve the work item from the fixture's own handoff file. */
+async function workItemOf(dir: string, handoffId: string): Promise<string> {
+  const content = await readFile(join(dir, 'wiki', 'handoffs', `${handoffId}.md`), 'utf8');
+  const match = content.match(/^work_item:\s*"?([^"\n]+)"?\s*$/m);
+  if (!match) throw new Error(`${handoffId}.md has no work_item field`);
+  return match[1]!;
+}
+
 async function writeAndCommit(dir: string, files: Record<string, string>, message: string): Promise<void> {
   for (const [relPath, content] of Object.entries(files)) {
     await writeFile(join(dir, relPath), content);
@@ -557,7 +565,7 @@ describe('mergeDelivery (WK-0132 Slice 3)', () => {
     await createDeliveryBranch(repoDir, 'HO-0001');
 
     const beforeHead = await headSha(repoDir);
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0001') });
 
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
@@ -589,7 +597,7 @@ describe('mergeDelivery (WK-0132 Slice 3)', () => {
     await createDeliveryBranch(repoDir, 'HO-10006');
 
     const beforeHead = await headSha(repoDir);
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-10006' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-10006') });
 
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
@@ -637,7 +645,7 @@ describe('mergeDelivery (WK-0132 Slice 3)', () => {
     await writeDeliveredRun(repoDir, 'HO-0001');
     await writeEvidence(repoDir, 'HO-0001', {});
 
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0001') });
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
     expect(result.data.mergeSha).toBe(deliverySha);
@@ -654,7 +662,7 @@ describe('mergeDelivery (WK-0132 Slice 3)', () => {
     );
     await createDeliveryBranch(repoDir, 'HO-0005');
 
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0005' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0005') });
 
     expect(result.ok).toBe(false);
     if (result.ok) throw new Error('expected refusal, got ok');
@@ -681,18 +689,20 @@ describe('mergeDelivery (WK-0132 Slice 3)', () => {
     );
     // Deliberately no dispatch/HO-0006 branch.
 
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0006' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0006') });
 
     expect(result.ok).toBe(false);
     if (result.ok) throw new Error('expected refusal, got ok');
     expect(result.error).toBe('BAD_RECORD');
   });
 
-  // A salvage branch is evidence/recovery material, never a
-  // merge source — when dispatch/<id> is missing but salvage/<id>/* exists,
-  // step 1 names the salvage branch and says it never merges, instead of the
-  // generic "branch does not exist" message.
-  it('refuses BAD_RECORD naming the salvage branch when only a salvage branch exists for the handoff', async () => {
+  // WK-0461 s1: merge-delivery resolves the chain end itself from the work item
+  // (findWorkItemChainHead, which lists only dispatch/ branches, never salvage/). A salvage branch
+  // is therefore invisible to it: a work item with only a salvage branch and no dispatch/ branch
+  // refuses BAD_RECORD naming the work item, the same as having nothing unmerged at all — there is
+  // no handoff_id input left for a caller to point at a wrong branch, so the old salvage-specific
+  // naming (reachable only through that input) no longer applies.
+  it('refuses BAD_RECORD naming the work item when only a salvage branch exists for it', async () => {
     await writeAndCommit(
       repoDir,
       {
@@ -705,13 +715,13 @@ describe('mergeDelivery (WK-0132 Slice 3)', () => {
     await writeAndCommit(repoDir, { 'partial.ts': 'export const partial = 1;\n' }, 'salvage: HO-0100 RUN-abc');
     await execFile('git', ['checkout', base], { cwd: repoDir });
 
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0100' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0100') });
 
     expect(result.ok).toBe(false);
     if (result.ok) throw new Error('expected refusal, got ok');
     expect(result.error).toBe('BAD_RECORD');
-    expect(result.message).toContain('salvage/HO-0100/RUN-abc');
-    expect(result.message).toContain('never merges');
+    expect(result.message).toContain('WK-0004');
+    expect(result.message).toContain('has nothing unmerged to merge');
   });
 
   it('merges when the only dirty path is an unrelated untracked file', async () => {
@@ -729,7 +739,7 @@ describe('mergeDelivery (WK-0132 Slice 3)', () => {
     // An untracked file that is not part of the branch's change set.
     await writeFile(join(repoDir, 'untracked-scratch.txt'), 'scratch\n');
 
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0008' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0008') });
 
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
@@ -751,7 +761,7 @@ describe('mergeDelivery (WK-0132 Slice 3)', () => {
     // An unstaged edit to a tracked file the branch never touches.
     await writeFile(join(repoDir, 'dummy.txt'), 'edited locally\n');
 
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0033' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0033') });
 
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
@@ -775,7 +785,7 @@ describe('mergeDelivery (WK-0132 Slice 3)', () => {
     await writeFile(join(repoDir, 'dummy.txt'), 'edited locally\n');
     await writeFile(join(repoDir, 'scratch.txt'), 'scratch\n');
 
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0035' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0035') });
 
     expect(result.ok).toBe(false);
     if (result.ok) throw new Error('expected refusal, got ok');
@@ -811,7 +821,7 @@ describe('mergeDelivery (WK-0132 Slice 3)', () => {
     // An unstaged edit at the OLD path the branch renamed away from.
     await writeFile(join(repoDir, 'dummy.txt'), 'edited locally\n');
 
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0045' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0045') });
 
     expect(result.ok).toBe(false);
     if (result.ok) throw new Error('expected refusal, got ok');
@@ -835,7 +845,7 @@ describe('mergeDelivery (WK-0132 Slice 3)', () => {
     // Untracked locally at the exact path the branch would create.
     await writeFile(join(repoDir, 'delivered-file.ts'), 'local draft\n');
 
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0037' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0037') });
 
     expect(result.ok).toBe(false);
     if (result.ok) throw new Error('expected refusal, got ok');
@@ -858,7 +868,7 @@ describe('mergeDelivery (WK-0132 Slice 3)', () => {
     await writeFile(join(repoDir, 'staged-unrelated.txt'), 'staged\n');
     await execFile('git', ['add', 'staged-unrelated.txt'], { cwd: repoDir });
 
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0039' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0039') });
 
     expect(result.ok).toBe(false);
     if (result.ok) throw new Error('expected refusal, got ok');
@@ -881,7 +891,7 @@ describe('mergeDelivery (WK-0132 Slice 3)', () => {
     await createDeliveryBranch(repoDir, 'HO-0041', { 'conflict/dir/file.ts': 'export const y = 1;\n' });
     await writeFile(join(repoDir, 'conflict'), 'a local file, not a directory\n');
 
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0041' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0041') });
 
     expect(result.ok).toBe(false);
     if (result.ok) throw new Error('expected refusal, got ok');
@@ -905,7 +915,7 @@ describe('mergeDelivery (WK-0132 Slice 3)', () => {
     await writeFile(join(repoDir, 'untouched.txt'), 'before\n');
     await writeFile(join(repoDir, 'dummy.txt'), 'edited unstaged\n');
 
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0043' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0043') });
 
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
@@ -943,7 +953,7 @@ describe('mergeDelivery (WK-0132 Slice 3)', () => {
     );
     await createDeliveryBranch(repoDir, 'HO-0010');
 
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0010' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0010') });
 
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
@@ -973,7 +983,7 @@ describe('mergeDelivery (WK-0132 Slice 3)', () => {
     );
     await createDeliveryBranch(repoDir, 'HO-0012');
 
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0012' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0012') });
 
     expect(result.ok).toBe(false);
     if (result.ok) throw new Error('expected refusal, got ok');
@@ -1000,7 +1010,7 @@ describe('mergeDelivery (WK-0132 Slice 3)', () => {
     );
     await createDeliveryBranch(repoDir, 'HO-0014');
 
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0014' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0014') });
 
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
@@ -1026,7 +1036,7 @@ describe('mergeDelivery (WK-0132 Slice 3)', () => {
     );
     await createDeliveryBranch(repoDir, 'HO-0016');
 
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0016' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0016') });
 
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
@@ -1053,7 +1063,7 @@ describe('mergeDelivery (WK-0132 Slice 3)', () => {
     );
     await createDeliveryBranch(repoDir, 'HO-0018');
 
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0018' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0018') });
 
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
@@ -1077,7 +1087,7 @@ describe('mergeDelivery (WK-0132 Slice 3)', () => {
     );
     await createDeliveryBranch(repoDir, 'HO-0020');
 
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0020' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0020') });
 
     expect(result.ok).toBe(false);
     if (result.ok) throw new Error('expected refusal, got ok');
@@ -1102,7 +1112,7 @@ describe('mergeDelivery (WK-0132 Slice 3)', () => {
     );
     await createDeliveryBranch(repoDir, 'HO-0022');
 
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0022' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0022') });
 
     expect(result.ok).toBe(false);
     if (result.ok) throw new Error('expected refusal, got ok');
@@ -1126,7 +1136,7 @@ describe('mergeDelivery (WK-0132 Slice 3)', () => {
     );
     await createDeliveryBranch(repoDir, 'HO-0022');
 
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0022' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0022') });
 
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error(result.message);
@@ -1175,7 +1185,7 @@ describe('mergeDelivery (WK-0132 Slice 3)', () => {
     // The older review's finding still needs its judgment; the newer review governs.
     const result = await mergeDelivery({
       dir: repoDir,
-      handoff_id: 'HO-0024',
+      work_item: await workItemOf(repoDir, 'HO-0024'),
       judgments: [{ finding: 'F1', judgment: 'dismiss', reason: 'fixed in the same delivery' }],
     });
 
@@ -1200,7 +1210,7 @@ describe('mergeDelivery (WK-0132 Slice 3)', () => {
     );
     await createDeliveryBranch(repoDir, 'HO-0027');
 
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0027' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0027') });
 
     expect(result.ok).toBe(false);
     if (result.ok) throw new Error('expected refusal, got ok');
@@ -1227,7 +1237,7 @@ describe('mergeDelivery (WK-0132 Slice 3)', () => {
     );
     await createDeliveryBranch(repoDir, 'HO-0030');
 
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0030' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0030') });
 
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
@@ -1248,7 +1258,7 @@ describe('mergeDelivery (WK-0132 Slice 3)', () => {
     );
     await createDeliveryBranch(repoDir, 'HO-0030');
 
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0030' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0030') });
 
     expect(result.ok).toBe(false);
     if (result.ok) throw new Error('expected refusal, got ok');
@@ -1276,6 +1286,44 @@ describe('mergeDelivery (WK-0132 Slice 3)', () => {
   });
 });
 
+describe('mergeDelivery: work_item input and the active-run gate', () => {
+  it('refuses MISSING_FIELD for a work_item of the wrong shape', async () => {
+    const result = await mergeDelivery({ dir: repoDir, work_item: 'not-a-work-item' });
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error('expected refusal, got ok');
+    expect(result.error).toBe('MISSING_FIELD');
+    expect(result.message).toContain('not-a-work-item');
+  });
+
+  it('refuses ACTIVE_RUN_EXISTS naming the run and its handoff, before anything is committed', async () => {
+    await writeAndCommit(
+      repoDir,
+      {
+        'wiki/handoffs/HO-0001.md': makeImplementHO('HO-0001', 'Implement thing', 'WK-0001'),
+        'wiki/handoffs/HO-0002.md': makeReviewHO('HO-0002', 'Code review: Implement thing', 'dispatch/HO-0001', 'WK-0001'),
+        'wiki/handoffs/HO-0002.response.md': makeReviewResponse('no_findings', 'HO-0001', false),
+      },
+      'add implement + review HOs',
+    );
+    await createDeliveryBranch(repoDir, 'HO-0001');
+
+    const activeRunId = 'RUN-00000000-0000-4000-8000-000000000099';
+    const runDir = join(repoDir, '.agent-runs', 'runs', 'HO-0001', activeRunId);
+    await mkdir(runDir, { recursive: true });
+    await writeFile(join(runDir, 'state.json'), JSON.stringify({ status: 'running', pid: process.pid }));
+
+    const before = await headSha(repoDir);
+    const result = await mergeDelivery({ dir: repoDir, work_item: 'WK-0001' });
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error('expected refusal, got ok');
+    expect(result.error).toBe('ACTIVE_RUN_EXISTS');
+    expect(result.message).toContain('HO-0001');
+    expect(result.message).toContain(activeRunId);
+    expect(await headSha(repoDir)).toBe(before);
+    expect(await branchExists(repoDir, 'dispatch/HO-0001')).toBe(true);
+  });
+});
+
 describe('mergeDelivery host validation gate (WK-0294, DEC-0047 A1.2 / A2 R6 R8 / A4.1 A4.5)', () => {
   async function setupReviewedDelivery(): Promise<void> {
     await writeAndCommit(
@@ -1294,7 +1342,7 @@ describe('mergeDelivery host validation gate (WK-0294, DEC-0047 A1.2 / A2 R6 R8 
   it('gates a passing merge on evidence and merges the evidence sha', async () => {
     await setupReviewedDelivery();
     const branchSha = (await execFile('git', ['rev-parse', 'dispatch/HO-0001'], { cwd: repoDir })).stdout.trim();
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0001') });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.data).toMatchObject({ gate: 'evidence', mergedSha: branchSha, validationSteps: 1 });
@@ -1306,7 +1354,7 @@ describe('mergeDelivery host validation gate (WK-0294, DEC-0047 A1.2 / A2 R6 R8 
     await setupReviewedDelivery();
     await rm(evidencePath(repoDir, 'HO-0001'));
     const branchSha = (await execFile('git', ['rev-parse', 'dispatch/HO-0001'], { cwd: repoDir })).stdout.trim();
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0001') });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.data).toMatchObject({ gate: 'evidence', mergedSha: branchSha });
@@ -1319,7 +1367,7 @@ describe('mergeDelivery host validation gate (WK-0294, DEC-0047 A1.2 / A2 R6 R8 
     await setupReviewedDelivery();
     await writeFile(evidencePath(repoDir, 'HO-0001'), '{ not valid json');
     const branchSha = (await execFile('git', ['rev-parse', 'dispatch/HO-0001'], { cwd: repoDir })).stdout.trim();
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0001') });
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
     expect(result.data).toMatchObject({ gate: 'evidence', mergedSha: branchSha });
@@ -1332,7 +1380,7 @@ describe('mergeDelivery host validation gate (WK-0294, DEC-0047 A1.2 / A2 R6 R8 
     await setupReviewedDelivery();
     await removeValidationRegistry(repoDir);
     const before = await headSha(repoDir);
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0001') });
     expect(result.ok).toBe(false);
     if (result.ok) throw new Error('expected refusal, got ok');
     expect(result.error).toBe('NO_VALIDATION_REGISTRY');
@@ -1363,7 +1411,7 @@ describe('mergeDelivery host validation gate (WK-0294, DEC-0047 A1.2 / A2 R6 R8 
       },
       'register a setup-only registry with no commands',
     );
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0001') });
     expect(result.ok).toBe(false);
     if (result.ok) throw new Error('expected refusal, got ok');
     expect(result.error).toBe('NO_VALIDATION_REGISTRY');
@@ -1377,7 +1425,7 @@ describe('mergeDelivery host validation gate (WK-0294, DEC-0047 A1.2 / A2 R6 R8 
     await removeValidationRegistry(repoDir);
     const result = await mergeDelivery({
       dir: repoDir,
-      handoff_id: 'HO-0001',
+      work_item: await workItemOf(repoDir, 'HO-0001'),
       override: { reason: 'no tests yet', actor: 'operator', surface: 'api' },
     });
     expect(result.ok).toBe(true);
@@ -1400,7 +1448,7 @@ describe('mergeDelivery host validation gate (WK-0294, DEC-0047 A1.2 / A2 R6 R8 
     const notesPath = `${homedir()}/notes`;
     const result = await mergeDelivery({
       dir: repoDir,
-      handoff_id: 'HO-0001',
+      work_item: await workItemOf(repoDir, 'HO-0001'),
       override: { reason: `see ${notesPath} for context`, actor: 'operator', surface: 'api' },
     });
     expect(result.ok).toBe(true);
@@ -1418,7 +1466,7 @@ describe('mergeDelivery host validation gate (WK-0294, DEC-0047 A1.2 / A2 R6 R8 
     const before = await headSha(repoDir);
     const result = await mergeDelivery({
       dir: repoDir,
-      handoff_id: 'HO-0001',
+      work_item: await workItemOf(repoDir, 'HO-0001'),
       override: { reason: '  ', actor: 'operator', surface: 'api' },
     });
     expect(result.ok).toBe(false);
@@ -1443,7 +1491,7 @@ describe('mergeDelivery host validation gate (WK-0294, DEC-0047 A1.2 / A2 R6 R8 
       },
       'register two passing commands',
     );
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0001') });
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
     expect(result.data.validationSteps).toBe(2);
@@ -1460,7 +1508,7 @@ describe('mergeDelivery host validation gate (WK-0294, DEC-0047 A1.2 / A2 R6 R8 
       'add HOs',
     );
     await createDeliveryBranch(repoDir, 'HO-0001');
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0001') });
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.message).toContain('no reviewed_run stamp');
@@ -1469,7 +1517,7 @@ describe('mergeDelivery host validation gate (WK-0294, DEC-0047 A1.2 / A2 R6 R8 
   it('refuses evidence that belongs to a different run than the review reviewed', async () => {
     await setupReviewedDelivery();
     await writeEvidence(repoDir, 'HO-0001', { run_id: 'RUN-other' });
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0001') });
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.message).toContain('RUN-other');
@@ -1479,7 +1527,7 @@ describe('mergeDelivery host validation gate (WK-0294, DEC-0047 A1.2 / A2 R6 R8 
   it.skipIf(!BWRAP_FUNCTIONAL)('refuses a failing command without an override, naming it and carrying the jail hermeticity teaching sentence', async () => {
     await setupReviewedDelivery();
     await registerFailingCommand(repoDir);
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0001') });
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error).toBe('ADMISSION_FAILED');
@@ -1495,7 +1543,7 @@ describe('mergeDelivery host validation gate (WK-0294, DEC-0047 A1.2 / A2 R6 R8 
   it.skipIf(!BWRAP_FUNCTIONAL)('refuses a timed-out command without an override, naming the timeout and calling merge-delivery again — never a fix-up', async () => {
     await setupReviewedDelivery();
     await registerTimingOutCommand(repoDir);
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0001') });
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error).toBe('ADMISSION_FAILED');
@@ -1519,11 +1567,11 @@ describe('mergeDelivery host validation gate (WK-0294, DEC-0047 A1.2 / A2 R6 R8 
       { 'wiki/.dispatch/validation.json': JSON.stringify({ schema_version: 1, commands: [{ name: 'test', argv: ['bash', '-c', 'test ! -f delivered-file.ts'], timeout_ms: 30_000 }] }) },
       'register a command the delivery breaks',
     );
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0001') });
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.message).toContain('this delivery introduced the failure');
-    expect(result.message).toContain('dispatch a fix-up handoff with base_ref: dispatch/HO-0001');
+    expect(result.message).toContain('dispatch with work_item, slice and fixup_context, then call merge-delivery with work_item');
     expect(result.message).toContain('An override needs an explicit operator instruction.');
     expect(result.message).not.toContain(JAIL_HERMETICITY_TEACHING_SENTENCE);
   });
@@ -1535,7 +1583,7 @@ describe('mergeDelivery host validation gate (WK-0294, DEC-0047 A1.2 / A2 R6 R8 
     const copy = join(repoDir, '.agent-runs', 'runs', 'HO-0002', 'RUN-review', 'validation-evidence.json');
     await mkdir(join(copy, '..'), { recursive: true });
     await writeFile(copy, JSON.stringify({ outcome: 'pass' }));
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0001') });
     expect(result.ok).toBe(false);
   });
 
@@ -1544,7 +1592,7 @@ describe('mergeDelivery host validation gate (WK-0294, DEC-0047 A1.2 / A2 R6 R8 
     await registerFailingCommand(repoDir);
     const result = await mergeDelivery({
       dir: repoDir,
-      handoff_id: 'HO-0001',
+      work_item: await workItemOf(repoDir, 'HO-0001'),
       override: { reason: '  ', actor: 'operator', surface: 'api' },
     });
     expect(result.ok).toBe(false);
@@ -1558,7 +1606,7 @@ describe('mergeDelivery host validation gate (WK-0294, DEC-0047 A1.2 / A2 R6 R8 
     await registerFailingCommand(repoDir);
     const result = await mergeDelivery({
       dir: repoDir,
-      handoff_id: 'HO-0001',
+      work_item: await workItemOf(repoDir, 'HO-0001'),
       override: { reason: 'flaky upstream test, tracked in WK-9999', actor: 'operator', surface: 'mcp' },
     });
     expect(result.ok).toBe(true);
@@ -1588,7 +1636,7 @@ describe('mergeDelivery host validation gate (WK-0294, DEC-0047 A1.2 / A2 R6 R8 
     const before = await headSha(repoDir);
     const result = await mergeDelivery({
       dir: repoDir,
-      handoff_id: 'HO-0001',
+      work_item: await workItemOf(repoDir, 'HO-0001'),
       override: { reason: 'try anyway', actor: 'operator', surface: 'api' },
     });
     expect(result.ok).toBe(false);
@@ -1607,7 +1655,7 @@ describe('mergeDelivery host validation gate (WK-0294, DEC-0047 A1.2 / A2 R6 R8 
     await execFile('git', ['checkout', base], { cwd: repoDir });
     const result = await mergeDelivery({
       dir: repoDir,
-      handoff_id: 'HO-0001',
+      work_item: await workItemOf(repoDir, 'HO-0001'),
       override: { reason: 'please', actor: 'operator', surface: 'api' },
     });
     expect(result.ok).toBe(false);
@@ -1628,7 +1676,7 @@ describe('mergeDelivery host validation gate (WK-0294, DEC-0047 A1.2 / A2 R6 R8 
     await writeEvidence(repoDir, 'HO-0001', {});
     const before = await headSha(repoDir);
     for (const override of [undefined, { reason: 'please', actor: 'operator', surface: 'api' as const }]) {
-      const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001', ...(override ? { override } : {}) });
+      const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0001'), ...(override ? { override } : {}) });
       expect(result.ok).toBe(false);
       if (result.ok) return;
       expect(result.error).toBe('ADMISSION_FAILED');
@@ -1643,7 +1691,7 @@ describe('mergeDelivery host validation gate (WK-0294, DEC-0047 A1.2 / A2 R6 R8 
     await setupReviewedDelivery();
     await writeEvidence(repoDir, 'HO-0001', { delivery_sha: 'f'.repeat(40) });
     const branchSha = (await execFile('git', ['rev-parse', 'dispatch/HO-0001'], { cwd: repoDir })).stdout.trim();
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0001') });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.data).toMatchObject({ gate: 'evidence', mergedSha: branchSha });
@@ -1661,11 +1709,13 @@ describe('mergeDelivery host validation gate (WK-0294, DEC-0047 A1.2 / A2 R6 R8 
       'add HOs',
     );
     await createDeliveryBranch(repoDir, 'HO-0001');
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0001') });
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error).toBe('ADMISSION_FAILED');
-    expect(result.message).toContain('no reviewed_sha stamp');
+    // A review with no reviewed_sha counts for no chain (WK-0461 s1): the refusal is "no governing
+    // review found" rather than a later stamp-specific message.
+    expect(result.message).toContain('No code_review HO found whose reviewed_sha is a commit of HEAD..dispatch/HO-0001');
   });
 
   // Why: HO-0220 F1 — a forged reviewed_run must never point the gate at another run's worker-writable dir.
@@ -1685,7 +1735,7 @@ describe('mergeDelivery host validation gate (WK-0294, DEC-0047 A1.2 / A2 R6 R8 
     // Lands in .agent-runs/runs/HO-0003/<run>/ — a run dir another HO's worker can write.
     await writeEvidence(repoDir, 'HO-0001', { run_id: planted }, planted);
     const before = await headSha(repoDir);
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0001') });
     expect(result.ok).toBe(false);
     expect(await headSha(repoDir)).toBe(before);
     expect(await branchExists(repoDir, 'dispatch/HO-0001')).toBe(true);
@@ -1708,7 +1758,7 @@ describe('mergeDelivery host validation gate (WK-0294, DEC-0047 A1.2 / A2 R6 R8 
     );
     const result = await mergeDelivery({
       dir: repoDir,
-      handoff_id: 'HO-0001',
+      work_item: await workItemOf(repoDir, 'HO-0001'),
       override: { reason: 'the registered runtime root is gone', actor: 'operator', surface: 'api' },
     });
     expect(result.ok).toBe(true);
@@ -1722,7 +1772,7 @@ describe('mergeDelivery host validation gate (WK-0294, DEC-0047 A1.2 / A2 R6 R8 
   it.skipIf(!BWRAP_FUNCTIONAL)('revalidates under the current registry when the stored evidence is from another one, and merges a red head under an override', async () => {
     await setupReviewedDelivery();
     await registerFailingCommand(repoDir);
-    const refused = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+    const refused = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0001') });
     expect(refused.ok).toBe(false);
     if (refused.ok) return;
     expect(refused.message).toContain('host validation failed (test)');
@@ -1730,7 +1780,7 @@ describe('mergeDelivery host validation gate (WK-0294, DEC-0047 A1.2 / A2 R6 R8 
 
     const overridden = await mergeDelivery({
       dir: repoDir,
-      handoff_id: 'HO-0001',
+      work_item: await workItemOf(repoDir, 'HO-0001'),
       override: { reason: 'registry change is unrelated to this delivery', actor: 'operator', surface: 'cli' },
     });
     expect(overridden.ok).toBe(true);
@@ -1785,7 +1835,7 @@ describe('mergeDelivery over a fix-up chain', () => {
 
   it('merges a fix-up chain head using the review of an earlier chain member, with evidence for the head sha', async () => {
     const { shaF } = await setupFixupChain();
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0002' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0002') });
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
     expect(result.data).toMatchObject({ mergedBranch: 'dispatch/HO-0002', reviewId: 'HO-0003', gate: 'evidence', mergedSha: shaF });
@@ -1798,7 +1848,7 @@ describe('mergeDelivery over a fix-up chain', () => {
     const handSha = (await execFile('git', ['rev-parse', 'dispatch/HO-0001'], { cwd: repoDir })).stdout.trim();
     const before = await headSha(repoDir);
     for (const override of [undefined, { reason: 'please', actor: 'operator', surface: 'api' as const }]) {
-      const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0002', ...(override ? { override } : {}) });
+      const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0002'), ...(override ? { override } : {}) });
       expect(result.ok).toBe(false);
       if (result.ok) return;
       expect(result.error).toBe('ADMISSION_FAILED');
@@ -1820,7 +1870,7 @@ describe('mergeDelivery over a fix-up chain', () => {
     const { shaA } = await setupFixupChain({ betweenCommit: true, betweenCommitMessage: 'salvage: HO-0001 RUN-abc' });
     const handSha = (await execFile('git', ['rev-parse', 'dispatch/HO-0001'], { cwd: repoDir })).stdout.trim();
     const before = await headSha(repoDir);
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0002' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0002') });
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error).toBe('ADMISSION_FAILED');
@@ -1838,7 +1888,7 @@ describe('mergeDelivery over a fix-up chain', () => {
     await registerFailingCommand(repoDir);
     const evidenceA = JSON.parse(await readFile(evidencePath(repoDir, 'HO-0001'), 'utf8'));
     expect(evidenceA.outcome).toBe('pass');
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0002' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0002') });
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error).toBe('ADMISSION_FAILED');
@@ -1848,7 +1898,7 @@ describe('mergeDelivery over a fix-up chain', () => {
 
   it('reports review and delivery counts', async () => {
     await setupFixupChain({ headReview: true });
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0002' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0002') });
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
     expect(result.data).toMatchObject({ reviewId: 'HO-0004', reviewCount: 2, implementDeliveries: 2 });
@@ -1856,7 +1906,7 @@ describe('mergeDelivery over a fix-up chain', () => {
 
   it('deletes fully merged intermediate chain branches', async () => {
     await setupFixupChain();
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0002' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0002') });
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
     expect(result.data.deletedBranches).toEqual(['dispatch/HO-0002', 'dispatch/HO-0001']);
@@ -1865,21 +1915,28 @@ describe('mergeDelivery over a fix-up chain', () => {
     expect(await branchExists(repoDir, 'dispatch/HO-0002')).toBe(false);
   });
 
-  it('keeps a member branch that is not fully merged, with the reason, and deletes the rest', async () => {
+  // WK-0461 s1: merge-delivery now resolves the work item's chain end itself (findWorkItemChainHead)
+  // before anything else, so a commit landing directly on an earlier member's own branch ref — moving
+  // it away from being an ancestor of the chain end — makes the work item have two unmerged dispatch/
+  // branches that do not contain each other. That refuses SLICE_NOT_READY (two_chain_heads) up front;
+  // it never reaches the kept-branch bookkeeping this test used to exercise through handoff_id.
+  it('refuses two_chain_heads when an earlier member\'s own branch ref moved away from the chain end, instead of merging and keeping it', async () => {
     await setupFixupChain();
-    // A commit lands on the first member's branch after the head was cut: the merge does not carry it.
+    // A commit lands on the first member's branch after the head was cut: it no longer contains, nor is contained by, dispatch/HO-0002.
     const base = (await execFile('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: repoDir })).stdout.trim();
     await execFile('git', ['checkout', 'dispatch/HO-0001'], { cwd: repoDir });
     await writeAndCommit(repoDir, { 'late.ts': 'export const late = 1;\n' }, 'a commit after the head was cut');
     await execFile('git', ['checkout', base], { cwd: repoDir });
 
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0002' });
-    expect(result.ok).toBe(true);
-    if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
-    expect(result.data.deletedBranches).toEqual(['dispatch/HO-0002']);
-    expect(result.data.keptBranches).toEqual([{ branch: 'dispatch/HO-0001', reason: 'not fully merged into the merge target' }]);
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0002') });
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error('expected refusal, got ok');
+    expect(result.error).toBe('SLICE_NOT_READY');
+    expect(result.message).toContain('two unmerged dispatch/ branches');
+    expect(result.message).toContain('dispatch/HO-0001');
+    expect(result.message).toContain('dispatch/HO-0002');
     expect(await branchExists(repoDir, 'dispatch/HO-0001')).toBe(true);
-    expect(await branchExists(repoDir, 'dispatch/HO-0002')).toBe(false);
+    expect(await branchExists(repoDir, 'dispatch/HO-0002')).toBe(true);
   });
 
   it('refuses a slice delivered after the governing review (no fixup_context), with or without an override', async () => {
@@ -1898,7 +1955,7 @@ describe('mergeDelivery over a fix-up chain', () => {
     const sliceSha = (await execFile('git', ['rev-parse', 'dispatch/HO-0002'], { cwd: repoDir })).stdout.trim();
     const before = await headSha(repoDir);
     for (const override of [undefined, { reason: 'please', actor: 'operator', surface: 'api' as const }]) {
-      const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0002', ...(override ? { override } : {}) });
+      const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0002'), ...(override ? { override } : {}) });
       expect(result.ok).toBe(false);
       if (result.ok) return;
       expect(result.error).toBe('ADMISSION_FAILED');
@@ -1927,7 +1984,7 @@ describe('mergeDelivery over a fix-up chain', () => {
     await createDeliveryBranch(repoDir, 'HO-0001');
     await createDeliveryBranch(repoDir, 'HO-0002', { 'slice.ts': 'export const slice = 1;\n' }, 'dispatch/HO-0001');
     const sliceSha = (await execFile('git', ['rev-parse', 'dispatch/HO-0002'], { cwd: repoDir })).stdout.trim();
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0002' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0002') });
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
     expect(result.data).toMatchObject({ mergedBranch: 'dispatch/HO-0002', reviewId: 'HO-0004', mergedSha: sliceSha });
@@ -1955,7 +2012,8 @@ interface JudgmentsRecord {
 
 async function refusal(dir: string, handoffId: string, judgments?: Parameters<typeof mergeDelivery>[0]['judgments']): Promise<string> {
   const before = await headSha(dir);
-  const result = await mergeDelivery({ dir, handoff_id: handoffId, ...(judgments !== undefined ? { judgments } : {}) });
+  const workItem = await workItemOf(dir, handoffId);
+  const result = await mergeDelivery({ dir, work_item: workItem, ...(judgments !== undefined ? { judgments } : {}) });
   if (result.ok) throw new Error('expected refusal, got ok');
   expect(result.error).toBe('ADMISSION_FAILED');
   // Nothing was committed, merged or deleted.
@@ -2016,7 +2074,7 @@ describe('mergeDelivery: every slice row of the work item must be in the chain',
     await writeSlicesWorkItem(repoDir, 'WK-0001', [{ id: 's1' }, { id: 's2' }]);
     await setupTwoRowChain();
 
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0002' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0002') });
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
     expect(result.data.slicesNotRequired).toEqual([]);
@@ -2028,7 +2086,7 @@ describe('mergeDelivery: every slice row of the work item must be in the chain',
     await writeSlicesWorkItem(repoDir, 'WK-0001', [{ id: 's1' }, { id: 's2' }, { id: 's3' }]);
 
     const before = await headSha(repoDir);
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0002' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0002') });
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error).toBe('SLICES_UNDELIVERED');
@@ -2046,7 +2104,7 @@ describe('mergeDelivery: every slice row of the work item must be in the chain',
     const before = await headSha(repoDir);
     const result = await mergeDelivery({
       dir: repoDir,
-      handoff_id: 'HO-0002',
+      work_item: await workItemOf(repoDir, 'HO-0002'),
       override: { reason: 'please', actor: 'operator', surface: 'api' },
     });
     expect(result.ok).toBe(false);
@@ -2064,7 +2122,7 @@ describe('mergeDelivery: every slice row of the work item must be in the chain',
     // DIRTY_REPO while it has uncommitted edits — commit the row-3 edit so the merge can proceed.
     await writeAndCommit(repoDir, {}, 'add row s3');
 
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0002' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0002') });
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
     expect(result.data.slicesNotRequired).toEqual([{ work_item: 'WK-0001', slice: 's3', status: 'cancelled' }]);
@@ -2074,7 +2132,7 @@ describe('mergeDelivery: every slice row of the work item must be in the chain',
     await writeSlicesWorkItem(repoDir, 'WK-0001');
     await setupTwoRowChain();
 
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0002' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0002') });
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
     expect(result.data.slicesNotRequired).toEqual([]);
@@ -2087,7 +2145,7 @@ describe('mergeDelivery: every slice row of the work item must be in the chain',
     await writeAndCommit(repoDir, {}, 'add row s3 as done');
 
     const before = await headSha(repoDir);
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0002' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0002') });
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error).toBe('SLICES_UNDELIVERED');
@@ -2102,7 +2160,7 @@ describe('mergeDelivery: every slice row of the work item must be in the chain',
     await writeSlicesWorkItem(repoDir, 'WK-0001', [{ id: 's1' }, { id: 's2' }, { id: 's3', status: 'cancelled' }]);
     await writeAndCommit(repoDir, {}, 'add row s3');
 
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0002' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0002') });
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
     expect(result.data.judgmentsRecord).toBe('wiki/handoffs/HO-0002.judgments.json');
@@ -2116,7 +2174,7 @@ describe('mergeDelivery: every slice row of the work item must be in the chain',
     await writeSlicesWorkItem(repoDir, 'WK-0001', [{ id: 's1' }, { id: 's2' }]);
     await setupTwoRowChain();
 
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0002' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0002') });
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
     expect(result.data.sliceStatus.written).toEqual([
@@ -2146,7 +2204,7 @@ describe('mergeDelivery: every slice row of the work item must be in the chain',
     await writeFile(recordPath, `${await readFile(recordPath, 'utf-8')}\nUncommitted edit.\n`);
 
     const before = await headSha(repoDir);
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0002' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0002') });
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error).toBe('DIRTY_REPO');
@@ -2163,7 +2221,7 @@ describe('mergeDelivery: every slice row of the work item must be in the chain',
     const recordPath = join(repoDir, 'wiki', 'issues', 'WK-0001.md');
     await writeFile(recordPath, `${await readFile(recordPath, 'utf-8')}\nUncommitted edit.\n`);
 
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0002' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0002') });
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
     expect(result.data.sliceStatus.written).toEqual([]);
@@ -2219,7 +2277,7 @@ describe('mergeDelivery: every slice row of the work item must be in the chain',
 
     const wikiHeadBefore = (await execFile('git', ['rev-parse', 'HEAD'], { cwd: wikiDir })).stdout.trim();
 
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0001') });
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
     expect(result.data.sliceStatus.written).toEqual([{ work_item: 'WK-0001', slice: 's1', status: 'done' }]);
@@ -2242,7 +2300,7 @@ describe('mergeDelivery: every slice row of the work item must be in the chain',
       'add first chain HOs',
     );
     await createDeliveryBranch(repoDir, 'HO-0001');
-    const first = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+    const first = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0001') });
     expect(first.ok).toBe(true);
     if (!first.ok) throw new Error(`expected ok, got: ${first.error}: ${first.message}`);
 
@@ -2260,7 +2318,7 @@ describe('mergeDelivery: every slice row of the work item must be in the chain',
     );
     await createDeliveryBranch(repoDir, 'HO-0003', { 'delivered-file-2.ts': 'export const y = 2;\n' });
 
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0003' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0003') });
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
     expect(result.data.slicesNotRequired).toEqual([]);
@@ -2289,7 +2347,7 @@ describe('mergeDelivery judgments', () => {
     await setupReviewed(twoFindings());
     const result = await mergeDelivery({
       dir: repoDir,
-      handoff_id: 'HO-0001',
+      work_item: await workItemOf(repoDir, 'HO-0001'),
       judgments: [
         { finding: 'F1', judgment: 'dismiss', reason: 'not a defect' },
         { finding: 'F2', judgment: 'defer', reason: 'tracked for a later slice' },
@@ -2325,7 +2383,7 @@ describe('mergeDelivery judgments', () => {
     const notesPath = `${homedir()}/notes`;
     const result = await mergeDelivery({
       dir: repoDir,
-      handoff_id: 'HO-0001',
+      work_item: await workItemOf(repoDir, 'HO-0001'),
       judgments: [
         { finding: 'F1', judgment: 'dismiss', reason: `see ${notesPath} for context` },
         { finding: 'F2', judgment: 'defer', reason: 'tracked for a later slice' },
@@ -2343,7 +2401,7 @@ describe('mergeDelivery judgments', () => {
     await setupReviewed(makeReviewResponse('changes_requested', 'HO-0001', true));
     await writeAndCommit(repoDir, { 'wiki/handoffs/HO-0003.md': makeImplementHO('HO-0003', 'Fix thing', 'WK-0001', 'fix the review finding') }, 'add fix-up HO');
     await createDeliveryBranch(repoDir, 'HO-0003', { 'fix.ts': 'export const fix = 1;\n' }, 'dispatch/HO-0001');
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0003', judgments: [{ finding: 'F1', judgment: 'fix' }] });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0003'), judgments: [{ finding: 'F1', judgment: 'fix' }] });
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
     expect(result.data).toMatchObject({ mergedBranch: 'dispatch/HO-0003', judgments: { total: 1, fix: 1, dismiss: 0, defer: 0 } });
@@ -2356,7 +2414,7 @@ describe('mergeDelivery judgments', () => {
     await setupReviewed(makeReviewResponse('changes_requested', 'HO-0001', true));
     const message = await refusal(repoDir, 'HO-0001', [{ finding: 'F1', judgment: 'fix' }]);
     expect(message).toContain('HO-0002/F1 judged fix, but no delivery follows review HO-0002');
-    expect(message).toContain('dispatch a fix-up handoff with base_ref dispatch/HO-0001');
+    expect(message).toContain('dispatch with work_item, slice and fixup_context, then merge-delivery with work_item');
     expect(message).toContain('judge it dismiss only when a read of the code refutes it, with that read as the reason');
   });
 
@@ -2372,11 +2430,13 @@ describe('mergeDelivery judgments', () => {
     );
     await createDeliveryBranch(repoDir, 'HO-0001');
     const message = await refusal(repoDir, 'HO-0001', [{ finding: 'F1', judgment: 'fix' }]);
-    expect(message).toContain('carries no reviewed_sha stamp');
+    // A review with no reviewed_sha counts for no chain (WK-0461 s1): it never reaches "no findings to judge".
+    expect(message).toContain('No code_review HO found whose reviewed_sha is a commit of HEAD..dispatch/HO-0001');
   });
 
-  // Why: a review of a commit the branch does not hold cannot be followed by a delivery on this branch.
-  it('refuses a fix for a review whose reviewed_sha is not part of the branch', async () => {
+  // Why: a review whose reviewed_sha is not a commit of the chain counts for no chain (WK-0461 s1):
+  // it is filtered out before judgeFindings runs, so a judgment naming it is now an unknown review.
+  it('refuses a fix judgment naming a review whose reviewed_sha is not a commit of the chain', async () => {
     const stray = (await execFile('git', ['commit-tree', 'HEAD^{tree}', '-m', 'a commit of another history'], { cwd: repoDir })).stdout.trim();
     await writeAndCommit(
       repoDir,
@@ -2391,8 +2451,7 @@ describe('mergeDelivery judgments', () => {
     );
     await createDeliveryBranch(repoDir, 'HO-0001');
     const message = await refusal(repoDir, 'HO-0001', [{ review: 'HO-0002', finding: 'F1', judgment: 'fix' }]);
-    expect(message).toContain(`HO-0002/F1 judged fix, but review HO-0002 reviewed ${stray}, which is not part of dispatch/HO-0001`);
-    expect(message).toContain('judge this finding dismiss, naming that review in the reason');
+    expect(message).toContain('judgment for HO-0002/F1 names an unknown review: no findings to judge in HO-0002');
   });
 
   it('refuses a missing judgment, listing the finding with severity and title, and commits nothing', async () => {
@@ -2451,7 +2510,7 @@ describe('mergeDelivery judgments', () => {
 
     const result = await mergeDelivery({
       dir: repoDir,
-      handoff_id: 'HO-0002',
+      work_item: await workItemOf(repoDir, 'HO-0002'),
       judgments: [
         { review: 'HO-0003', finding: 'F1', judgment: 'fix' },
         { review: 'HO-0004', finding: 'F1', judgment: 'defer', reason: 'later' },
@@ -2469,7 +2528,7 @@ describe('mergeDelivery judgments', () => {
     const message = await refusal(repoDir, 'HO-0001', [{ finding: 'F1', judgment: 'dismiss', reason: 'x' }]);
     expect(message).toContain('no review on the chain has findings');
 
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0001') });
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
     expect(result.data.judgments).toEqual({ total: 0, fix: 0, dismiss: 0, defer: 0 });
@@ -2479,7 +2538,7 @@ describe('mergeDelivery judgments', () => {
 
   it('contributes no findings from a prose-only (advisory) review', async () => {
     await setupReviewed(makeProseOnlyReviewResponse('HO-0001'));
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0001') });
     expect(result.ok).toBe(true);
   });
 
@@ -2487,19 +2546,19 @@ describe('mergeDelivery judgments', () => {
     await setupReviewed(makeReviewResponse('changes_requested', 'HO-0001', true));
     await registerFailingCommand(repoDir);
     const judgments = [{ finding: 'F1', judgment: 'dismiss' as const, reason: 'not a defect' }];
-    const red = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001', judgments });
+    const red = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0001'), judgments });
     expect(red.ok).toBe(false);
     if (red.ok) return;
     expect(red.message).toContain('host validation failed (test)');
     expect((await readdir(join(repoDir, 'wiki', 'handoffs'))).filter((f) => f.endsWith('.judgments.json'))).toEqual([]);
 
     const override = { reason: 'operator says so', actor: 'operator', surface: 'api' as const };
-    const noJudgment = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001', override });
+    const noJudgment = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0001'), override });
     expect(noJudgment.ok).toBe(false);
     if (noJudgment.ok) return;
     expect(noJudgment.message).toContain('no judgment for: HO-0002/F1');
 
-    const both = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001', judgments, override });
+    const both = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0001'), judgments, override });
     expect(both.ok).toBe(true);
     if (!both.ok) return;
     expect(both.data).toMatchObject({ gate: 'override', judgments: { total: 1, dismiss: 1 } });
@@ -2697,7 +2756,7 @@ describe('mergeDelivery: a finding whose block had one dropped affected_paths en
     await setupReviewed();
     const result = await mergeDelivery({
       dir: repoDir,
-      handoff_id: 'HO-0001',
+      work_item: await workItemOf(repoDir, 'HO-0001'),
       judgments: [{ finding: 'F1', judgment: 'dismiss', reason: 'not a defect' }],
     });
     expect(result.ok).toBe(true);
@@ -2724,16 +2783,17 @@ describe('mergeDelivery with a review handoff that cannot be read', () => {
     await createDeliveryBranch(repoDir, 'HO-0001');
   }
 
-  it('refuses when an unparsable handoff names a branch of the chain as its base_ref, naming the file and the problem', async () => {
+  it('refuses when an unparsable handoff names a commit of the chain as its reviewed_sha, naming the file and the problem', async () => {
     await setupReviewed();
+    const branchSha = (await execFile('git', ['rev-parse', 'dispatch/HO-0001'], { cwd: repoDir })).stdout.trim();
     // A newer review whose frontmatter lost its mode: it would govern if it parsed.
     await writeAndCommit(
       repoDir,
-      { 'wiki/handoffs/HO-0003.md': '---\nschema_version: 1\nid: "HO-0003"\ntitle: "Code review"\nbase_ref: dispatch/HO-0001\n---\n\n# broken\n' },
+      { 'wiki/handoffs/HO-0003.md': `---\nschema_version: 1\nid: "HO-0003"\ntitle: "Code review"\nreviewed_sha: "${branchSha}"\n---\n\n# broken\n` },
       'add a review handoff that does not parse',
     );
     const before = await headSha(repoDir);
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0001') });
     expect(result.ok).toBe(false);
     if (result.ok) throw new Error('expected refusal, got ok');
     expect(result.message).toContain('HO-0003.md');
@@ -2749,14 +2809,14 @@ describe('mergeDelivery with a review handoff that cannot be read', () => {
       { 'wiki/handoffs/HO-0003.md': '---\nid: "HO-0003"\nbase_ref: dispatch/HO-0099\n---\n\n# broken\n' },
       'add an unrelated handoff that does not parse',
     );
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0001') });
     expect(result.ok).toBe(true);
   });
 
   it('refuses when a handoff file cannot be read for a reason other than not found, naming the file', async () => {
     await setupReviewed();
     await mkdir(join(repoDir, 'wiki', 'handoffs', 'HO-0003.md'));
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0001') });
     expect(result.ok).toBe(false);
     if (result.ok) throw new Error('expected refusal, got ok');
     expect(result.message).toContain('HO-0003.md');
@@ -2783,7 +2843,7 @@ describe('mergeDelivery when git cannot merge', () => {
 
     const result = await mergeDelivery({
       dir: repoDir,
-      handoff_id: 'HO-0001',
+      work_item: await workItemOf(repoDir, 'HO-0001'),
       judgments: [{ finding: 'F1', judgment: 'dismiss', reason: 'not a defect' }],
     });
 
@@ -2818,7 +2878,7 @@ describe('mergeDelivery when git never starts the merge', () => {
     await execFile('git', ['update-index', '--assume-unchanged', 'dummy.txt'], { cwd: repoDir });
     await writeFile(join(repoDir, 'dummy.txt'), 'my local edit\n');
 
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0001') });
 
     expect(result.ok).toBe(false);
     if (result.ok) throw new Error('expected failure, got ok');
@@ -2860,7 +2920,7 @@ describe('response docs that predate the findings stamp', () => {
 
     const result = await mergeDelivery({
       dir: repoDir,
-      handoff_id: 'HO-0001',
+      work_item: await workItemOf(repoDir, 'HO-0001'),
       judgments: ['F1', 'F2', 'F3'].map((finding) => ({ finding, judgment: 'defer' as const, reason: 'predates the new flow' })),
     });
     expect(result.ok).toBe(true);
@@ -2896,7 +2956,7 @@ describe('mergeDelivery: which reviews are finished', () => {
       'wiki/handoffs/HO-0032.md': makeReviewHO('HO-0032', 'Code review: cut short', 'dispatch/HO-0030', 'WK-0001'),
       'wiki/handoffs/HO-0032.response.md': asRunOutcome(makeReviewResponse('changes_requested', 'HO-0030', true), 'failed'),
     });
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0030' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0030') });
     if (!result.ok) throw new Error(`${result.error}: ${result.message}`);
     expect(result.data).toMatchObject({ reviewId: 'HO-0031', reviewCount: 1, judgments: { total: 0 } });
   });
@@ -2913,31 +2973,38 @@ describe('mergeDelivery: which reviews are finished', () => {
     },
   );
 
-  // Pins what the merge does with a review nobody derived: no stamps, so no evidence is bound to it.
-  it('a hand-authored review without stamps governs, but the host validation gate refuses it and only an override passes', async () => {
+  // WK-0461 s1: a review with no reviewed_sha counts for no chain — it can no longer govern at all,
+  // hand-authored or not, so this never reaches the host-validation gate's own "no reviewed_run stamp"
+  // problem, and an override cannot clear "no governing review" (it is checked before any override).
+  it('a hand-authored review without stamps never governs: no code_review found, override or not', async () => {
     await chainWith({
       'wiki/handoffs/HO-0031.md': makeReviewHO('HO-0031', 'Code review: by hand', 'dispatch/HO-0030', 'WK-0001', null, null),
       'wiki/handoffs/HO-0031.response.md': makeReviewResponse('no_findings', 'HO-0030', false),
     });
     const message = await refusal(repoDir, 'HO-0030');
-    expect(message).toContain('review HO-0031 carries no reviewed_run stamp');
-    const merged = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0030', override: { reason: 'by hand', actor: 'op', surface: 'api' } });
-    if (!merged.ok) throw new Error(`${merged.error}: ${merged.message}`);
-    expect(merged.data).toMatchObject({ reviewId: 'HO-0031', gate: 'override' });
+    expect(message).toContain('No code_review HO found whose reviewed_sha is a commit of HEAD..dispatch/HO-0030');
+    const overridden = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0030'), override: { reason: 'by hand', actor: 'op', surface: 'api' } });
+    expect(overridden.ok).toBe(false);
   });
 
-  it('refuses a governing review whose reviewed_sha is not a commit in the repository, override or not', async () => {
+  // WK-0461 s1: a review whose reviewed_sha is not a commit at all can never be a commit of the
+  // chain either, so it counts for no chain and never governs — the same "no code_review found"
+  // refusal as a review with no reviewed_sha at all, override or not.
+  it('refuses a review whose reviewed_sha is not a commit in the repository: no code_review found, override or not', async () => {
     await chainWith({
       'wiki/handoffs/HO-0031.md': makeReviewHO('HO-0031', 'Code review', 'dispatch/HO-0030', 'WK-0001', REVIEWED_RUN, 'deadbeef'.repeat(5)),
       'wiki/handoffs/HO-0031.response.md': makeReviewResponse('no_findings', 'HO-0030', false),
     });
     const message = await refusal(repoDir, 'HO-0030');
-    expect(message).toContain('deadbeefdeadbeefdeadbeefdeadbeefdeadbeef is not a commit in the repository');
-    const overridden = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0030', override: { reason: 'x', actor: 'op', surface: 'api' } });
+    expect(message).toContain('No code_review HO found whose reviewed_sha is a commit of HEAD..dispatch/HO-0030');
+    const overridden = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0030'), override: { reason: 'x', actor: 'op', surface: 'api' } });
     expect(overridden.ok).toBe(false);
   });
 
-  it('refuses a fix judged on a finding of a review whose reviewed_sha is not a commit, as "not part of the branch"', async () => {
+  // WK-0461 s1: HO-0031's reviewed_sha is not a commit of the chain, so it is filtered out before
+  // judgeFindings runs — a judgment naming it is now an unknown review, never the old "not part of
+  // the branch" message (which required the review to have governed first).
+  it('refuses a fix judgment naming a review whose reviewed_sha is not a commit of the chain', async () => {
     await chainWith({
       'wiki/handoffs/HO-0031.md': makeReviewHO('HO-0031', 'Code review: pruned sha', 'dispatch/HO-0030', 'WK-0001', REVIEWED_RUN, 'deadbeef'.repeat(5)),
       'wiki/handoffs/HO-0031.response.md': makeReviewResponse('changes_requested', 'HO-0030', true),
@@ -2945,7 +3012,63 @@ describe('mergeDelivery: which reviews are finished', () => {
       'wiki/handoffs/HO-0032.response.md': makeReviewResponse('no_findings', 'HO-0030', false),
     });
     const message = await refusal(repoDir, 'HO-0030', [{ review: 'HO-0031', finding: 'F1', judgment: 'fix' }]);
-    expect(message).toContain('HO-0031/F1 judged fix, but review HO-0031 reviewed deadbeefdeadbeefdeadbeefdeadbeefdeadbeef, which is not part of dispatch/HO-0030');
+    expect(message).toContain('judgment for HO-0031/F1 names an unknown review: no findings to judge in HO-0031');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// WK-0461 s1: a finished review of an earlier, merged round governs nothing, covers nothing, and
+// adds no findings for a later round of the same work item.
+// ---------------------------------------------------------------------------
+
+describe('mergeDelivery: a review of an earlier merged round does not govern a later one', () => {
+  it("merges a second round on its own new review, ignoring the first round's review and its judged finding", async () => {
+    // Round 1: HO-0001 delivered, reviewed by HO-0002 with a finding that needs judgment to merge.
+    await writeAndCommit(
+      repoDir,
+      {
+        'wiki/handoffs/HO-0001.md': makeImplementHO('HO-0001', 'Implement thing', 'WK-0001', undefined, 's1'),
+        'wiki/handoffs/HO-0002.md': makeReviewHO('HO-0002', 'Code review: round 1', 'dispatch/HO-0001', 'WK-0001'),
+        'wiki/handoffs/HO-0002.response.md': makeReviewResponse('changes_requested', 'HO-0001', true, ['F1']),
+      },
+      'round 1: add implement + review HOs',
+    );
+    await createDeliveryBranch(repoDir, 'HO-0001');
+    const round1 = await mergeDelivery({
+      dir: repoDir,
+      work_item: 'WK-0001',
+      judgments: [{ finding: 'F1', judgment: 'dismiss', reason: 'not a defect' }],
+    });
+    if (!round1.ok) throw new Error(`expected ok, got: ${round1.error}: ${round1.message}`);
+    expect(await branchExists(repoDir, 'dispatch/HO-0001')).toBe(false);
+
+    // Round 2: a new slice (HO-0003) delivered on the new HEAD, reviewed by a new HO-0004 with its
+    // own finding F2. HO-0002's reviewed_sha is now reachable from HEAD (merged): it must not govern,
+    // must not cover any commit, and F1 must not need judging again.
+    await writeAndCommit(
+      repoDir,
+      {
+        'wiki/handoffs/HO-0003.md': makeImplementHO('HO-0003', 'Implement thing, round 2', 'WK-0001', undefined, 's2'),
+        'wiki/handoffs/HO-0004.md': makeReviewHO('HO-0004', 'Code review: round 2', 'dispatch/HO-0003', 'WK-0001'),
+        'wiki/handoffs/HO-0004.response.md': makeReviewResponse('changes_requested', 'HO-0003', true, ['F2']),
+      },
+      'round 2: add implement + review HOs',
+    );
+    await createDeliveryBranch(repoDir, 'HO-0003', { 'round2.ts': 'export const round2 = 1;\n' });
+
+    // Missing a judgment for round 2's own finding — the refusal names only F2, never F1 again.
+    const missing = await refusal(repoDir, 'HO-0003');
+    expect(missing).toContain('HO-0004/F2');
+    expect(missing).not.toContain('HO-0002/F1');
+
+    const round2 = await mergeDelivery({
+      dir: repoDir,
+      work_item: 'WK-0001',
+      judgments: [{ finding: 'F2', judgment: 'dismiss', reason: 'not a defect either' }],
+    });
+    if (!round2.ok) throw new Error(`expected ok, got: ${round2.error}: ${round2.message}`);
+    expect(round2.data).toMatchObject({ mergedBranch: 'dispatch/HO-0003', reviewId: 'HO-0004', reviewCount: 1, judgments: { total: 1, dismiss: 1 } });
+    await execFile('git', ['cat-file', '-e', 'HEAD:round2.ts'], { cwd: repoDir });
   });
 });
 
@@ -2954,8 +3077,8 @@ describe('merge-delivery MCP tool', () => {
     const { tools } = await import('../packages/dispatch-mcp/src/tools.js');
     const tool = tools.find((t) => t.name === 'merge-delivery')!;
     const entry = { finding: 'F1', judgment: 'dismiss', reason: 'not a defect' };
-    expect(tool.inputSchema.safeParse({ dir: '.', handoff_id: 'HO-0001', judgments: [entry] }).success).toBe(true);
-    expect(tool.inputSchema.safeParse({ dir: '.', handoff_id: 'HO-0001', judgments: [{ ...entry, judgment: 'ignore' }] }).success).toBe(false);
+    expect(tool.inputSchema.safeParse({ dir: '.', work_item: 'WK-0001', judgments: [entry] }).success).toBe(true);
+    expect(tool.inputSchema.safeParse({ dir: '.', work_item: 'WK-0001', judgments: [{ ...entry, judgment: 'ignore' }] }).success).toBe(false);
 
     await writeAndCommit(
       repoDir,
@@ -2967,7 +3090,7 @@ describe('merge-delivery MCP tool', () => {
       'add HOs',
     );
     await createDeliveryBranch(repoDir, 'HO-0001');
-    const result = (await tool.handler({ dir: repoDir, handoff_id: 'HO-0001', judgments: [entry] })) as Awaited<ReturnType<typeof mergeDelivery>>;
+    const result = (await tool.handler({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0001'), judgments: [entry] })) as Awaited<ReturnType<typeof mergeDelivery>>;
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.data.judgments).toEqual({ total: 1, fix: 0, dismiss: 1, defer: 0 });
@@ -2993,7 +3116,7 @@ describe('merge-delivery MCP tool', () => {
     await createDeliveryBranch(repoDir, 'HO-0001');
     const result = (await tool.handler({
       dir: repoDir,
-      handoff_id: 'HO-0001',
+      work_item: await workItemOf(repoDir, 'HO-0001'),
       override_reason: 'no tests yet',
       override_actor: 'operator',
     })) as Awaited<ReturnType<typeof mergeDelivery>>;
@@ -3175,20 +3298,20 @@ describe('mergeDelivery: the merge-result gate', () => {
       const base = await headSha(repoDir);
 
       await createDeliveryBranch(repoDir, 'HO-0001', { 'one.txt': 'one\n' });
-      const merged1 = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+      const merged1 = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0001') });
       if (!merged1.ok) throw new Error(`expected ok, got: ${merged1.error}: ${merged1.message}`);
 
       await createDeliveryBranch(repoDir, 'HO-0011', { 'two.txt': 'two\n' }, base);
       const headBefore = await headSha(repoDir);
 
-      const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0011' });
+      const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0011') });
 
       expect(result.ok).toBe(false);
       if (result.ok) throw new Error('expected refusal, got ok');
       expect(result.error).toBe('ADMISSION_FAILED');
       expect(result.message).toContain('failed (test)');
       expect(result.message).toContain('passes the same commands, so the failure comes from combining this branch with');
-      expect(result.message).toContain('dispatch a fix-up handoff with base_ref: dispatch/HO-0011');
+      expect(result.message).toContain('dispatch with work_item, slice and fixup_context naming the failing steps and those commits');
       expect(result.message).toContain('An override needs an explicit operator instruction.');
       expect(await headSha(repoDir)).toBe(headBefore);
       expect(await branchExists(repoDir, 'dispatch/HO-0011')).toBe(true);
@@ -3213,13 +3336,13 @@ describe('mergeDelivery: the merge-result gate', () => {
       const base = await headSha(repoDir);
 
       await createDeliveryBranch(repoDir, 'HO-0001', { 'one.txt': 'one\n' });
-      const merged1 = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+      const merged1 = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0001') });
       if (!merged1.ok) throw new Error(`expected ok, got: ${merged1.error}: ${merged1.message}`);
       // Main gains the second file independently of the next delivery, so main's own head already fails.
       await writeAndCommit(repoDir, { 'two.txt': 'two\n' }, 'add two.txt directly to main');
 
       await createDeliveryBranch(repoDir, 'HO-0011', { 'three.txt': 'three\n' }, base);
-      const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0011' });
+      const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0011') });
 
       expect(result.ok).toBe(false);
       if (result.ok) throw new Error('expected refusal, got ok');
@@ -3259,7 +3382,7 @@ describe('mergeDelivery: the merge-result gate', () => {
     await writeDeliveredRun(repoDir, 'HO-0001');
     await writeEvidence(repoDir, 'HO-0001', {});
 
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0001') });
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
     const deliveryTree = (await execFile('git', ['rev-parse', `${deliverySha}^{tree}`], { cwd: repoDir })).stdout.trim();
@@ -3279,7 +3402,7 @@ describe('mergeDelivery: the merge-result gate', () => {
     const branchSha = (await execFile('git', ['rev-parse', 'dispatch/HO-0001'], { cwd: repoDir })).stdout.trim();
     const deliveryTree = (await execFile('git', ['rev-parse', `${branchSha}^{tree}`], { cwd: repoDir })).stdout.trim();
 
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0001') });
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
     expect(result.data.mergeTreeValidation).toBe('branch_evidence');
@@ -3306,7 +3429,7 @@ describe('mergeDelivery: the merge-result gate', () => {
       await writeAndCommit(repoDir, { 'unrelated.ts': 'export const u = 1;\n' }, 'unrelated code change on main');
       const head = await headSha(repoDir);
 
-      const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+      const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0001') });
       expect(result.ok).toBe(true);
       if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
       expect(result.data.mergeTreeValidation).toBe('merge_evidence');
@@ -3328,7 +3451,7 @@ describe('mergeDelivery: the merge-result gate', () => {
       await createDeliveryBranch(repoDir, 'HO-0001');
       await writeAndCommit(repoDir, { 'wiki/.dispatch/other.json': JSON.stringify({ note: 'not a record path' }) }, 'add a non-validation dispatch file');
 
-      const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+      const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0001') });
       expect(result.ok).toBe(true);
       if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
       expect(result.data.mergeTreeValidation).toBe('merge_evidence');
@@ -3345,7 +3468,7 @@ describe('mergeDelivery: the merge-result gate', () => {
 
       const result = await mergeDelivery({
         dir: repoDir,
-        handoff_id: 'HO-0001',
+        work_item: await workItemOf(repoDir, 'HO-0001'),
         judgments: [{ finding: 'F1', judgment: 'dismiss', reason: 'not a defect' }],
       });
       expect(result.ok).toBe(true);
@@ -3368,7 +3491,7 @@ describe('mergeDelivery: the merge-result gate', () => {
     await writeAndCommit(repoDir, { 'unrelated.ts': 'export const u = 1;\n' }, 'unrelated code change on main');
     await writeMergeEvidence(repoDir, 'HO-0001');
 
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0001') });
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
     expect(result.data.mergeTreeValidation).toBe('merge_evidence');
@@ -3383,7 +3506,7 @@ describe('mergeDelivery: the merge-result gate', () => {
     const stored = JSON.parse(await readFile(mergeEvidencePath(repoDir, 'HO-0001'), 'utf8'));
     await writeAndCommit(repoDir, { 'wiki/handoffs/unrelated-note.md': '# note\n' }, 'add an unrelated record file after the merge-result record was stored');
 
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0001') });
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
     expect(result.data.mergeTreeValidation).toBe('merge_evidence');
@@ -3396,7 +3519,7 @@ describe('mergeDelivery: the merge-result gate', () => {
     await writeAndCommit(repoDir, { 'unrelated.ts': 'export const u = 1;\n' }, 'unrelated code change on main');
     await writeMergeEvidence(repoDir, 'HO-0001', { outcome: 'fail' });
 
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0001') });
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
     const evidence = JSON.parse(await readFile(mergeEvidencePath(repoDir, 'HO-0001'), 'utf8'));
@@ -3410,7 +3533,7 @@ describe('mergeDelivery: the merge-result gate', () => {
     await writeAndCommit(repoDir, { 'dummy.txt': 'from the base\n' }, 'edit the same file on the base');
     await registerCommand(repoDir, ['bash', '-c', 'exit 1']);
 
-    const result = await mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0001') });
     expect(result.ok).toBe(false);
     if (result.ok) throw new Error('expected refusal, got ok');
     expect(result.message).toContain('Merge result of dispatch/HO-0001 into');
@@ -3425,7 +3548,7 @@ describe('mergeDelivery: the merge-result gate', () => {
 
     const result = await mergeDelivery({
       dir: repoDir,
-      handoff_id: 'HO-0001',
+      work_item: await workItemOf(repoDir, 'HO-0001'),
       override: { reason: 'known failure, fix tracked separately', actor: 'operator', surface: 'api' },
     });
     expect(result.ok).toBe(true);
@@ -3445,7 +3568,7 @@ describe('mergeDelivery: the merge-result gate', () => {
 
       const result = await mergeDelivery({
         dir: repoDir,
-        handoff_id: 'HO-0001',
+        work_item: await workItemOf(repoDir, 'HO-0001'),
         override: { reason: 'known combination failure, tracked separately', actor: 'operator', surface: 'api' },
       });
       expect(result.ok).toBe(true);
@@ -3469,7 +3592,7 @@ describe('mergeDelivery: the merge-result gate', () => {
 
         const mergePromise = mergeDelivery({
           dir: repoDir,
-          handoff_id: 'HO-0001',
+          work_item: await workItemOf(repoDir, 'HO-0001'),
           judgments: [{ finding: 'F1', judgment: 'dismiss', reason: 'tracked separately' }],
         });
         const clonePath = await waitForHandshakeClone(marker);
@@ -3504,7 +3627,7 @@ describe('mergeDelivery: the merge-result gate', () => {
         const marker = 'window-record-path.marker';
         const { branchSha } = await setupMergeResultWindow('HO-0001', 'HO-0002', 'WK-0001', marker);
 
-        const mergePromise = mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+        const mergePromise = mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0001') });
         const clonePath = await waitForHandshakeClone(marker);
         await writeAndCommit(repoDir, { 'wiki/handoffs/window-note.md': '# a note\n' }, 'window: record-path-only commit');
         const windowHead = await headSha(repoDir);
@@ -3537,7 +3660,7 @@ describe('mergeDelivery: the merge-result gate', () => {
         const marker = 'window-registry-changed.marker';
         const { branchSha } = await setupMergeResultWindow('HO-0001', 'HO-0002', 'WK-0001', marker);
 
-        const mergePromise = mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+        const mergePromise = mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0001') });
         const clonePath = await waitForHandshakeClone(marker);
         const registry = JSON.parse(await readFile(join(repoDir, 'wiki', '.dispatch', 'validation.json'), 'utf8'));
         registry.commands.push({ name: 'harmless', argv: ['true'], timeout_ms: 1_000 });
@@ -3561,7 +3684,7 @@ describe('mergeDelivery: the merge-result gate', () => {
         const marker = 'window-hand-merge.marker';
         const { branchSha } = await setupMergeResultWindow('HO-0001', 'HO-0002', 'WK-0001', marker);
 
-        const mergePromise = mergeDelivery({ dir: repoDir, handoff_id: 'HO-0001' });
+        const mergePromise = mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0001') });
         const clonePath = await waitForHandshakeClone(marker);
         await execFile('git', ['merge', '--no-ff', '-m', 'hand merge of the branch', 'dispatch/HO-0001'], { cwd: repoDir });
         await releaseHandshake(clonePath, marker);

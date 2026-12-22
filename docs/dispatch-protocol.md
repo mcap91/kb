@@ -1463,19 +1463,27 @@ belong to the reviewer only: the merge gate never reads them.
 
 ### `merge-delivery`
 
-Merges the chain head `dispatch/<handoff_id>` into the current branch. A fix-up delivery builds on the
-branch it fixes, so the head's history carries every earlier member (`HEAD..dispatch/<handoff_id>`, the
-same chain a `mode: code_review` dispatch walks). After the merge it deletes the head's branch and each other member's
-branch that git confirms is fully merged (`git branch -d`, never forced). Local only — no remote push.
+Takes `work_item` (shape `WK-####`), never `handoff_id`. Finds the work item's chain end itself
+(`findWorkItemChainHead`, the same lookup a `mode: code_review` dispatch uses) and merges that branch
+(`dispatch/<chain end id>`) into the current branch. A fix-up delivery builds on the branch it fixes, so
+the chain end's history carries every earlier member (`HEAD..dispatch/<chain end id>`, the same chain a
+`mode: code_review` dispatch walks). After the merge it deletes the chain end's branch and each other
+member's branch that git confirms is fully merged (`git branch -d`, never forced). Local only — no remote
+push. A work item with no unmerged delivery refuses `BAD_RECORD`, naming the work item; an id of the wrong
+shape refuses `MISSING_FIELD`. While an implement run of the work item is active (`findActiveWorkItemRun`),
+the merge refuses `ACTIVE_RUN_EXISTS`, naming the run and its handoff, before anything else is checked.
 
 Trust boundary: a chain commit is recognised as a dispatch delivery by its commit subject and its
 handoff's mode, not by a recorded run sha, so write access to the repository is trusted.
 
 Preconditions (checked in order, fail-closed):
-1. Delivery branch exists. This is checked before the review lookup, because the chain is read from
-   it.
-2. Review evidence: the governing review is the newest finished `code_review` HO whose `base_ref` is
-   `dispatch/<id>` for any member of the chain, the head included. A fix-up delivery on top of a
+1. The work item resolves to a chain end, whose branch `dispatch/<chain end id>` exists as a local
+   branch. This is checked before the review lookup, because the chain is read from it. No implement run
+   of the work item may be active.
+2. Review evidence: the governing review is the newest finished `code_review` HO whose `reviewed_sha` is
+   a commit of `HEAD..dispatch/<chain end id>` (the head included). A review with no `reviewed_sha`, or
+   whose `reviewed_sha` is reachable from `HEAD` (an earlier, merged round of the same work item), counts
+   for no chain. A fix-up delivery on top of a
    reviewed delivery needs no new review. A new slice on top of a reviewed delivery does (precondition 4).
    A review is finished when its response doc exists, records a run
    that completed (`outcome: delivered`), and holds a valid block or a non-empty report. A review that
@@ -1485,8 +1493,8 @@ Preconditions (checked in order, fail-closed):
    with its state (`no response doc`, `run did not complete: <outcome>`, `no evidence stamps` or `empty
    report`) and the next step: dispatch it, or call `dispatch` with `mode: code_review` to derive a new
    one. A review handoff file that cannot
-   be read or parsed and names a chain branch as its `base_ref` refuses, naming the file and the
-   problem: a hidden review must not change which review governs. Evidence is read from the governing
+   be read or parsed and whose frontmatter's `reviewed_sha` is a commit of the chain refuses, naming the
+   file and the problem: a hidden review must not change which review governs. Evidence is read from the governing
    doc's frontmatter — `recovery_outcome`, `recovery_valid`, `worker_report_chars` (see "Capture and
    Provenance") — never by re-parsing the rendered `## Worker Report` markdown. Review is prose-first.
    `recovery_valid: true` merges with `verdict: structured` whatever the outcome: a review advises and
@@ -1499,7 +1507,7 @@ Preconditions (checked in order, fail-closed):
    handoff in the chain. Any other commit — a hand edit, a merge, a commit outside the chain — refuses,
    naming the commit sha and subject; derive a review for the new head. No override applies, because
    that code was never reviewed. A review with no `reviewed_sha` skips this check and refuses at step 7.
-4. Chain walk: every commit in `HEAD..dispatch/<handoff_id>` is a delivery of an implement handoff.
+4. Chain walk: every commit in `HEAD..dispatch/<chain end id>` is a delivery of an implement handoff.
    Only a fix-up may follow the governing review: once the review carries a `reviewed_sha`, every
    chain member after it must carry a non-blank `fixup_context` — `dispatch` writes that field
    only for a fix-up. A new slice after the review refuses `ADMISSION_FAILED`, naming the commit, its
@@ -1541,8 +1549,8 @@ Preconditions (checked in order, fail-closed):
    these, and only these — including `NO_VALIDATION_REGISTRY`. The reviewer's copy of the evidence is
    never read. The refusal names the next step by what the
    baseline shows. A red result whose base commit passes the same commands says the delivery introduced
-   the failure; the step is a fix-up handoff with `base_ref: dispatch/<id>`, then `merge-delivery` on
-   the fix-up handoff. A red result that also fails on the base commit, or whose baseline did not run,
+   the failure; the step is `dispatch` with `work_item`, `slice` and `fixup_context`, then
+   `merge-delivery` with `work_item`. A red result that also fails on the base commit, or whose baseline did not run,
    says the failure is not specific to the delivery, keeps the jail hermeticity sentence, and names the
    step: fix the test's host dependency or the base, then call `merge-delivery` again. A red result whose
    failed steps all timed out names them as timed out, with the limit, the host's load average and its
@@ -1566,8 +1574,9 @@ Preconditions (checked in order, fail-closed):
    result and runs the same registered setup and commands on it in the same jail. A red merge result
    refuses before any record is committed and before main moves. The refusal names the failing steps and
    the tree, and names the next step by what the same commands do on main's head: when main's head
-   passes, dispatch a fix-up handoff with `base_ref: dispatch/<id>` whose `fixup_context` names the
-   failing steps and main's commits since the merge-base, or report to the operator when the fix belongs
+   passes, `dispatch` with `work_item`, `slice` and `fixup_context` naming the
+   failing steps and main's commits since the merge-base, then `merge-delivery` with `work_item`; or
+   report to the operator when the fix belongs
    on main; when main's head also fails, report to the operator. An override clears a red merge result,
    or one that could not be produced, like any other problem of this step. When an override clears a
    problem of the head's own evidence, the merge result is not run. A fast-forward runs nothing more: the
@@ -1602,8 +1611,8 @@ from these cells either way.
 **Judgments.** Judgments cover `code_review` findings only; `redteam` handoffs are not judged at merge.
 Which judgment a finding gets follows the judgment rule in the orchestrator role; the gate here checks
 only that each finding has a judgment.
-The findings to judge are the findings of every finished `code_review` on the chain (its `base_ref` is a
-chain member's branch) whose response has a valid structured block. Deriving another review hides
+The findings to judge are the findings of every finished `code_review` on the chain (its `reviewed_sha`
+is a commit of `HEAD..dispatch/<chain end id>`) whose response has a valid structured block. Deriving another review hides
 nothing: the findings of every finished review still need judgments. Capture stamps them
 into the response frontmatter as `recovery_findings`, a one-line JSON array of `{id, title, severity,
 blocking}`; a malformed value, including one that lists an id twice, refuses. A review with no response
@@ -1615,8 +1624,8 @@ doc, a run that did not complete, an empty report, or no valid block adds no fin
   least one implement delivery of the chain after it. If the sha is not on the branch or not a commit in the repository (the branch was
   reset or delivered again, or the stamp was edited), or if the review carries no `reviewed_sha`, start a new
   review of the chain, then judge the finding `dismiss`, naming that review in the reason. If no delivery
-  follows, dispatch a fix-up with `base_ref: dispatch/<handoff_id>`, or judge the finding `dismiss` only when
-  a read of the code refutes it, with that read as the reason.
+  follows, `dispatch` with `work_item`, `slice` and `fixup_context`, then `merge-delivery` with `work_item`,
+  or judge the finding `dismiss` only when a read of the code refutes it, with that read as the reason.
 - The merge refuses, with nothing committed, when a finding has no judgment (the message lists each as
   `<review id>/<finding id> [<severity>] <title>`), when a judgment names an unknown review or finding or
   repeats one, or when a rule above fails. A judgment passed when no review has findings is an unknown
@@ -1792,7 +1801,7 @@ orchestrator reviews the chain    → dispatch --work-item --mode code_review, o
 orchestrator judges each finding → fix | dismiss | defer, per the judgment rule in the orchestrator role (reason required for dismiss and defer)
 orchestrator sends one fix-up    → dispatch --work-item --fixup-context (the findings to fix); writes the fix-up handoff on the chain end automatically and starts the run in one call
 orchestrator reviews the fix-up  → dispatch --work-item --mode code_review (covers only the fix-up)
-orchestrator merges the chain    → merge-delivery on the last HO, once, with a judgment for every finding of every review on the chain
+orchestrator merges the chain    → merge-delivery with --work-item, once, with a judgment for every finding of every review on the chain
 ```
 
 The review audits the delivered code. Its findings advise the orchestrator; the review outcome does not
@@ -1800,8 +1809,8 @@ block a merge by itself. The merge is refused while a finding has no judgment, w
 no implement delivery after the review, while the chain has no finished review, while a slice was
 delivered after the review, or while the host validation of the last delivery is not green or the
 merge result is not green.
-Each fix adds a test that fails before the fix and passes after it. `dispatch --work-item --mode code_review` on the fix-up HO then
-reviews only the fix-up; skip it only for a trivial fix-up. One budget covers every fix-up on a chain,
+Each fix adds a test that fails before the fix and passes after it. `dispatch --work-item --mode code_review`
+then reviews only the fix-up; skip it only for a trivial fix-up. One budget covers every fix-up on a chain,
 review-driven or not: at most three; past that, the orchestrator stops and reports to the operator,
 because the slice or the spec is wrong. `dispatch` enforces this itself: it builds a fix-up only on
 the work item's chain end and refuses a fourth with `FIXUP_LIMIT`, naming the existing fix-ups and the

@@ -270,8 +270,9 @@ pass.
 2. Assert the **advisory shape**: no `dispatch/HO-XXXX` branch is created for the review HO
    itself, and `RD/state.json` has `delivery_status: "no_changes"`. Stages 1-6, 8-9 from the
    golden checklist still apply; there is no stage-7 delivery commit for an advisory run.
-3. `merge-delivery` (`kb-dispatch` MCP; MCP-only, no CLI subcommand): `handoff_id` = the golden
-   fixture's HO id. Merges `dispatch/HO-XXXX` into the branch you're on and deletes it — gated on
+3. `merge-delivery` (`kb-dispatch` MCP; MCP-only, no CLI subcommand): `work_item` = the work item
+   from setup. Finds the work item's chain end (the golden fixture's HO) itself, merges
+   `dispatch/HO-XXXX` into the branch you're on and deletes it — gated on
    the review HO's response doc (a passing or unparsable-but-prose-bearing review merges; a
    `changes_requested` verdict refuses outright — re-run the chain to get merge evidence in that
    case).

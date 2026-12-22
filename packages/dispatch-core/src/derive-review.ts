@@ -153,10 +153,10 @@ function buildFixupFindingsSection(membersOldestFirst: readonly ChainMember[]): 
  */
 async function nearestCoveringReview(
   targetDir: string,
-  chainBranches: ReadonlySet<string>,
+  unmergedShas: ReadonlySet<string>,
   headSha: string,
 ): Promise<DispatchResult<{ id: string; sha: string } | null>> {
-  const finished = await readFinishedChainReviews(targetDir, chainBranches);
+  const finished = await readFinishedChainReviews(targetDir, unmergedShas);
   if (!finished.ok) return finished;
   let nearest: { id: string; sha: string; distance: number } | null = null;
   for (const review of finished.data) {
@@ -339,8 +339,8 @@ export async function deriveReview(opts: DeriveReviewOpts): Promise<DispatchResu
   }
 
   // A finished review of an earlier chain member covers its commits: review only what follows it.
-  const chainBranches = new Set(membersNewestFirst.map((m) => `dispatch/${m.hoId}`));
-  const covering = await nearestCoveringReview(targetDir, chainBranches, deliverySha);
+  const unmergedShas = new Set(membersNewestFirst.map((m) => m.commitSha));
+  const covering = await nearestCoveringReview(targetDir, unmergedShas, deliverySha);
   if (!covering.ok) return covering;
   if (covering.data?.sha === deliverySha) {
     return fail(

@@ -77,7 +77,7 @@ describe('finding-judgment pointer texts', () => {
   // (judge every finding, then merge) must point at the rule it is judging by.
   it('points at the judgment rule from the install-dispatch.md workflow step', () => {
     expect(installText).toContain(
-      '5. Judge every finding, per the judgment rule in the orchestrator role, then merge the chain once with `merge-delivery` on the last HO.',
+      '5. Judge every finding, per the judgment rule in the orchestrator role, then merge the chain once with `merge-delivery` with `work_item`.',
     );
   });
 
@@ -360,9 +360,18 @@ function makeReviewResponse(outcome: string, subject: string, includeFinding: bo
   ].join('\n');
 }
 
+/** `merge-delivery` takes `work_item`, not `handoff_id`; tests resolve the work item from the fixture's own handoff file. */
+async function workItemOf(dir: string, handoffId: string): Promise<string> {
+  const content = await readFile(join(dir, 'wiki', 'handoffs', `${handoffId}.md`), 'utf8');
+  const match = content.match(/^work_item:\s*"?([^"\n]+)"?\s*$/m);
+  if (!match) throw new Error(`${handoffId}.md has no work_item field`);
+  return match[1]!;
+}
+
 async function refusal(dir: string, handoffId: string, judgments?: Parameters<typeof mergeDelivery>[0]['judgments']): Promise<string> {
   const before = await headSha(dir);
-  const result = await mergeDelivery({ dir, handoff_id: handoffId, ...(judgments !== undefined ? { judgments } : {}) });
+  const workItem = await workItemOf(dir, handoffId);
+  const result = await mergeDelivery({ dir, work_item: workItem, ...(judgments !== undefined ? { judgments } : {}) });
   if (result.ok) throw new Error('expected refusal, got ok');
   expect(result.error).toBe('ADMISSION_FAILED');
   expect(await headSha(dir)).toBe(before);
@@ -408,7 +417,7 @@ describe('merge-delivery refusal remedies: no remedy offers defer for a finding 
     );
     await createDeliveryBranch(repoDir, 'HO-0001');
     const message = await refusal(repoDir, 'HO-0001', [{ finding: 'F1', judgment: 'fix' }]);
-    expect(message).toContain('dispatch a fix-up handoff with base_ref dispatch/HO-0001');
+    expect(message).toContain('dispatch with work_item, slice and fixup_context, then merge-delivery with work_item');
     expect(message).toContain('judge it dismiss only when a read of the code refutes it, with that read as the reason');
     expect(remedyOnly(message)).not.toContain('defer');
   });
@@ -427,8 +436,10 @@ describe('merge-delivery refusal remedies: no remedy offers defer for a finding 
     );
     await createDeliveryBranch(repoDir, 'HO-0001');
     const message = await refusal(repoDir, 'HO-0001', [{ finding: 'F1', judgment: 'fix' }]);
-    expect(message).toContain('carries no reviewed_sha stamp');
-    expect(message).toContain('judge this finding dismiss, naming that review in the reason');
+    // WK-0461 s1: a review with no reviewed_sha counts for no chain, so it never reaches the
+    // judgment remedy at all — the refusal is "no governing review found", which names no finding
+    // and so names no defer either.
+    expect(message).toContain('No code_review HO found whose reviewed_sha is a commit of HEAD..dispatch/HO-0001');
     expect(remedyOnly(message)).not.toContain('defer');
   });
 
@@ -449,8 +460,10 @@ describe('merge-delivery refusal remedies: no remedy offers defer for a finding 
     );
     await createDeliveryBranch(repoDir, 'HO-0001');
     const message = await refusal(repoDir, 'HO-0001', [{ review: 'HO-0002', finding: 'F1', judgment: 'fix' }]);
-    expect(message).toContain(`review HO-0002 reviewed ${stray}, which is not part of dispatch/HO-0001`);
-    expect(message).toContain('judge this finding dismiss, naming that review in the reason');
+    // WK-0461 s1: HO-0002's reviewed_sha is not a commit of the chain, so it counts for no chain
+    // and never reaches the judgment remedy — the judgment names an unknown review instead, which
+    // names no defer either.
+    expect(message).toContain('judgment for HO-0002/F1 names an unknown review: no findings to judge in HO-0002');
     expect(remedyOnly(message)).not.toContain('defer');
   });
 });

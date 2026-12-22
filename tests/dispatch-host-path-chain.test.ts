@@ -263,7 +263,7 @@ describe('dispatch host-path chain — one full chain commits no host path', () 
 
       const merged = await mergeDelivery({
         dir: repoRoot,
-        handoff_id: IMPL_ID,
+        work_item: WORK_ITEM_ID,
         judgments: [
           {
             review: reviewId,

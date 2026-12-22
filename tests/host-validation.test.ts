@@ -1099,7 +1099,7 @@ describe('renderValidationEvidence teaching sentence (WK-0306, Resolution 1)', (
       const text = refusal(red({ status: 'ran', base_sha: 'b'.repeat(40), setup: null, commands: [step({ name: 'test' })] }));
       expect(text).toContain('Host validation gate refused merge of dispatch/HO-0001: host validation failed (test).');
       expect(text).toContain('The base commit passes the same commands, so this delivery introduced the failure.');
-      expect(text).toContain('dispatch a fix-up handoff with base_ref: dispatch/HO-0001, then call merge-delivery on the fix-up handoff');
+      expect(text).toContain('dispatch with work_item, slice and fixup_context, then call merge-delivery with work_item');
       expect(text).toContain(OVERRIDE_SENTENCE);
       expect(text).not.toContain(JAIL_HERMETICITY_TEACHING_SENTENCE);
       expect(text).not.toContain('Fix the cause and call merge-delivery again');
@@ -1161,7 +1161,7 @@ describe('renderValidationEvidence teaching sentence (WK-0306, Resolution 1)', (
         ['host validation failed (lint); host validation timed out (pytest)'],
       );
       expect(text).toContain('The base commit passes the same commands, so this delivery introduced the failure.');
-      expect(text).toContain('dispatch a fix-up handoff with base_ref: dispatch/HO-0001');
+      expect(text).toContain('dispatch with work_item, slice and fixup_context, then call merge-delivery with work_item');
       expect(text).toContain('pytest timed out at its 900 s limit');
       expect(text).toContain('A timeout is not a test failure.');
     });
@@ -1400,14 +1400,14 @@ describe.skipIf(!BWRAP_FUNCTIONAL)('derive-review -> merge-delivery with a real 
     git(repo, 'add', '-A');
     git(repo, 'commit', '-q', '-m', 'review done');
 
-    const refused = await mergeDelivery({ dir: repo, handoff_id: id });
+    const refused = await mergeDelivery({ dir: repo, work_item: 'WK-9294' });
     expect(refused.ok).toBe(false);
     if (refused.ok) return;
     expect(refused.message).toContain('host validation failed (fails)');
 
     const merged = await mergeDelivery({
       dir: repo,
-      handoff_id: id,
+      work_item: 'WK-9294',
       override: { reason: 'known failure, fix tracked separately', actor: 'operator', surface: 'api' },
     });
     expect(merged.ok).toBe(true);

@@ -183,10 +183,10 @@ export function buildTools(opts: BuildToolsOpts = {}): ToolDef[] {
   {
     name: 'merge-delivery',
     description:
-      "Merge the chain's last delivery branch into the target branch. Gates on test evidence (host validation, from a code_review run) and on one judgment per review finding. A review advises; it does not veto. When the merge is not a fast-forward, it also validates the merge result before main moves, unless main changed only wiki record files; a red merge result or a text conflict refuses with nothing committed. Missing, failing, or stale-registry evidence, or no registered validation command (NO_VALIDATION_REGISTRY), refuses unless override_reason and override_actor are both given; an override commits a provenance record first and never replaces a judgment. The judgments are committed as a record before the merge. No remote push. Refuses SLICES_UNDELIVERED while a slice row of the work item has no delivery in the chain; no override clears it. A merge that leaves out a slice row (a closed status) commits the list in its judgments record. After the merge it writes done into each slice row the chain delivered and commits it; when a row's status must be written, it refuses DIRTY_REPO first while that record has uncommitted edits.",
+      "Merge a work item's chain end (its last unmerged delivery branch) into the target branch. Finds the chain end itself, the same way dispatch with mode: code_review does. Gates on test evidence (host validation, from a code_review run) and on one judgment per review finding. A review advises; it does not veto. When the merge is not a fast-forward, it also validates the merge result before main moves, unless main changed only wiki record files; a red merge result or a text conflict refuses with nothing committed. Missing, failing, or stale-registry evidence, or no registered validation command (NO_VALIDATION_REGISTRY), refuses unless override_reason and override_actor are both given; an override commits a provenance record first and never replaces a judgment. The judgments are committed as a record before the merge. No remote push. A work item with no unmerged delivery refuses BAD_RECORD, naming the work item; while an implement run of the work item is active, it refuses ACTIVE_RUN_EXISTS, naming the run and its handoff. Refuses SLICES_UNDELIVERED while a slice row of the work item has no delivery in the chain; no override clears it. A merge that leaves out a slice row (a closed status) commits the list in its judgments record. After the merge it writes done into each slice row the chain delivered and commits it; when a row's status must be written, it refuses DIRTY_REPO first while that record has uncommitted edits.",
     inputSchema: z.object({
       dir: z.string().describe('Target repo directory'),
-      handoff_id: z.string().describe('The implement HO id whose delivery branch to merge (e.g. HO-0034)'),
+      work_item: z.string().describe('Work item id (WK-####) whose chain end to merge; the chain end is found automatically, never passed'),
       override_reason: z.string().optional().describe('OPERATOR-AUTHORIZED ONLY: pass only on an explicit operator instruction in this session, never on your own judgment. Overrides the host validation gate; states why merging without passing evidence is acceptable.'),
       override_actor: z.string().optional().describe('OPERATOR-AUTHORIZED ONLY (see override_reason): the operator who authorized the override. Self-reported and recorded as unauthenticated.'),
       judgments: z
@@ -204,7 +204,7 @@ export function buildTools(opts: BuildToolsOpts = {}): ToolDef[] {
     handler: async (input) =>
       mergeDelivery({
         dir: input.dir as string,
-        handoff_id: input.handoff_id as string,
+        work_item: input.work_item as string,
         ...(input.judgments !== undefined ? { judgments: input.judgments as MergeJudgment[] } : {}),
         ...(input.override_reason !== undefined || input.override_actor !== undefined
           ? {

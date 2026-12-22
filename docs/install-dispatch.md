@@ -277,6 +277,6 @@ for the full orchestration recipe):
    delivery automatically.
 4. After the last slice, `dispatch` with `work_item` + `mode: code_review` reviews the whole chain in one
    call, then read its response doc.
-5. Judge every finding, per the judgment rule in the orchestrator role, then merge the chain once with `merge-delivery` on the last HO.
+5. Judge every finding, per the judgment rule in the orchestrator role, then merge the chain once with `merge-delivery` with `work_item`.
 
 Each wiki or dispatch tool call accepts a `dir` parameter to target a consuming repo.
