@@ -32,7 +32,7 @@ Use this model:
 
 - Run the **wiki MCP server** and, when needed, the **dispatch MCP server** from the `kb` repo.
 - Use **MCP for wiki operations**: `bootstrap`, `sync-contract`, `allocate-id`, `create`, `lint`, `generate`, `build-search-index`, `search`.
-- Use **MCP or CLI for dispatch operations**: `init-dispatch`, `check-environment`, `create-handoff`, `dispatch`, `wait-for-run`, `restamp`, `status`, `cleanup`. (`derive-review`, `merge-delivery`, `abandon-delivery`, `commit-record`, `stop-run` are MCP-only today.)
+- Use **MCP or CLI for dispatch operations**: `init-dispatch`, `check-environment`, `dispatch`, `wait-for-run`, `status`, `cleanup`. (`merge-delivery`, `abandon-delivery`, `commit-record`, `stop-run` are MCP-only today.)
 - Use the **CLI from the `kb` repo** for `graph`.
 - Always target the consuming repo explicitly with `dir`.
 
@@ -401,11 +401,9 @@ npm run dispatch -- init-dispatch --dir ../my-project
 # probe host sandbox capabilities
 npm run dispatch -- check-environment
 
-# create a durable handoff in the consuming repo
-npm run dispatch -- create-handoff --dir ../my-project --title "Fix auth regression" --subject "Authentication" --allowed-agents codex,claude --mode implement --work-item WK-0001 --write-scope src/auth.ts,tests/auth.test.ts --read-first AGENTS.md,wiki/issues/WK-0001.md
-
-# run the v2 dispatch pipeline (admission -> clone -> jail -> worker -> delivery -> capture)
-npm run dispatch -- dispatch --dir ../my-project --handoff wiki/handoffs/HO-0001.md
+# write the handoff from a work item's Slices row and start the run, in one call
+# (admission -> clone -> jail -> worker -> delivery -> capture)
+npm run dispatch -- dispatch --dir ../my-project --wk WK-0001 --slice s1
 
 # wait for the run to reach a terminal status
 npm run dispatch -- wait-for-run --dir ../my-project --run-id RUN-<uuid>
@@ -421,7 +419,7 @@ Notes:
 
 - `HO-*` handoffs are dispatch-owned
 - do not try to create `HO-*` via `wiki create`
-- `dispatch create-handoff` writes durable files under `wiki/handoffs/`
+- `dispatch` writes durable files under `wiki/handoffs/`, one per run
 - `dispatch` is one atomic, gated call — there is no separate review/launch step; every admission check gates the call itself, at the time it runs (see [docs/dispatch-protocol.md](docs/dispatch-protocol.md))
 - `dispatch` always backgrounds and returns a `runId`; use `wait-for-run` to block for terminal status
 - the worker runs inside a bubblewrap jail against an ephemeral clone, never the live repo root; `write_scope` is enforced at delivery time
@@ -522,10 +520,8 @@ Dispatch operations:
 
 - `init-dispatch`
 - `check-environment`
-- `create-handoff`
 - `dispatch`
 - `wait-for-run`
-- `restamp`
 - `status`
 - `cleanup`
 

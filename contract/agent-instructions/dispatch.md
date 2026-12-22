@@ -1,10 +1,11 @@
 ## kb — dispatch
 
-- Dispatch is the multi-agent handoff protocol: author HOs (`create-handoff`), dispatch workers in the bwrap
-  jail, capture results, review, merge. The kb-dispatch server instructions carry the loop; everything else —
+- Dispatch is the multi-agent handoff protocol: `dispatch` writes the HO for a slice, a fix-up, a review or
+  a job, then starts the run in the bwrap jail; code captures results, review and merge follow. The
+  kb-dispatch server instructions carry the loop; everything else —
   tools, modes, refusal codes, credentials, the full orchestration recipe — is the server's MCP resource
   `kb-dispatch://reference`. A client that shows no kb-dispatch instructions (Codex) reads that resource
-  before the first `create-handoff`. Prefer `kb-dispatch` MCP tools; CLI fallback `npm run dispatch -- …`.
+  before the first `dispatch` call. Prefer `kb-dispatch` MCP tools; CLI fallback `npm run dispatch -- …`.
 - `dispatch` also takes `wk` (+ optional `slice`) in place of `handoff`: for a work item whose `## Slices`
   table has one row, it writes the handoff from that row and starts the run in the same call — a direct
   build, through the same gates as a slice chain. On a table with several rows and no `slice` it refuses

@@ -151,25 +151,26 @@ is a real boundary, so prefer fixing the host and do not weaken permissions to w
 cannot be fixed from inside the pod — `dispatch` fails closed with `NO_ISOLATION_ROUTE` there. `kb` does
 not ship a weaker-permission fallback profile by default.
 
-### 2. Write a Handoff
+### 2. Write and Dispatch
 
 An implement handoff is generated from a slice of a work item. The work item declares a
 `## Slices` table in its body (one row is enough: `id`, `title`, `write_scope`, `depends_on`,
 `validation`, `status`) and an `## Objective` and `## Acceptance criteria` list; a work item with
-several rows also gives each slice a `### Slice <id>` section. Generate the handoff from the row:
+several rows also gives each slice a `### Slice <id>` section. Write the handoff from the row and
+start the run through the v2 pipeline, in one call:
 
 ```
-npm run dispatch -- create-handoff --dir "$MY_REPO" --subject "Authentication" --allowed-agents codex,claude --wk WK-NNNN --slice s1
+npm run dispatch -- dispatch --dir "$MY_REPO" --wk WK-NNNN --slice s1
 ```
 
 This writes `wiki/handoffs/HO-XXXX.md` with the title, `write_scope`, `validation`, objective and
-acceptance taken from the work item. `dispatch` refuses an `implement` handoff whose `work_item`
-or `slice` row does not exist. `code_review`, `redteam`, `research` and `explore_code` handoffs take
-explicit fields instead (`--title`, `--mode`, `--acceptance`, `--validation`).
+acceptance taken from the work item, then starts the run. `dispatch` refuses an `implement` handoff
+whose `work_item` or `slice` row does not exist. A `code_review` of the work item's own chain end
+takes `--wk --mode code_review` instead; `redteam`, `research` and `explore_code` jobs take explicit
+fields instead (`--title`, `--mode`, `--acceptance`, `--validation`).
 
 The handoff holds:
 
-- `allowed_agents`
 - `mode`: `implement`, `code_review`, `redteam`, `research`, or `explore_code`
 - `write_scope`
 - `## Read First`
@@ -181,14 +182,6 @@ The handoff holds:
 `write_scope` entries may be file paths or directory paths, repo-relative. Only `implement` mode may
 deliver a commit; `code_review`/`redteam`/`research`/`explore_code` must carry an empty `write_scope` and never gain
 write authority inside the jail regardless of what the HO asks for.
-
-### 3. Dispatch and Wait
-
-Run the handoff through the v2 pipeline:
-
-```
-npm run dispatch -- dispatch --dir "$MY_REPO" --handoff wiki/handoffs/HO-0001.md
-```
 
 `dispatch` always runs in the background and returns a `runId` immediately. Wait for it to reach a
 terminal status:
@@ -260,30 +253,29 @@ Dispatch MCP exposes:
 
 - `init-dispatch`
 - `check-environment`
-- `create-handoff`
 - `dispatch`
 - `status`
 - `cleanup`
-- `derive-review`
 - `merge-delivery`
 - `abandon-delivery`
-- `restamp`
 - `commit-record`
 - `stop-run`
 
 `dispatch` always runs in background mode: the tool returns a `runId` immediately, plus a `watch`
 command to poll for terminal status. `wait-for-run` and `init-dispatch` are also available as
-`dispatch-cli` subcommands; `derive-review`, `merge-delivery`, `abandon-delivery`, `commit-record`, and
+`dispatch-cli` subcommands; `merge-delivery`, `abandon-delivery`, `commit-record`, and
 `stop-run` are MCP-only today.
 
 Typical MCP dispatch workflow (see [docs/dispatch-protocol.md](./dispatch-protocol.md#post-run-lifecycle-tools-wk-0132)
 for the full orchestration recipe):
 
-1. Create or reuse a `wiki/handoffs/HO-*.md` with `create-handoff`.
-2. Dispatch it; background mode returns `runId` and a `watch` command.
-3. Poll or wait for terminal status, then read `wiki/handoffs/HO-XXXX.response.md`.
-4. Repeat steps 1 to 3 for each slice of the work item; `create-handoff` chains each later slice on the last delivery.
-5. After the last slice, derive one `code_review` HO for the whole chain with `derive-review` on the last HO, dispatch it the same way, and read its response doc.
-6. Judge every finding, then merge the chain once with `merge-delivery` on the last HO.
+1. `dispatch` with `wk` + `slice`: writes the handoff from the work item's Slices row and starts the
+   run, in one call; background mode returns `runId` and a `watch` command.
+2. Poll or wait for terminal status, then read `wiki/handoffs/HO-XXXX.response.md`.
+3. Repeat step 1 for each slice of the work item; `dispatch` chains each later slice on the last
+   delivery automatically.
+4. After the last slice, `dispatch` with `wk` + `mode: code_review` reviews the whole chain in one
+   call, then read its response doc.
+5. Judge every finding, then merge the chain once with `merge-delivery` on the last HO.
 
 Each wiki or dispatch tool call accepts a `dir` parameter to target a consuming repo.

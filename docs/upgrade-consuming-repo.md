@@ -195,6 +195,30 @@ There is no user-global skill or role install. `sync-contract` warns (and change
 Both warnings print under a `Warnings: <n>` count line in the CLI output; they never change the
 command's exit code.
 
+## Migrating off the removed start calls
+
+`create-handoff`, `derive-review` and `restamp` — as MCP tools or CLI subcommands — and the `handoff`
+input of `dispatch` are removed, not aliased: a consuming repo's own scripts, prompts or notes that
+still name one of them, or the CLI's `--handoff` flag, stop working on the next kb upgrade. `dispatch`
+alone starts every kind of run now. This table maps each removed call or input to its replacement:
+
+| Removed call or input | Replaces with |
+|---|---|
+| `create-handoff` for a slice (MCP or CLI) | `dispatch` with `wk` + `slice` — writes the handoff and starts the run in one call |
+| `create-handoff` for a fix-up | `dispatch` with `wk` + `fixup_context` — the chain end it repairs is found automatically, never passed |
+| `create-handoff` for a job (`redteam`, `research`, `explore_code`) | `dispatch` with a job `mode` and `title`, `acceptance`, `validation` |
+| `derive-review` | `dispatch` with `wk` and `mode: code_review` — derives the review handoff and starts it in one call |
+| `restamp` | none: every start stamps its handoff |
+| `dispatch` with `handoff` | `dispatch` with `wk` (or a job `mode`) — there is no caller-supplied handoff path left |
+| CLI `--handoff` flag | CLI `--wk` (or the job-mode flags: `--mode`, `--title`, `--acceptance`, `--validation`) |
+
+A handoff file written before the upgrade and never dispatched is not run by any of these forms: there
+is no call left that takes an existing handoff's path. Start that slice again with `dispatch --wk
+--slice`, which writes a fresh handoff and starts the run in the same call.
+
+Run `sync-contract` in every consuming repository after this upgrade, not only in `kb` itself — the
+managed block it writes is what tells an agent session in that repo which forms exist now.
+
 ## MCP Client Setup
 
 If the consuming repo uses native MCP clients, verify the client registration still points to the
@@ -218,5 +242,5 @@ For strict stdio clients, use direct `node --import ... server.ts` registrations
   normal mode without resetting existing allocations.
 - Use `--mcp-client codex` to get `codex mcp add` commands instead of writing `.mcp.json`.
 - Use `--no-agent-instructions` to skip the managed block entirely.
-- `derive-review`, `merge-delivery`, `abandon-delivery`, `commit-record`, and `stop-run` are MCP-only today —
+- `merge-delivery`, `abandon-delivery`, `commit-record`, and `stop-run` are MCP-only today —
   `dispatch-cli` does not expose them as subcommands. Use the corresponding `kb-dispatch` MCP tool.

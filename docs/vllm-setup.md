@@ -318,12 +318,12 @@ Add a matching model entry:
 ### Dispatch to it
 
 ```bash
-npm run dispatch -- dispatch --dir <repo> --handoff wiki/handoffs/HO-XXXX.md --model qwen-0.5b-vllm --backend vllm-local
+npm run dispatch -- dispatch --dir <repo> --mode explore_code --title "vLLM smoke" --acceptance "a file exists at the given path" --validation "true" --model qwen-0.5b-vllm --backend vllm-local
 ```
 
-or the `dispatch` MCP tool with the same `dir` / `handoff` / `model` / `backend` fields. Author
-the handoff first (`create-handoff`) — dispatch requires an existing `HO-XXXX.md` to run
-against.
+or the `dispatch` MCP tool with the same `dir` / `mode` / `title` / `acceptance` / `validation` /
+`model` / `backend` fields — a job mode with no work item of its own. `dispatch` writes the handoff
+for those fields and starts the run in the same call; there is no handoff to author first.
 
 ## Discovering the tool-call parser for a new model
 
@@ -376,10 +376,11 @@ tool-call format — many models document which format they use (Hermes, Mistral
 vllm serve <MODEL_ID> --enable-auto-tool-choice --tool-call-parser <CANDIDATE> ...
 ```
 
-**Step 4 — Dispatch a test handoff.** Use a trivial implement HO (e.g. "write a hello
-function") — the task result doesn't matter, the capture does.
+**Step 4 — Dispatch a test job.** Use a trivial job mode (e.g. `explore_code` with the title
+"write a hello function") — the task result doesn't matter, the capture does.
 ```bash
-npm run dispatch -- dispatch --dir <repo> --handoff wiki/handoffs/HO-XXXX.md \
+npm run dispatch -- dispatch --dir <repo> --mode explore_code --title "write a hello function" \
+  --acceptance "a hello function exists" --validation "true" \
   --model <slug> --backend <vllm-backend>
 ```
 

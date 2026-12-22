@@ -394,7 +394,7 @@ The six manifest-driven record types:
 - `HO` is listed in `manifest.json` under `excludedPrefixes`
 - `wiki create` rejects the `HO` prefix with `INVALID_PREFIX`
 - Handoff template (`contract/templates/handoff.md`) is synced as a shared template surface
-- HO-\* files are created by dispatch tooling or authored manually
+- HO-\* files are written by `dispatch`, one file per run
 
 ### Handoffs Exclusion Rules
 

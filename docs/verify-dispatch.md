@@ -123,7 +123,7 @@ verified against a fixed per-stage assertion checklist. Where the golden-fixture
 above diffs one family's captured event shape against a checked-in fixture, this runbook
 exercises the full request path live — admission, jail, tunnel, adapter, worker execution,
 delivery, auto-commit, response doc — on demand, driven interactively through the `kb-dispatch`
-MCP tools (`create-handoff`, `dispatch`, `derive-review`, `merge-delivery`). It is not `npm test`
+MCP tools (`dispatch`, `merge-delivery`). It is not `npm test`
 and is out of scope for CI automation (a separate cost/runner decision). Every fixture is a real
 dispatch against a real backend and incurs whatever that backend charges — cheap for a trivial
 one-line task (all five fixtures together, run once, cost well under $1) — but there is no
@@ -140,8 +140,8 @@ Dispatch must never target the `kb` checkout itself — always a disposable cons
    `npm run wiki -- bootstrap --dir /path/to/consuming-repo --repo <org>/<name>` — any placeholder
    identifier works for a scratch repo) does both in one step: it scaffolds the wiki directory
    tree (including `wiki/issues/` and `wiki/handoffs/`), writes the `CLAUDE.md` managed block, and
-   merges the `.mcp.json` entries. Commit the result — `create-handoff` needs at least one commit
-   to stamp `base_sha` from.
+   merges the `.mcp.json` entries. Commit the result — `dispatch` needs at least one commit
+   to stamp `base_sha` from, when it writes a slice's handoff.
 3. Scaffold dispatch config: `init-dispatch` (`kb-dispatch` MCP, or `npm run dispatch -- init-dispatch --dir <repo>`)
    writes blank `wiki/.dispatch/models.json`, `backends.json`, `profiles.json`, a `README.md`
    with worked examples, and (once, host-wide) a skeleton `host.json` — every file written only if
@@ -221,25 +221,22 @@ Dispatch must never target the `kb` checkout itself — always a disposable cons
 
 The minimal repeatable case: one file, one line, all nine pipeline stages.
 
-1. `create-handoff` (`kb-dispatch` MCP): `wk` = the work item from setup, `slice: "s1"`, and the
-   required `subject` string. The row supplies `write_scope` (`tests/golden/smoke.txt`) and
-   `validation`; the slice section supplies the objective and the acceptance. `allowed_agents`
-   is also required by the tool's own schema but is a dead v1 field the v2 pipeline never reads
-   (adapter selection is `backend.family` alone) — any value satisfies it.
+1. `dispatch` (`kb-dispatch` MCP): `wk` = the work item from setup, `slice: "s1"`, `model`/`backend`
+   = your model alias/backend name. The row supplies `write_scope` (`tests/golden/smoke.txt`) and
+   `validation`; the slice section supplies the objective and the acceptance. It writes the handoff
+   from that row and starts the run in the same call, and returns a `watch` command — run that in
+   the background to be notified when the run reaches a terminal status.
    - The target path does not need to exist yet, nor does its parent directory (`tests/golden/`,
      or even `tests/`) — admission validates the write_scope entry's ancestor chain rather than
      requiring an existing parent, and the pipeline creates whatever directories are missing,
      clone-side, before the worker runs (WK-0163). A brand-new scratch repo with no `tests/`
      directory at all is fine as-is.
-2. `dispatch` (`kb-dispatch` MCP): `handoff` = the HO's path, `model`/`backend` = your model
-   alias/backend name. It returns a `watch` command — run that in the background to be notified
-   when the run reaches a terminal status.
-3. Once terminal, verify each stage below. `RD` denotes the run directory,
+2. Once terminal, verify each stage below. `RD` denotes the run directory,
    `.agent-runs/runs/HO-XXXX/RUN-<uuid>/`, relative to the consuming repo root.
 
 | # | Stage | What to check |
 |---|---|---|
-| 1 | create-handoff | `wiki/handoffs/HO-XXXX.md` exists; frontmatter has `base_sha` |
+| 1 | handoff write | `wiki/handoffs/HO-XXXX.md` exists; frontmatter has `base_sha` |
 | 2 | admission | `RD/state.json` exists; `.error` is `null` |
 | 3 | jail (bwrap) | `RD/worker-output.log` exists; response frontmatter `isolation_backend: bwrap` |
 | 4 | tunnel/relay | `RD/relay.cjs`, `RD/forwarder.cjs`, `RD/forwarder.log`, `RD/tunnel-destinations.log`, `RD/provider-usage.jsonl` all exist |
@@ -262,44 +259,47 @@ response frontmatter; stages 1, 7-9 live in the consuming repo itself.
 ### Review chain fixture (code_review)
 
 Chains off the golden fixture rather than standing alone — this is the only way to live-prove
-`derive-review` and `merge-delivery` together, and it closes the create-review-merge loop in one
+a code review and `merge-delivery` together, and it closes the dispatch-review-merge loop in one
 pass.
 
-1. `derive-review` (`kb-dispatch` MCP; MCP-only, no CLI subcommand): `handoff_id` = the golden
-   fixture's HO id. Creates a new HO with `mode: "code_review"`, `write_scope: []`, `base_ref:
-   dispatch/HO-XXXX` (the golden HO), `reviewed_run` stamped to the golden run's id. It does not
-   dispatch the new HO.
-2. `dispatch` the derived HO the same way as the golden fixture.
-3. Assert the **advisory shape**: no `dispatch/HO-XXXX` branch is created for the review HO
+1. `dispatch` (`kb-dispatch` MCP): `wk` = the work item from setup, `mode: "code_review"`,
+   `model`/`backend` = your model alias/backend name. Finds the work item's chain end (the golden
+   fixture's HO) itself, derives a new HO with `mode: "code_review"`, `write_scope: []`, `base_ref:
+   dispatch/HO-XXXX` (the golden HO), `reviewed_run` stamped to the golden run's id, and starts
+   that run in the same call.
+2. Assert the **advisory shape**: no `dispatch/HO-XXXX` branch is created for the review HO
    itself, and `RD/state.json` has `delivery_status: "no_changes"`. Stages 1-6, 8-9 from the
    golden checklist still apply; there is no stage-7 delivery commit for an advisory run.
-4. `merge-delivery` (`kb-dispatch` MCP; MCP-only, no CLI subcommand): `handoff_id` = the golden
+3. `merge-delivery` (`kb-dispatch` MCP; MCP-only, no CLI subcommand): `handoff_id` = the golden
    fixture's HO id. Merges `dispatch/HO-XXXX` into the branch you're on and deletes it — gated on
    the review HO's response doc (a passing or unparsable-but-prose-bearing review merges; a
    `changes_requested` verdict refuses outright — re-run the chain to get merge evidence in that
    case).
-5. Assert: a new merge commit exists on your branch, and `git rev-parse --verify
+4. Assert: a new merge commit exists on your branch, and `git rev-parse --verify
    refs/heads/dispatch/HO-XXXX` (the golden HO's branch) now fails — the branch is gone.
 
 ### Two-HO chain step (WK-0270)
 
-Proves `derive-review`'s chain walk (docs/dispatch-protocol.md's "derive-review" `Chain` paragraph)
-against a real two-member chain, rather than the single-member case above. Do this before the
-"Review chain fixture" steps 4-5 merge away the golden fixture's delivery branch.
+Proves `dispatch`'s chain walk for a code review (docs/dispatch-protocol.md's "dispatch with mode:
+code_review" `Chain` paragraph) against a real two-member chain, rather than the single-member case
+above. Do this before the "Review chain fixture" steps 3-4 merge away the golden fixture's delivery
+branch.
 
 1. Deliver A: the golden smoke fixture's HO (call its id HO-A), already dispatched and delivered
    per "Golden smoke fixture" above — do not merge it yet.
-2. `create-handoff`: a second HO (HO-B) with `wk` = the same work item, `slice: "s2"` (a
-   `write_scope` entry distinct from HO-A's) and `base_ref: dispatch/HO-A`. `dispatch` it the same way as the golden fixture — it lands as a
-   second commit, subject `dispatch: HO-B`, on top of HO-A's commit on `dispatch/HO-A` (chained HOs
-   are exempt from the `BASE_DRIFT` stamp, so no `base_sha` is needed).
-3. `derive-review`: `handoff_id` = HO-B. Assert the derived review HO's rendered body:
+2. `dispatch`: a second HO (HO-B) with `wk` = the same work item, `slice: "s2"` (a
+   `write_scope` entry distinct from HO-A's). Writes and starts it the same way as the golden
+   fixture — it lands as a second commit, subject `dispatch: HO-B`, on top of HO-A's commit on
+   `dispatch/HO-A` (chained HOs are exempt from the `BASE_DRIFT` stamp, so no `base_sha` is
+   needed; `dispatch` finds HO-A as the chain end on its own, from the work item alone).
+3. `dispatch`: `wk` = the same work item, `mode: "code_review"`. Derives the review HO and starts
+   its run in the same call. Assert the derived review HO's rendered body:
    - Both HO-A and HO-B's acceptance criteria are present, HO-A's first, each prefixed
      `[HO-A] ` / `[HO-B] ` with its own id.
    - The Objective names both members' single-commit ranges (one line each, oldest first) and the
      combined range on its own `Range under review: <range_base>..<head_sha>` line, where
      `range_base` is HO-A's commit's parent and `head_sha` is HO-B's delivery commit.
-4. `dispatch` the derived review unedited, same cycle as the single-HO case above.
+4. Let the run reach a terminal status, same cycle as the single-HO case above.
 
 ### Pi-family fixture
 
@@ -328,13 +328,14 @@ hard-wired to a delivered diff — so plan or spec review is redteam's job.
 
 1. Commit a small doc with at least one attackable factual or design claim (or reuse one already
    committed in the consuming repo).
-2. `create-handoff` (explicit fields; only `implement` is generated from a slice): `title`,
-   `subject`, `allowed_agents`, `mode: "redteam"`, `write_scope: []`, `web: false`, `read_first: [<that doc's repo-relative path>]`,
-   acceptance criteria framed as questions the attack must answer.
-3. `dispatch` the same way as the golden fixture.
-4. Assert the advisory shape (no branch, `RD/state.json` has `delivery_status: "no_changes"`) plus
+2. `dispatch` (job mode — only `implement` is generated from a slice): `title`, `mode: "redteam"`,
+   `web: false`, `read_first: [<that doc's repo-relative path>]`, acceptance criteria framed as
+   questions the attack must answer, `model`/`backend` = your model alias/backend name. Writes the
+   handoff for those fields — `write_scope` empty, since a job mode never gains write authority —
+   and starts the run in the same call.
+3. Assert the advisory shape (no branch, `RD/state.json` has `delivery_status: "no_changes"`) plus
    stages 1-6, 8-9 from the golden checklist.
-5. Assert response content is present either way: a structured `kb-dispatch-recovery.v1` block
+4. Assert response content is present either way: a structured `kb-dispatch-recovery.v1` block
    (response frontmatter `delivery_method: structured`) or, when the worker's block doesn't parse,
    real review prose in the response body (`delivery_method: prose_fallback`) — DEC-0037 makes
    both outcomes valid; only a genuinely empty response counts as a failure.
@@ -349,15 +350,15 @@ data outside the repo would rely on.
 2. Commit an **absolute** symlink inside the repo pointing at it, e.g. `data ->
    /path/to/mount-target`. A relative symlink breaks after cloning — the clone lands under a
    different parent directory.
-3. `create-handoff`: `wk` = the work item from setup, `slice: "s4"`, `subject`, and
-   `export_mounts: ["/path/to/mount-target"]`. The slice's task writes a marker
-   (`MOUNT_TRAVERSAL_OK`) to `data/artifacts/proof.txt` through the symlink. Its row carries a normal,
-   non-empty `write_scope` entry (a small marker file under a repo-tracked path) — admission
-   still refuses an empty `write_scope` for implement mode even when `export_mounts` is non-empty
-   (`MISSING_WRITE_SCOPE`; WK-0164 Gap 1, deferred until a real mount-only job materializes). The
-   symlink path itself needs no `write_scope` entry — mounts are the permission; `write_scope`
-   only bounds the delivery diff.
-4. `dispatch` and let it reach a terminal status.
+3. `dispatch`: `wk` = the work item from setup, `slice: "s4"`,
+   `export_mounts: ["/path/to/mount-target"]`, `model`/`backend` = your model alias/backend name.
+   The slice's task writes a marker (`MOUNT_TRAVERSAL_OK`) to `data/artifacts/proof.txt` through
+   the symlink. Its row carries a normal, non-empty `write_scope` entry (a small marker file under
+   a repo-tracked path) — admission still refuses an empty `write_scope` for implement mode even
+   when `export_mounts` is non-empty (`MISSING_WRITE_SCOPE`; WK-0164 Gap 1, deferred until a real
+   mount-only job materializes). The symlink path itself needs no `write_scope` entry — mounts are
+   the permission; `write_scope` only bounds the delivery diff. Writes the handoff from the slice
+   row and starts the run in the same call; let it reach a terminal status.
 
 Grant `export_mounts` as the narrowest per-job directory you can (e.g.
 `/path/to/mount-target/<job-id>/`, never a broad shared mount root) — it bounds blast radius and

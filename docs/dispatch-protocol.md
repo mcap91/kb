@@ -21,25 +21,25 @@ model (below) bounds what an untrusted worker can see or reach regardless of wha
 
 ## Handoff (HO) Format
 
-Handoffs are markdown files with YAML frontmatter at `wiki/handoffs/HO-XXXX.md`. `create-handoff`
-(CLI or MCP) allocates the next id and renders the file; manual authoring is also supported. The
+Handoffs are markdown files with YAML frontmatter at `wiki/handoffs/HO-XXXX.md`. `dispatch`
+(CLI or MCP) allocates the next id and renders the file — for a slice, a fix-up, a review or a job —
+then starts the run in the same call. The
 canonical result document lives alongside it at `wiki/handoffs/HO-XXXX.response.md`, written by the
 pipeline after the run (see "Capture and Provenance").
 
 ### Generating an HO from a slice row
 
 An `implement` handoff is always generated from a slice of a work item, and a work item that is built
-declares a `## Slices` table; one row is enough. `create-handoff --wk WK-NNNN --slice s1` (MCP: `wk`,
-`slice`) reads the row and the work item and writes the HO. A hand-specified `implement` handoff
-(explicit `title`, `acceptance`, `validation`) is refused at authoring, and `dispatch` refuses one
-whose `slice` is not a row of its work item. The explicit-fields path stays for `redteam`, `research`
-and `explore_code`. `write_scope` and `validation` come from the row; `read_first` is the row's files that
-exist at generation time (a new slice's files do not exist yet, and admission refuses a missing
-`read_first` path) plus the work item path; `title` defaults to the row title and `mode` to
-`implement`; `work_item` and `slice` are recorded. `--subject` and `--allowed-agents` are still
-required.
+declares a `## Slices` table; one row is enough. `dispatch --wk WK-NNNN --slice s1` (MCP: `wk`,
+`slice`) reads the row and the work item, writes the HO, and starts the run in the same call. A
+hand-specified `implement` handoff (explicit `title`, `acceptance`, `validation`) is refused at
+authoring, and `dispatch` refuses one whose `slice` is not a row of its work item. The explicit-fields
+path stays for `redteam`, `research` and `explore_code`. `write_scope` and `validation` come from the
+row; `read_first` is the row's files that exist at generation time (a new slice's files do not exist
+yet, and admission refuses a missing `read_first` path) plus the work item path; `title` defaults to
+the row title and `mode` to `implement`; `work_item` and `slice` are recorded.
 
-For a slice that is not a fix-up, `create-handoff` finds the work item's chain head itself: among
+For a slice that is not a fix-up, `dispatch` finds the work item's chain head itself: among
 unmerged `dispatch/` branches whose handoff is `mode: implement` and whose `work_item` matches, the one
 branch that contains every other such branch's commit. It sets `base_ref` to `dispatch/<that head's id>`
 when one exists, or no `base_ref` when the work item has no unmerged delivery; a caller-given `base_ref`
@@ -84,89 +84,81 @@ is refused, because a row alone does not say which part of the work item the sli
 
 ### Starting a direct build with one call
 
-`dispatch` (CLI and MCP) takes one of four forms, or `handoff`: `wk` alone for a slice; `wk` with
+`dispatch` (CLI and MCP) takes one of four forms: `wk` alone for a slice; `wk` with
 `fixup_context` for a fix-up; `wk` with `mode: code_review` for a review; or a job `mode` (`redteam`,
 `research` or `explore_code`) with `title`, `acceptance` and `validation` for a job with no work item of
-its own. With `wk` alone, it reads the work item's `## Slices` table the same way `create-handoff`
-does, writes the handoff from the named row (or the table's one row when `slice` is omitted), then
-starts the run exactly as it does for a caller-supplied `handoff` path — one call builds a one-row work
-item end to end, through the same gates a slice chain passes: the jail, host validation, `derive-review`,
-a judgment per finding, the fix-up count, `merge-delivery`. `subject` is the row's title and
-`allowed_agents` the named `model` (`['*']` when none is named). Every refusal `create-handoff` gives for
-that row is given here too, with the same code — `MISSING_FIELD` when the table has several rows and no
-`slice` is given, listing the row ids; `SLICE_NOT_READY` when the row is already delivered. A refusal
-after the handoff is written (an unknown model, `ACTIVE_RUN_EXISTS`, an admission refusal) removes the
-file; the handoff id it used is not reused. `handoff` runs a file written earlier instead of any of
-them, and takes no other input than `model`, `backend`, `effort`, `preflight` and `verbose`; any other
-field given with it (a grant or a job field included) is refused `INVALID_HANDOFF`, naming it. A
-job-only field (`title`, `acceptance`, `validation`, `objective`, `context`, `constraints`,
-`expected_output`, `read_first`, `work_item`) given on `handoff`, `wk` or `mode: code_review` is refused
-`INVALID_HANDOFF`, naming every one given.
+its own. Every form writes a brand-new handoff and starts its run in the same call; neither `wk` nor a
+job `mode` given is refused `MISSING_FIELD`, naming the four forms.
+
+With `wk` alone, it reads the work item's `## Slices` table the same way the slice-row generation above
+describes, writes the handoff from the named row (or the table's one row when `slice` is omitted), then
+starts the run — one call builds a one-row work item end to end, through the same gates a slice chain
+passes: the jail, host validation, a code review, a judgment per finding, the fix-up count,
+`merge-delivery`. Every refusal writing that row can give is given here too — `MISSING_FIELD` when the
+table has several rows and no `slice` is given, listing the row ids; `SLICE_NOT_READY` when the row is
+already delivered. A refusal after the handoff is written (an unknown model, `ACTIVE_RUN_EXISTS`, an
+admission refusal) removes the file; the handoff id it used is not reused. A job-only field (`title`,
+`acceptance`, `validation`, `objective`, `context`, `constraints`, `expected_output`, `read_first`,
+`work_item`) given on `wk` or `mode: code_review` is refused `INVALID_HANDOFF`, naming every one given.
 
 `wk` with `fixup_context` is a fix-up of the work item's last unmerged delivery instead of a new slice
-build: `dispatch` finds the `base_ref` it repairs itself (the work item's chain end, `findWorkItemChainHead`)
-and never takes it as an input; a work item with no unmerged delivery is refused `INVALID_HANDOFF`, the
-message saying it has no unmerged delivery to fix, the same way `create-handoff` says it today. This one
-check is `dispatch`'s own; every other fix-up refusal comes from `create-handoff` itself, with the same
-code — `FIXUP_LIMIT`; `SLICE_NOT_READY`, including `conflicts_with_head` and `two_chain_heads`;
-`MISSING_FIELD` when the table has several rows and no `slice` is given. `fixup_context` without `wk` is
-refused `INVALID_HANDOFF`, naming both; a blank `fixup_context` is refused `MISSING_FIELD`, naming it.
-Grants (`credentials`, `web`, `runtime_envs`, `data_mounts`, `export_mounts`, `timeout_secs`) follow the
-fix-up rule `create-handoff` already follows: one given here, even empty or false, replaces the copied
-value whole; one omitted is copied from the handoff the fix-up repairs. `vars` is written into a slice
-or fix-up handoff the same way: a fix-up copies it from the handoff it repairs when omitted, and a
-slice build (no `fixup_context`) takes it directly.
+build: `dispatch` finds the `base_ref` it repairs itself (the work item's chain end,
+`findWorkItemChainHead`) and never takes it as an input; a work item with no unmerged delivery is
+refused `INVALID_HANDOFF`, the message saying it has no unmerged delivery to fix. Every other fix-up
+refusal comes from the same slice-writing path, with the same code — `FIXUP_LIMIT`; `SLICE_NOT_READY`,
+including `conflicts_with_head` and `two_chain_heads`; `MISSING_FIELD` when the table has several rows
+and no `slice` is given. `fixup_context` without `wk` is refused `INVALID_HANDOFF`, naming both; a blank
+`fixup_context` is refused `MISSING_FIELD`, naming it. Grants (`credentials`, `web`, `runtime_envs`,
+`data_mounts`, `export_mounts`, `timeout_secs`) follow one rule for a fix-up: one given here, even empty
+or false, replaces the copied value whole; one omitted is copied from the handoff the fix-up repairs.
+`vars` is written into a slice or fix-up handoff the same way: a fix-up copies it from the handoff it
+repairs when omitted, and a slice build (no `fixup_context`) takes it directly.
 
 `wk` with `mode: code_review` starts a code review of the work item's own chain end instead of a slice or
-fix-up build: `dispatch` finds the chain end itself (`findWorkItemChainHead`), hands its id to
-`derive-review`, then starts the review handoff `derive-review` writes exactly as it does for a
-caller-supplied `handoff` path — one call where `derive-review` followed by `dispatch` on its own output
-takes two today. The whole-chain/fix-up split, the range, the evidence, and the `SLICES_UNDELIVERED`,
-`SLICE_NOT_READY` (`conflicts_with_head`), and already-covered-head refusals all stay `derive-review`'s
-own, with the same codes; `dispatch` adds only the chain-end lookup and the launch. A work item with no
-unmerged delivery at all is refused `BAD_RECORD`, naming the work item and saying it has nothing unmerged
-to review, and writes no file; two chain ends come back as `findWorkItemChainHead`'s own `SLICE_NOT_READY`
-refusal with `detail.reason` `two_chain_heads`. The call waits for `derive-review`'s own validation run —
-reusing the delivery's stored passing evidence, or running the registered commands when none matches,
-bounded by the registry's own limits (the setup's and each command's `timeout_ms` in
-`wiki/.dispatch/validation.json`) — before the review handoff is written and its run started; the reviewer
-starts whether that evidence is green or red, as it does today. `mode: code_review`'s only other inputs
-are `wk`, `model`, `backend`, `effort`, `preflight` and `verbose`: `slice`, `fixup_context`, `vars`, or any
-grant given with it is refused `INVALID_HANDOFF`, naming every one given, because `derive-review` sets a
-review's envelope from the implement handoff it reviews, never from this call. No `wk` is refused
-`MISSING_FIELD`, naming `wk`; `handoff` given with it is refused `INVALID_HANDOFF`, naming both. A refusal
-after the review handoff is written removes it, the same as any other form; a second call writes a new
-review handoff, as `derive-review` does today.
+fix-up build: `dispatch` finds the chain end itself (`findWorkItemChainHead`), derives the review handoff
+for it, then starts that run in the same call — one call where writing the review and starting it took
+two before this slice. The whole-chain/fix-up split, the range, the evidence, and the
+`SLICES_UNDELIVERED`, `SLICE_NOT_READY` (`conflicts_with_head`), and already-covered-head refusals all
+stay the review derivation's own, with the same codes; the chain-end lookup and the launch are the only
+parts `dispatch` adds. A work item with no unmerged delivery at all is refused `BAD_RECORD`, naming the
+work item and saying it has nothing unmerged to review, and writes no file; two chain ends come back as
+`findWorkItemChainHead`'s own `SLICE_NOT_READY` refusal with `detail.reason` `two_chain_heads`. The call
+waits for its own validation run — reusing the delivery's stored passing evidence, or running the
+registered commands when none matches, bounded by the registry's own limits (the setup's and each
+command's `timeout_ms` in `wiki/.dispatch/validation.json`) — before the review handoff is written and
+its run started; the reviewer starts whether that evidence is green or red. `mode: code_review`'s only
+other inputs are `wk`, `model`, `backend`, `effort`, `preflight` and `verbose`: `slice`, `fixup_context`,
+`vars`, or any grant given with it is refused `INVALID_HANDOFF`, naming every one given, because a
+review's envelope comes from the implement handoff it reviews, never from this call. No `wk` is refused
+`MISSING_FIELD`, naming `wk`. A refusal after the review handoff is written removes it, the same as any
+other form; a second call writes a new review handoff.
 
-A job `mode` (`redteam`, `research` or `explore_code`) writes the handoff `create-handoff` writes for
-the same `title`, `acceptance`, `validation` and optional fields (`objective`, `context`, `constraints`,
-`expected_output`, `read_first`, `work_item`, `vars`, the grants) — `subject` the title and
-`allowed_agents` the named `model` (`['*']` when none is named) — then starts it the same way `dispatch`
-does for a caller-supplied `handoff` path. It takes no `handoff`, `wk`, `slice` or `fixup_context`: any
-given is refused `INVALID_HANDOFF`, naming every one given; a job names a linked work item, if any,
-with `work_item`, never `wk`. A job `mode` missing `title`, `acceptance` or `validation` is refused
-`MISSING_FIELD`, naming the missing inputs; every other refusal `create-handoff` and admission give for
-it (for example `ENVELOPE_EXCEEDS_MODE` for `web: true` on `explore_code`, or for `runtime_envs`) is
+A job `mode` (`redteam`, `research` or `explore_code`) writes the handoff for the same `title`,
+`acceptance`, `validation` and optional fields (`objective`, `context`, `constraints`, `expected_output`,
+`read_first`, `work_item`, `vars`, the grants), then starts it the same way. It takes no `wk`, `slice` or
+`fixup_context`: any given is refused `INVALID_HANDOFF`, naming every one given; a job names a linked
+work item, if any, with `work_item`, never `wk`. A job `mode` missing `title`, `acceptance` or
+`validation` is refused `MISSING_FIELD`, naming the missing inputs; every other refusal admission gives
+for it (for example `ENVELOPE_EXCEEDS_MODE` for `web: true` on `explore_code`, or for `runtime_envs`) is
 given here too, with the same code. A refusal after the write removes the handoff file, as for every
 other form.
 
 Every successful `dispatch` result carries `handoffRelativePath`, the repository-relative path of the
-handoff the run uses. A call that wrote the handoff (the `wk` or job form, slice, fix-up or job) also
-carries `writeScope`, the write scope written into it — the MCP server adds its scope-overlap warnings to
-that result the same way it does to `create-handoff`'s, under the same `warnings` key, from the same
-`writeScope` field. A `mode: code_review` call carries no `writeScope`; instead its result carries
-`review`, holding what `derive-review` itself returns besides the handoff identifiers: `hostValidation`,
-`evidenceRelativePath`, `kind`, `range`, `earlierReviewId` when there is one, and `droppedReadFirst`.
+handoff the run uses, and `writeScope`, the write scope written into it — except a `mode: code_review`
+call, which carries no `writeScope`; instead its result carries `review`, holding what the review
+derivation itself returns besides the handoff identifiers: `hostValidation`, `evidenceRelativePath`,
+`kind`, `range`, `earlierReviewId` when there is one, and `droppedReadFirst`. The MCP server adds its
+scope-overlap warnings to a `writeScope` result under the same `warnings` key.
 
 `--timeout-secs <n>` (MCP: `timeout_secs`) writes the `timeout_secs` field on either path; it must be
-a positive integer, and `create-handoff` refuses anything else.
+a positive integer, and `dispatch` refuses anything else.
 
 An acceptance item, in a slice section or the work item list, is a top-level list entry (`-`, `*`, `1.` or `1)`, with an optional `[ ]`/`[x]`
 box). The lines indented under it (wrapped text, sub-bullets, a fenced block) belong to it and are
 joined with single spaces; a sub-bullet loses its marker. Lines inside a fenced block are never
 items. Any other non-blank text in the section is refused, naming the line.
 
-`create-handoff` refuses, writing nothing, when `mode` is `implement` and `wk` and `slice` are not both
+`dispatch` refuses, writing nothing, when `mode` is `implement` and `wk` and `slice` are not both
 given, when `wk` or `slice` is given without the other, the work
 item or the slice id does not exist, the work item has no `## Slices` table, the work item has no
 `## Objective` text, the slice has no section and the table has several rows, a slice section has no
@@ -174,23 +166,27 @@ task text, no `#### Acceptance` heading or no items, the criteria text is not pa
 table reads the `## Acceptance criteria` items), the row has an empty validation
 cell, `work_item` is given and differs from `wk`, or any derived field (`write_scope`, `read_first`,
 `objective`, `acceptance`, `validation`) is also passed. Editing the work item or the row after
-generation trips the Base Drift Gate at `dispatch`; regenerate the HO.
+generation trips the Base Drift Gate at the next `dispatch` call; it always writes a fresh handoff
+rather than reusing the old one.
 
-A fix-up is the same call plus `base_ref` and `fixup_context`; `fixup_context` without `base_ref` is refused,
-because a fix-up repairs an earlier delivery. It carries the slice row's write scope. Its objective says the
-slice is already built on `base_ref`, that the task is to fix what the handoff's `fixup_context` lists (the worker's prompt shows it under a "Findings to fix" heading)
-(each fix with a test that fails before the fix and passes after it), and that the branch must still satisfy the
-slice text, which follows as the standing spec. One acceptance item is appended to the slice's own list: each
-finding is fixed with such a test. The findings section does not widen the write scope or grant any other authority.
-A fix-up that must touch a file outside the row needs the row widened first.
+A fix-up is `wk` with `fixup_context` in place of `slice`; `dispatch` finds the `base_ref` it repairs
+itself (the work item's chain end) and never takes it as an input. The written handoff carries the
+slice row's write scope. Its objective says the slice is already built on `base_ref`, that the task is
+to fix what the handoff's `fixup_context` lists (the worker's prompt shows it under a "Findings to fix"
+heading) (each fix with a test that fails before the fix and passes after it), and that the branch must
+still satisfy the slice text, which follows as the standing spec. One acceptance item is appended to the
+slice's own list: each finding is fixed with such a test. The findings section does not widen the write
+scope or grant any other authority. A fix-up that must touch a file outside the row needs the row
+widened first.
 
-A fix-up's `base_ref` must match `dispatch/HO-NNNN`; `create-handoff` reads that id's `wiki/handoffs/HO-NNNN.md`
-from the working tree and copies `runtime_envs`, `vars`, `data_mounts`, `export_mounts`, `credentials`, `web`
-and `timeout_secs` from it, field by field, for every one of those seven fields this call leaves unset. A field
-this call does give — including `[]` or `false` — is written whole instead, never merged with the original's
-value. A `base_ref` of the wrong shape, or one naming a handoff file that does not exist or fails to parse, is
-refused before any id is allocated or file written. This copy happens at authoring time only; it re-runs no
-admission check, so a copied grant that conflicts with an explicit one (credentials together with `web: true`,
+A fix-up's `base_ref` always matches `dispatch/HO-NNNN`, the work item's chain end; `dispatch` reads that
+id's `wiki/handoffs/HO-NNNN.md` from the working tree and copies `runtime_envs`, `vars`, `data_mounts`,
+`export_mounts`, `credentials`, `web` and `timeout_secs` from it, field by field, for every one of those
+seven fields the fix-up call leaves unset. A field the call does give — including `[]` or `false` — is
+written whole instead, never merged with the original's value. A chain end of the wrong shape, or naming
+a handoff file that does not exist or fails to parse, is refused before any id is allocated or file
+written. This copy happens when the fix-up's handoff is written, not again; it re-runs no admission
+check, so a copied grant that conflicts with an explicit one (credentials together with `web: true`,
 say) is refused at dispatch, same as any other handoff.
 
 ### Required fields
@@ -211,7 +207,7 @@ say) is refused at dispatch, same as any other handoff.
 |-------|------|-------|
 | `base_ref` | string \| null | `null` = fresh HEAD; otherwise must start with `dispatch/` and name an existing ref (chained review/fix-up HOs) |
 | `base_sha` / `base_wiki_sha` | string | Authoring-time commit stamps — see "Base Drift Gate" |
-| `slice` | string | Slice row id (e.g. `s1`) of the work item's `## Slices` table this HO was generated from; set by `create-handoff --wk --slice`; required for `mode: implement`, and admission refuses an `implement` HO whose `slice` is not a row of its work item |
+| `slice` | string | Slice row id (e.g. `s1`) of the work item's `## Slices` table this HO was generated from; set by `dispatch --wk --slice`; required for `mode: implement`, and admission refuses an `implement` HO whose `slice` is not a row of its work item |
 | `reviewed_run` | string | Run id a `code_review` HO targets. Must be a dispatch run id (`RUN-<uuid>`); anything else is `BAD_RECORD` at parse |
 | `reviewed_sha` | string | Delivery-branch commit a derived `code_review` HO was derived for (full sha; anything else is `BAD_RECORD` at parse). Dispatch refuses unless `base_ref` resolves to it; `merge-delivery` accepts a head past it only when every later commit is a fix-up delivery |
 | `web` | boolean | Default `false`. Never allowed for `code_review`/`redteam` |
@@ -220,7 +216,7 @@ say) is refused at dispatch, same as any other handoff.
 | `runtime_envs` | string[] | Absolute paths to pre-installed runtime env roots (e.g. a conda/mamba env), implement-mode only — see "Runtime Env Projection" below |
 | `read_first` | string[] | Repo-relative paths; each must exist where the worker reads it at dispatch time (`MISSING_READ_FIRST`; see "Where read_first resolves") |
 | `vars` | string[] | `"KEY=value"` non-secret literal env for the worker |
-| `fixup_context` | string | The review findings (or red-test failure) a fix-up repairs, injected verbatim; needs `base_ref`. An implement handoff renders them as the task of the fix-up; they grant no write scope or other authority. `create-handoff --fixup-context` writes it as a one-line JSON string, so any text survives. State each fix as a property of the whole branch with the command that proves it; restate every standing property of the tests the fix-up touches |
+| `fixup_context` | string | The review findings (or red-test failure) a fix-up repairs, injected verbatim; needs `base_ref`. An implement handoff renders them as the task of the fix-up; they grant no write scope or other authority. `dispatch --fixup-context` writes it as a one-line JSON string, so any text survives. State each fix as a property of the whole branch with the command that proves it; restate every standing property of the tests the fix-up touches |
 | `work_item` | string | `WK-####`; required for `mode: implement`, and its `wiki/issues/<id>.md` must exist and declare the HO's `slice` |
 | `timeout_secs` | integer | Positive integer; overrides the pipeline's worker watchdog. Absent = the repo's `limits.json` `default_worker_timeout_secs`, else the built-in 3600s default. Refused above the operator cap (`WORKER_TIMEOUT_EXCEEDS_CAP`; see "Model and Backend Configuration") — never clamped |
 
@@ -287,7 +283,7 @@ handoff of the same work item may have an active run (a fresh heartbeat or a liv
 `ACTIVE_RUN_EXISTS` naming that handoff and run. Giving a work item two unmerged chain ends, or two
 implement handoffs running at once, is exactly what these two checks close. Right after that chain-end
 check, any handoff with a non-empty `base_ref` and a `work_item` — a chained implement handoff, a fix-up, or
-a `code_review` handoff `derive-review` writes — gets a trial merge of `base_ref` with `HEAD`, refusing
+or a `code_review` handoff — gets a trial merge of `base_ref` with `HEAD`, refusing
 `SLICE_NOT_READY` with `detail.reason` `conflicts_with_head` and the conflicted paths on a conflict, before
 the `REVIEWED_SHA_MISMATCH` check; a handoff with no `base_ref`, or no `work_item`, is not checked. The
 controller re-runs the
@@ -768,7 +764,7 @@ Re-dispatching the same implement handoff resumes automatically from its newest 
 base: before the clone is created, the pipeline lists `salvage/<handoff id>/*`, newest committer date
 first (ties broken by refname, descending), and takes the first branch whose commit has exactly one
 parent equal to the admission `base_sha`. A salvage parented on a different base — main moved, the
-handoff was restamped, or it chains on a different `base_ref` — is skipped, not refused: the run
+a later `dispatch` call stamped the handoff afresh, or it chains on a different `base_ref` — is skipped, not refused: the run
 simply starts from its base, with no resume paragraph in the prompt and no `resumed_from` in the
 response doc. A matched salvage's changed paths are checked against the handoff's CURRENT
 `write_scope` before anything is cloned; a path outside that scope refuses the run (`PIPELINE_FAILED`,
@@ -1083,8 +1079,8 @@ The clone is cut from a commit, so uncommitted code-repo bytes never reach the w
 wiki is bound live, so its uncommitted bytes reach the worker, but the response's `wiki_commit` does not
 record them. The message names the files and the remedy:
 
-- `base_ref` null: commit them, then run `restamp`, then re-dispatch. A commit alone moves HEAD past the
-  stamp and refuses `BASE_DRIFT`.
+- `base_ref` null: commit them, then call `dispatch` again — it always writes a fresh handoff, stamped
+  at the new HEAD, rather than editing the old one.
 - chained (`base_ref` set): commit them and re-dispatch. A chained HO has no stamp to refresh.
 
 The dirty-tree gate (`DIRTY_REPO`) covers only `write_scope`. An advisory HO (empty `write_scope`) skips
@@ -1139,9 +1135,10 @@ status, whichever comes first; if neither happens within that minute it returns 
 cleanup may still be running and names `state.json` as the place to read the final outcome, including the
 two salvage fields, once it ends.
 
-### `derive-review`
+### `dispatch` with `mode: code_review`
 
-Creates a `code_review` HO from a delivered `implement` HO, using the host validation evidence for the
+`dispatch` with `mode: code_review` creates a `code_review` HO from a delivered `implement` HO, then
+starts it in the same call, using the host validation evidence for the
 delivery (see "Host Validation Evidence" below; it reuses the evidence the delivery already produced). `title` = `Code review: <implement_title>`,
 `reviewed_run` stamped to the implement's latest run whose outcome is `delivered` and that left a
 delivery branch, `reviewed_sha` stamped to the delivery branch head that was validated, and a
@@ -1171,7 +1168,7 @@ delivery, never by its own status cell; a row with no delivery whose status is c
 required. When any work item has a required row with no delivery, derivation refuses
 `SLICES_UNDELIVERED`, naming each work item with its undelivered rows: a code review covers the
 whole work item and is derived only after its last slice delivers. No review handoff is written.
-Next step: build the named slice with `create-handoff`. A row that will not be built is an operator
+Next step: build the named slice with `dispatch`. A row that will not be built is an operator
 decision: stop and report. A fix-up after a finished whole-chain review
 still derives — every row is then delivered.
 
@@ -1248,7 +1245,7 @@ with a `baseline` entry when the evidence holds a baseline (`{ "status": "ran", 
 `validation-evidence.json` relative to the repo root. Every step's output tail is in that file, and in
 the review HO's Context.
 
-Does NOT auto-dispatch — the orchestrator dispatches separately (two-step review chain).
+Starts the review's run in the same call — writing the review and starting it is one step now.
 
 Refusals: implement not found, mode != implement, not delivered (response doc missing), no delivered run
 with a delivery branch, delivery branch missing, a bad chain record (merge commit, non-`dispatch:`
@@ -1345,10 +1342,10 @@ limit is named apart from a failed one, with its limit in seconds — `Host vali
 out at 900 s).`, or `Host validation: fail (lint; pytest: timed out at 900 s).` when one step failed and
 another timed out. For a timed-out step the line also gives the host's 1-minute load average and CPU count
 read when the step ended, says a timeout is not a test failure and needs no fix-up, names the gate calls
-that run the validation again (the next `derive-review` or `merge-delivery` call, and `create-handoff` for
-the next slice), and names `timeout_ms` in `wiki/.dispatch/validation.json` as the limit to raise. A step
+that run the validation again (the next review or slice `dispatch` call, and
+`merge-delivery`), and names `timeout_ms` in `wiki/.dispatch/validation.json` as the limit to raise. A step
 that fails by exit code or signal reads exactly as above, whatever else timed out alongside it.
-`derive-review` and `merge-delivery` reuse the evidence on
+A code review and `merge-delivery` reuse the evidence on
 disk when it is for the same delivery sha and the current registry fingerprint and it passed; they run the
 suite again when either changed. A stored red result is always re-checked (a flaky failure must not stick
 to a delivery) and the evidence file is rewritten; a stored green is never re-run. A stored file that is
@@ -1374,7 +1371,7 @@ same commands, so this delivery introduced the failure.` when none do, or says t
 with the reason. The merge gate reads the same facts to choose the next step it names (see step 7 of the
 merge preconditions); the outcome stays red whatever the baseline says.
 
-**Evidence.** The pipeline writes `validation-evidence.json` into the delivered implement run's dir; `derive-review` and `merge-delivery` write it again when the stored result is red, missing or stale
+**Evidence.** The pipeline writes `validation-evidence.json` into the delivered implement run's dir; a code review and `merge-delivery` write it again when the stored result is red, missing or stale
 (`.agent-runs/runs/<implement_id>/<run_id>/`). It holds `handoff_id`, `run_id`, `delivery_branch`,
 `delivery_sha`, `registry_fingerprint` (sha256 of the effective registry), per-step `argv`, `exit_code`,
 `signal`, `timed_out`, `duration_ms`, `stdout_tail`, `stderr_tail`, `result`, and an overall `outcome`
@@ -1402,14 +1399,14 @@ tree, not the merge commit, is the key: the merge commit is built again on every
 and `implement-response.md`. The run dir is bound read-only into every jail, so the reviewer reads both in either
 wiki shape. A claude-family reviewer's settings allow `Read` on exactly those two files, besides the
 clone-wide `Read`; nothing else in the run dir is granted. The prompt names the two paths and says that
-executing tests or the toolchain is out of scope. If the evidence or the response is gone, the dispatch refuses; re-run `derive-review`. The copies
+executing tests or the toolchain is out of scope. If the evidence or the response is gone, the dispatch refuses; call `dispatch` again for the review. The copies
 belong to the reviewer only: the merge gate never reads them.
 
 ### `merge-delivery`
 
 Merges the chain head `dispatch/<handoff_id>` into the current branch. A fix-up delivery builds on the
 branch it fixes, so the head's history carries every earlier member (`HEAD..dispatch/<handoff_id>`, the
-same chain `derive-review` walks). After the merge it deletes the head's branch and each other member's
+same chain a `mode: code_review` dispatch walks). After the merge it deletes the head's branch and each other member's
 branch that git confirms is fully merged (`git branch -d`, never forced). Local only — no remote push.
 
 Trust boundary: a chain commit is recognised as a dispatch delivery by its commit subject and its
@@ -1427,7 +1424,8 @@ Preconditions (checked in order, fail-closed):
    of the evidence stamps, or an empty report) is ignored for governing and judging, so it never forces
    another review. When the chain has reviews and none is finished, the merge refuses, naming each review
    with its state (`no response doc`, `run did not complete: <outcome>`, `no evidence stamps` or `empty
-   report`) and the next step: dispatch it, or run `derive-review`. A review handoff file that cannot
+   report`) and the next step: dispatch it, or call `dispatch` with `mode: code_review` to derive a new
+   one. A review handoff file that cannot
    be read or parsed and names a chain branch as its `base_ref` refuses, naming the file and the
    problem: a hidden review must not change which review governs. Evidence is read from the governing
    doc's frontmatter — `recovery_outcome`, `recovery_valid`, `worker_report_chars` (see "Capture and
@@ -1436,7 +1434,7 @@ Preconditions (checked in order, fail-closed):
    never vetoes, so `changes_requested` alone does not refuse. `recovery_valid` false/absent with
    `worker_report_chars > 0` merges as `verdict: advisory` (the orchestrator/operator reads the prose).
    A response doc with none of these fields (all three absent — no legacy regex fallback) is not
-   finished, so it never governs; `derive-review` treats it the same way and derives a new review.
+   finished, so it never governs; the next `mode: code_review` call treats it the same way and derives a new review.
 3. Commits after the review. The governing review's `reviewed_sha` must be the head or an ancestor of
    it (a sha that is not a commit in the repository refuses too), and every commit after it must be a dispatch delivery (`dispatch: HO-XXXX`) of an implement
    handoff in the chain. Any other commit — a hand edit, a merge, a commit outside the chain — refuses,
@@ -1444,18 +1442,18 @@ Preconditions (checked in order, fail-closed):
    that code was never reviewed. A review with no `reviewed_sha` skips this check and refuses at step 7.
 4. Chain walk: every commit in `HEAD..dispatch/<handoff_id>` is a delivery of an implement handoff.
    Only a fix-up may follow the governing review: once the review carries a `reviewed_sha`, every
-   chain member after it must carry a non-blank `fixup_context` — `create-handoff` writes that field
+   chain member after it must carry a non-blank `fixup_context` — `dispatch` writes that field
    only for a fix-up. A new slice after the review refuses `ADMISSION_FAILED`, naming the commit, its
-   handoff, the review and its `reviewed_sha`, and names the next step: run `derive-review` for the
-   head handoff and dispatch the review — a review derived for the head handoff becomes the governing
-   review. No override applies. Unconditionally (not only when the review
+   handoff, the review and its `reviewed_sha`, and names the next step: call `dispatch` with
+   `mode: code_review` for the head handoff — a review derived for the head handoff becomes the
+   governing review. No override applies. Unconditionally (not only when the review
    carries a `reviewed_sha`): `undeliveredSlices` reads each distinct work item among the chain
    members' handoffs and its `## Slices` table, and checks which rows the chain delivers — and, via
    `mergedSliceDeliveries`, which rows a commit already merged into `HEAD` delivers. A row counts as
    delivered only by a delivery, never by its own status cell; a row with no delivery whose status is
    closed is not required. When any work item has a required row with no delivery, the
    merge refuses `SLICES_UNDELIVERED`, naming each work item with its undelivered rows: a chain merges
-   once with every slice of its work item in it. Next step: build the row (`create-handoff`). A row
+   once with every slice of its work item in it. Next step: build the row with `dispatch`. A row
    that will not be built is an operator decision: stop and report. No override
    applies. The result reports `slicesNotRequired`, one entry per row the chain did not require
    (a closed status with no delivery), each with its status; empty when there is none.
@@ -1615,7 +1613,7 @@ name already exists (a second abandon of the same handoff landing on the same co
 
 When a work item's chain end no longer merges with `HEAD`, a seat stops and reports rather than trying to
 clear the conflict itself (a fix-up does not clear a conflict). The tool path back is `abandon-delivery`
-from the chain end, one end at a time, then the slices again from `HEAD` with `create-handoff` — which
+from the chain end, one end at a time, then the slices again from `HEAD` with `dispatch` — which
 gives up the built work on that chain. Any other path, such as a merge by hand, is outside dispatch: it
 needs the operator's own waiver of the rule that merges go through `merge-delivery` only, it skips every
 `merge-delivery` gate (test evidence, review judgments, the slice-delivered check), and it leaves the
@@ -1636,10 +1634,10 @@ It refuses, in order: a malformed `wk` or `message` (`MISSING_FIELD`); a `wk` th
 a record reached only through a symlinked `wiki/issues` parent (`FILE_NOT_FOUND`). A record with no
 change against `HEAD` returns `commit: null` and makes no commit.
 
-**Order for a fresh-HEAD handoff.** Commit the record before `create-handoff`: a commit made after
-`create-handoff` moves `HEAD` past that handoff's stamp and the next dispatch of it refuses `BASE_DRIFT`
-until `restamp` runs. A chained handoff (`base_ref` set) has no stamp to refresh, so the order does not
-matter for it.
+**Order for a fresh-HEAD handoff.** Commit the record before calling `dispatch`: a commit made after
+`dispatch` writes the handoff moves `HEAD` past that handoff's stamp and the next dispatch of it refuses
+`BASE_DRIFT` until a later `dispatch` call writes a freshly-stamped one. A chained handoff (`base_ref`
+set) has no stamp to refresh, so the order does not matter for it.
 
 `commitPaths`, the plumbing underneath this tool and `commitArtifacts`, moves `HEAD` only when no other
 commit has landed there since it read `HEAD`; a competing commit in between is rebuilt against, not
@@ -1683,21 +1681,19 @@ characters of a server's instructions, so everything else lives on the server as
 `kb-dispatch://reference` (MIME type `text/markdown`): the tool table, dispatch modes, refusal codes,
 parallel-work rules, available models, credentials, and the full orchestration recipe. Read it with the
 client's resource-read tool (Claude Code: ReadMcpResourceTool; Codex: `read_mcp_resource`) before the
-first `create-handoff`.
+first `dispatch` call.
 
 ```
-orchestrator authors HO          → create-handoff (--wk --slice; every implement handoff comes from a slice; code chains each later slice on the last delivery)
-orchestrator dispatches          → dispatch + watch
+orchestrator builds the slice    → dispatch --wk --slice (every implement handoff comes from a slice; code chains each later slice on the last delivery; writes the handoff and starts the run in one call)
 pipeline executes + delivers     → automatic
 pipeline validates the delivery  → host runs the repo's test suite, writes the `Host validation:` line, telling a failed step from a timed-out one (automatic, every implement delivery)
 pipeline auto-commits artifacts  → automatic
 orchestrator reads result        → HO-XXXX.response.md (the orchestrator never runs tests)
 orchestrator chains next slice   → back to the first line, on a green delivery; a red one gets a fix-up first, a timed-out one gets the gate called again
-orchestrator derives review      → derive-review on the last HO, once, after the last slice (reuses the delivery's evidence)
-orchestrator dispatches review   → dispatch + watch (same cycle)
+orchestrator reviews the chain    → dispatch --wk --mode code_review, once, after the last slice (derives the review handoff and starts it in one call, reusing the delivery's evidence)
 orchestrator judges each finding → fix | dismiss | defer (reason required for dismiss and defer)
-orchestrator sends one fix-up    → create-handoff (--wk --slice, base_ref: dispatch/<reviewed HO>, fixup_context = the findings to fix) + dispatch
-orchestrator reviews the fix-up  → derive-review on the fix-up HO (covers only the fix-up) + dispatch
+orchestrator sends one fix-up    → dispatch --wk --fixup-context (the findings to fix); writes the fix-up handoff on the chain end automatically and starts the run in one call
+orchestrator reviews the fix-up  → dispatch --wk --mode code_review (covers only the fix-up)
 orchestrator merges the chain    → merge-delivery on the last HO, once, with a judgment for every finding of every review on the chain
 ```
 
@@ -1706,10 +1702,10 @@ block a merge by itself. The merge is refused while a finding has no judgment, w
 no implement delivery after the review, while the chain has no finished review, while a slice was
 delivered after the review, or while the host validation of the last delivery is not green or the
 merge result is not green.
-Each fix adds a test that fails before the fix and passes after it. `derive-review` on the fix-up HO then
+Each fix adds a test that fails before the fix and passes after it. `dispatch --wk --mode code_review` on the fix-up HO then
 reviews only the fix-up; skip it only for a trivial fix-up. One budget covers every fix-up on a chain,
 review-driven or not: at most three; past that, the orchestrator stops and reports to the operator,
-because the slice or the spec is wrong. `create-handoff` enforces this itself: it builds a fix-up only on
+because the slice or the spec is wrong. `dispatch` enforces this itself: it builds a fix-up only on
 the work item's chain end and refuses a fourth with `FIXUP_LIMIT`, naming the existing fix-ups and the
 limit (`MAX_FIXUPS_PER_CHAIN`, work-item-chain.ts).
 A timed-out step gets the gate called again, never a fix-up: a timeout is not a test failure.
@@ -1737,7 +1733,7 @@ is the source list; a test fails if this table and that list disagree:
 | Host / prompt budget | `PREFLIGHT_FAILED`, `NO_ISOLATION_ROUTE`, `CLI_PATH_NOT_MOUNTABLE`, `CONTEXT_BUDGET_EXCEEDED` |
 | Worker-specific | `CLAUDE_PERMISSION_PROBE_FAILED` |
 | Concurrency | `ACTIVE_RUN_EXISTS` |
-| Slice chain (`create-handoff`, `derive-review`, `merge-delivery`, `dispatch`) | `SLICE_NOT_READY`, `SLICES_UNDELIVERED`, `FIXUP_LIMIT` |
+| Slice chain (`dispatch`, `merge-delivery`) | `SLICE_NOT_READY`, `SLICES_UNDELIVERED`, `FIXUP_LIMIT` |
 | MCP server | `SERVER_STALE` |
 | Merge (`merge-delivery`) | `NO_VALIDATION_REGISTRY` |
 
@@ -1748,7 +1744,7 @@ uncommitted edit in the shared checkout as well as a merge. The server fingerpri
 the checkout it runs from: `packages/dispatch-mcp/src`, `packages/dispatch-core/src` and
 `packages/wiki-core/src`. A merge that changes a file under any of those trees makes every kb-dispatch
 server running from that checkout stale — every session connected to it, not only the merging one — so
-each of those sessions reconnects before its next acting call. `create-handoff` warns ahead of that: when a
+each of those sessions reconnects before its next acting call. `dispatch` warns ahead of that: when a
 handoff's write scope overlaps one of those three trees, its result carries a `warnings` array naming the
 overlap, because merging that handoff's delivery is what will make every such server go stale. In a
 consuming repo, the write scope never overlaps them — those trees belong to this checkout, not the repo a

@@ -40,13 +40,13 @@ const DISPATCH_BLOCK_SENTENCE =
   '`MISSING_FIELD` and lists the rows; a refusal after the write removes the handoff file.';
 
 const PROTOCOL_SENTENCE =
-  '`dispatch` (CLI and MCP) takes one of four forms, or `handoff`: `wk` alone for a slice; `wk` with ' +
+  '`dispatch` (CLI and MCP) takes one of four forms: `wk` alone for a slice; `wk` with ' +
   '`fixup_context` for a fix-up; `wk` with `mode: code_review` for a review; or a job `mode` (`redteam`, ' +
   '`research` or `explore_code`) with `title`, `acceptance` and `validation` for a job with no work item of ' +
   'its own.';
 
 const MCP_TOOLS_SENTENCE =
-  '`dispatch` takes one of four forms, or `handoff`: `wk` alone for a slice; `wk` with `fixup_context` for a ' +
+  '`dispatch` takes one of four forms: `wk` alone for a slice; `wk` with `fixup_context` for a ' +
   'fix-up; `wk` with `mode: code_review` for a review; or a job `mode` (`redteam`, `research` or ' +
   '`explore_code`) with `title`, `acceptance` and `validation` for a job with no work item of its own. ' +
   '`wk` alone writes the handoff from the work item\'s `## Slices` row first — the table\'s one row when ' +

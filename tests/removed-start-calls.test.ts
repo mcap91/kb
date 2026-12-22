@@ -227,3 +227,100 @@ describe('cmdDispatch and the dispatch tool handler carry no identifier `handoff
     expect(HANDOFF_IDENTIFIER_RE.test('const handoffId = opts.handoffId;')).toBe(false);
   });
 });
+
+
+// ---------------------------------------------------------------------------
+// Every file under contract/ and docs/ (tracked, or untracked and not ignored),
+// README.md, and the parts of AGENTS.md and CLAUDE.md outside the kb-managed
+// markers, name none of create-handoff, derive-review, restamp or --handoff —
+// except the migration section of docs/upgrade-consuming-repo.md, which must
+// name all four. The managed block is sync-contract's own output from
+// contract/, which this suite already reads, so it is stripped before the
+// AGENTS.md/CLAUDE.md check rather than read a second time.
+// ---------------------------------------------------------------------------
+
+const DOC_BANNED_NAMES = ['create-handoff', 'derive-review', 'restamp', '--handoff'];
+
+function docBannedMentions(content: string): string[] {
+  const lower = content.toLowerCase();
+  return DOC_BANNED_NAMES.filter((name) => lower.includes(name));
+}
+
+const MANAGED_BLOCK_RE = /<!-- BEGIN kb-managed -->[\s\S]*?<!-- END kb-managed -->/;
+
+/** Strips the kb-managed block: sync-contract overwrites it from contract/ on every sync, so its content is covered by the contract/ checks above, not re-read here. */
+function stripManagedBlock(content: string): string {
+  return content.replace(MANAGED_BLOCK_RE, '');
+}
+
+const UPGRADE_DOC_RELPATH = 'docs/upgrade-consuming-repo.md';
+const MIGRATION_HEADING = '## Migrating off the removed start calls';
+
+/** Slices the migration section out of docs/upgrade-consuming-repo.md: from its own heading up to the next `## ` heading (or EOF). */
+function migrationSection(content: string): string {
+  const start = content.indexOf(MIGRATION_HEADING);
+  if (start === -1) throw new Error(`${UPGRADE_DOC_RELPATH} has no "${MIGRATION_HEADING}" section`);
+  const rest = content.slice(start + MIGRATION_HEADING.length);
+  const end = rest.search(/\n## /);
+  return MIGRATION_HEADING + (end === -1 ? rest : rest.slice(0, end));
+}
+
+function listDocCheckedFiles(): string[] {
+  const tracked = execFileSync('git', ['ls-files', '-co', '--exclude-standard'], { cwd: repoRoot, encoding: 'utf-8' });
+  return tracked
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.startsWith('contract/') || line.startsWith('docs/'));
+}
+
+describe('every file under contract/ and docs/ names none of the removed start calls, except the migration section of docs/upgrade-consuming-repo.md', () => {
+  for (const relPath of listDocCheckedFiles()) {
+    it(`${relPath} carries none of create-handoff, derive-review, restamp, --handoff outside any migration section`, () => {
+      const content = fs.readFileSync(path.join(repoRoot, relPath), 'utf-8');
+      if (relPath === UPGRADE_DOC_RELPATH) {
+        const migration = migrationSection(content);
+        const outsideMigration = content.replace(migration, '');
+        expect(docBannedMentions(outsideMigration), relPath).toEqual([]);
+        return;
+      }
+      expect(docBannedMentions(content), relPath).toEqual([]);
+    });
+  }
+
+  it('README.md carries none of create-handoff, derive-review, restamp, --handoff', () => {
+    const content = fs.readFileSync(path.join(repoRoot, 'README.md'), 'utf-8');
+    expect(docBannedMentions(content)).toEqual([]);
+  });
+
+  it('AGENTS.md outside the kb-managed markers carries none of them', () => {
+    const content = fs.readFileSync(path.join(repoRoot, 'AGENTS.md'), 'utf-8');
+    expect(docBannedMentions(stripManagedBlock(content))).toEqual([]);
+  });
+
+  it('CLAUDE.md outside the kb-managed markers carries none of them', () => {
+    const content = fs.readFileSync(path.join(repoRoot, 'CLAUDE.md'), 'utf-8');
+    expect(docBannedMentions(stripManagedBlock(content))).toEqual([]);
+  });
+
+  it("docs/upgrade-consuming-repo.md's migration section names each of create-handoff, derive-review, restamp and --handoff", () => {
+    const content = fs.readFileSync(path.join(repoRoot, UPGRADE_DOC_RELPATH), 'utf-8');
+    const migration = migrationSection(content).toLowerCase();
+    for (const name of DOC_BANNED_NAMES) {
+      expect(migration, name).toContain(name);
+    }
+  });
+
+  it('the check fails on a planted mention in a file under docs/', () => {
+    expect(docBannedMentions('See create-handoff for details.\n')).toContain('create-handoff');
+    expect(docBannedMentions('Run derive-review next.\n')).toContain('derive-review');
+    expect(docBannedMentions('Then restamp it.\n')).toContain('restamp');
+    expect(docBannedMentions('npm run dispatch -- dispatch --handoff wiki/handoffs/HO-0001.md\n')).toContain('--handoff');
+  });
+
+  it('the check fails on a planted mention in AGENTS.md outside the markers, and ignores one inside them', () => {
+    const planted = '<!-- BEGIN kb-managed -->\nUse restamp here.\n<!-- END kb-managed -->\n\nUse derive-review here.\n';
+    const stripped = stripManagedBlock(planted);
+    expect(docBannedMentions(stripped)).toContain('derive-review');
+    expect(docBannedMentions(stripped)).not.toContain('restamp');
+  });
+});
