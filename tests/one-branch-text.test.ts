@@ -4,7 +4,7 @@
  * per-handoff abandoned-branch spelling, and no `two_chain_heads` text remains — every delivery
  * now lands on `dispatch/<work item>`, one branch per work item, and `abandon-delivery` renames
  * that branch to `abandoned/<work item>/<sha>`. `docs/upgrade-consuming-repo.md`'s own migration
- * section (point 9) names the old per-handoff shape on purpose, to tell an operator what to clean
+ * section names the old per-handoff shape on purpose, to tell an operator what to clean
  * up before updating kb; it is the one place this scan never reads.
  */
 import { describe, expect, it } from 'vitest';
@@ -85,7 +85,7 @@ const UPGRADE_PAGE_REL = path.join('docs', 'upgrade-consuming-repo.md');
 const MIGRATION_SECTION_START = '<!-- one-branch-text: migration section starts -->';
 const MIGRATION_SECTION_END = '<!-- one-branch-text: migration section ends -->';
 
-/** Blanks out the upgrade page's own migration section (point 9), keeping every other line's
+/** Blanks out the upgrade page's own migration section, keeping every other line's
  * number stable, so the scan below never reads the per-handoff shape it names on purpose. */
 function stripMigrationSection(relPath: string, text: string): string {
   if (relPath !== UPGRADE_PAGE_REL) return text;
@@ -146,7 +146,7 @@ describe('one-branch-text: no per-handoff dispatch/abandoned branch spelling or 
     expect(hits.some((h) => h.file === UPGRADE_PAGE_REL)).toBe(false);
   });
 
-  it('the check fails, naming file and line, on a planted "dispatch/HO-0001" sentence (proves it bites)', async () => {
+  it('the check fails, naming file and line, on a planted per-handoff branch sentence (proves it bites)', async () => {
     const tempRoot = await mkdtemp(path.join(tmpdir(), 'kb-one-branch-text-'));
     try {
       const srcDir = path.join(tempRoot, 'packages', 'dispatch-core', 'src');

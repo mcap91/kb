@@ -910,7 +910,7 @@ describe('admission.ts — base_ref-aware baseSha resolution (S6a)', () => {
     execFileSync('git', ['commit', '-m', 'author HO-0001'], { cwd: repoRoot });
 
     const originalBranch = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: repoRoot }).toString().trim();
-    execFileSync('git', ['checkout', '-q', '-b', 'dispatch/HO-0001'], { cwd: repoRoot });
+    execFileSync('git', ['checkout', '-q', '-b', 'dispatch/WK-9002'], { cwd: repoRoot });
     await writeFile(join(repoRoot, 'HO-0001.delivered'), 'delivered\n', 'utf8');
     execFileSync('git', ['add', '-A'], { cwd: repoRoot });
     execFileSync('git', ['commit', '-m', 'dispatch: HO-0001'], { cwd: repoRoot });
@@ -925,7 +925,7 @@ describe('admission.ts — base_ref-aware baseSha resolution (S6a)', () => {
     const headSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot }).toString().trim();
     expect(headSha).not.toBe(branchSha);
 
-    const result = await checkAdmission(makeHandoff({ base_ref: 'dispatch/HO-0001' }), repoRoot);
+    const result = await checkAdmission(makeHandoff({ base_ref: 'dispatch/WK-9002' }), repoRoot);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.data.baseSha).toBe(branchSha);

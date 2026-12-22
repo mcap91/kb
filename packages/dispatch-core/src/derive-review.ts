@@ -310,7 +310,7 @@ export async function deriveReview(opts: DeriveReviewOpts): Promise<DispatchResu
     );
   }
 
-  // WK-0270 Specification 1 / WK-0461 s2: the chain is HEAD..deliveryBranch (dispatch/<work item>)
+  // WK-0270 Specification 1: the chain is HEAD..deliveryBranch (dispatch/<work item>)
   // — exactly what merge-delivery ships.
   const chainResult = await walkChain(targetDir, deliveryBranch);
   if (!chainResult.ok) return chainResult;
