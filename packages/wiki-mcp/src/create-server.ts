@@ -51,9 +51,11 @@ function staleMessage(
 ): string {
   const fix = 'Reconnect the kb-wiki MCP server or restart the session, then retry.';
   const cliFallback = `Until then, the kb CLI runs the code on disk: \`npm run wiki -- ${toolName} --dir <repo>\`, from the kb checkout.`;
-  const readFailureMessage = !current.ok ? current.message : !loaded.ok ? loaded.message : null;
-  if (readFailureMessage !== null) {
-    return `This kb-wiki MCP server's code is older than the checkout: its source fingerprint cannot be computed (${readFailureMessage}). ${fix} ${cliFallback}`;
+  if (!current.ok) {
+    return `This kb-wiki MCP server's code is older than the checkout: its source fingerprint cannot be computed (${current.message}). ${fix} ${cliFallback}`;
+  }
+  if (!loaded.ok) {
+    return `This kb-wiki MCP server's code is older than the checkout: its source fingerprint cannot be computed (${loaded.message}). ${fix} ${cliFallback}`;
   }
   const loadedPrefix = loaded.data.fingerprint.slice(0, 12);
   const currentPrefix = current.data.fingerprint.slice(0, 12);

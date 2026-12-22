@@ -13,8 +13,8 @@ import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 
-import { createServer } from '../packages/wiki-mcp/src/create-server.js';
-import { DEFAULT_SRC_DIRS, fingerprintSources } from '../packages/wiki-mcp/src/code-freshness.js';
+import { createServer } from '@kb/wiki-mcp';
+import { DEFAULT_SRC_DIRS, fingerprintSources } from '@kb/wiki-mcp/src/code-freshness.js';
 import { fingerprintSources as dispatchFingerprintSources } from '../packages/dispatch-mcp/src/code-freshness.js';
 
 const cleanups: string[] = [];
