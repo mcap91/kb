@@ -27,7 +27,7 @@ export function toErrorEnvelope(err: unknown) {
 // WK-0046 T15: advertise side-effects and audience so an agent can distinguish routine
 // read tools from operator-setup / execution tools. Kept name-keyed here so the
 // declarations in tools.ts stay lean; update these sets when adding a tool.
-const READ_ONLY = new Set(['status']);
+const READ_ONLY = new Set(['status', 'reading-list']);
 const OPERATOR_ONLY = new Set(['init-dispatch', 'dispatch', 'merge-delivery', 'stop-run']);
 const DESTRUCTIVE = new Set(['cleanup', 'dispatch', 'merge-delivery', 'stop-run']);
 

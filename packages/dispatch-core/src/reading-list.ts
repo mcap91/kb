@@ -6,8 +6,10 @@
  * first place. Every handoff `dispatch` writes carries this list after its
  * own first entries (`already`): the slice/fix-up writer, the derived-review
  * writer, and a job (createHandoff's explicit
- * path). `index.ts` does not export this yet -- s2 adds the seat-facing
- * export alongside the read-only call.
+ * path). `readingList` below is the read-only seat-facing counterpart --
+ * `already: []`, `base_ref: null` (the working tree at HEAD), plus the
+ * repository's menu, exported from `index.ts` for the `reading-list` MCP
+ * tool and CLI command.
  */
 import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -17,10 +19,10 @@ import { parseFrontmatter } from '@kb/wiki-core';
 import { readFirstEntryExists } from './admission.js';
 import type { DispatchResult } from './errors.js';
 import { fail, ok } from './errors.js';
-import { loadReadingConfig, READING_LIST_KINDS, type ReadingListKind } from './repo-config.js';
+import { loadReadingConfig, READING_LIST_KINDS, type ReadingListKind, type ReadingMenuEntry } from './repo-config.js';
 
 export { READING_LIST_KINDS };
-export type { ReadingListKind };
+export type { ReadingListKind, ReadingMenuEntry };
 
 export interface BuildReadingListOpts {
   dir: string;
@@ -152,4 +154,42 @@ export async function buildReadingList(opts: BuildReadingListOpts): Promise<Disp
   }
 
   return ok({ entries, dropped });
+}
+
+export interface ReadingListOpts {
+  dir: string;
+  kind: ReadingListKind;
+  /** When given, its `docs` frontmatter entries join the list, same as `buildReadingList`'s `work_item`. */
+  wk?: string;
+}
+
+export interface SeatReadingListResult {
+  /** kb's default, the repo's standing docs for the kind, then the work item's docs -- each path once, in that order. */
+  entries: string[];
+  /** Always `[]` -- this call runs in `onMissing: 'refuse'` mode, the same as a slice, a fix-up or a job. */
+  dropped: string[];
+  /** The repository's menu (`wiki/.dispatch/reading.json`), as written -- `[]` with no `reading.json`. */
+  menu: ReadingMenuEntry[];
+}
+
+/**
+ * The read-only, seat-facing counterpart to `buildReadingList`: the same list a handoff of
+ * `kind` would carry (`already: []`, looked up in the working tree at `HEAD`, so the same
+ * `MISSING_READ_FIRST`/`BAD_RECORD` refusals apply), plus the repository's menu. Writes nothing
+ * and starts nothing.
+ */
+export async function readingList(opts: ReadingListOpts): Promise<DispatchResult<SeatReadingListResult>> {
+  const listResult = await buildReadingList({
+    dir: opts.dir,
+    kind: opts.kind,
+    work_item: opts.wk,
+    base_ref: null,
+    already: [],
+  });
+  if (!listResult.ok) return listResult;
+
+  const config = await loadReadingConfig(resolve(opts.dir));
+  if (!config.ok) return config;
+
+  return ok({ entries: listResult.data.entries, dropped: listResult.data.dropped, menu: config.data.menu });
 }

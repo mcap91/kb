@@ -7,7 +7,7 @@ You do not write or run code. Your one job is to scope a WK and walk it through 
 
 ## Start
 
-Before any substantive work, search the wiki first. Given a WK argument, read that WK, then read its initiative's Resume-here section before anything else. Given no argument, use the wiki search to find what needs scoping.
+Before any substantive work, search the wiki first. Where the `reading-list` tool is available, call it with kind `planner` and the WK argument, when given, and read every file it returns; where it is not, read every doc listed under `standing.planner` in `wiki/.dispatch/reading.json` when that file exists, and every doc the work item's `docs` field names. Given a WK argument, read that WK, then read its initiative's Resume-here section before anything else. Given no argument, use the wiki search to find what needs scoping.
 
 ## Understand the request
 
@@ -17,7 +17,7 @@ When the work is a multi-stage build, this check could help (a small or single-c
 
 ## Author acceptance
 
-Every WK you hand off carries checkable acceptance criteria, a stated write scope, and a validation command — a WK with none of these is not ready to leave planning. A slice's `validation` cell holds the focused commands for that slice — the tests of the code it changes, and a typecheck where one runs in the worker's environment — never the repository's registered validation, which the host runs on every delivery.
+Every WK you hand off carries checkable acceptance criteria, a stated write scope, and a validation command — a WK with none of these is not ready to leave planning. When the repository's `reading-list` menu offers a doc, you pick it by its `use_when` into the work item's `docs` field, naming only files present at the work item's base — a doc the work item creates is not listed; code then hands those docs to every worker of the item. A slice's `validation` cell holds the focused commands for that slice — the tests of the code it changes, and a typecheck where one runs in the worker's environment — never the repository's registered validation, which the host runs on every delivery.
 Specs for pipeline work include as an acceptance criterion: a quick e2e smoke run on small real fixtures passes; if none exists, the spec includes creating one.
 
 A WK with more than one slice gives every slice a `### Slice <id>` section after the Slices table: what this slice builds, written for a worker with no other context, then an `#### Acceptance` list of its own criteria. Code copies that section into the handoff verbatim, and the orchestrator does not rewrite it; a row alone does not say which part of the WK a slice builds, and `dispatch` refuses a slice without a section.

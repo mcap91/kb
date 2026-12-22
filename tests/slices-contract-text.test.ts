@@ -82,7 +82,8 @@ describe('slices contract text', () => {
     expect(normalized).toContain('the work item has at most four slices after the edit');
     expect(normalized).toContain('each slice you write has its section, an acceptance list and a validation command');
     expect(normalized).toContain('a Notes entry says what you changed and why');
-    expect(normalized).toContain('read `docs/engineering_guidelines.md` and the Slices guide of `wiki/templates/issue.md`');
+    expect(normalized).toContain('read the Slices guide of `wiki/templates/issue.md`');
+    expect(orchestratorText).not.toContain('docs/engineering_guidelines.md');
     expect(normalized).toContain('a work item needs more than four slices');
   });
 

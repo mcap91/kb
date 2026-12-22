@@ -2,11 +2,13 @@ import { resolve } from 'node:path';
 
 import {
   FIXUP_AUTHORING_RULES,
+  READING_LIST_KINDS,
   VERSION,
   checkEnvironment,
   cleanup,
   dispatch as runDispatch,
   initDispatch,
+  readingList,
   status,
   waitForRun,
 } from '@kb/dispatch-core';
@@ -15,6 +17,7 @@ import type {
   CheckEnvironmentResult,
   CleanupReport,
   InitDispatchResult,
+  ReadingListKind,
   StatusResult,
   WaitForRunResult,
 } from '@kb/dispatch-core';
@@ -69,6 +72,7 @@ Usage:
 Commands:
   check-environment          Probe host bwrap/container/writability facts
   init-dispatch              Scaffold repo-local wiki/.dispatch/ config tables
+  reading-list              Read-only: the reading list for a handoff kind or a seat
   cleanup                    Clean up stale dispatch state
   status                     Show current dispatch state
   dispatch                   Run the v2 dispatch pipeline
@@ -85,6 +89,16 @@ Command Options:
 
   init-dispatch
     --dir <path>             Repository root directory (required)
+
+  reading-list                Read-only: the reading list a handoff or a seat of --kind would
+                               carry (kb's default standing doc, the repository's standing docs
+                               for the kind, and, with --wk, the work item's docs entries),
+                               looked up in the working tree at HEAD, plus the repository's menu.
+                               Writes nothing and starts nothing.
+    --dir <path>             Repository root directory (required)
+    --kind <kind>            One of implement, code_review, redteam, research, explore_code,
+                             planner, orchestrator, overseer (required)
+    --wk <WK-id>             Work item id whose docs frontmatter entries join the list, when given
 
   cleanup
     --dir <path>             Repository root directory (defaults to cwd)
@@ -273,6 +287,34 @@ async function cmdInitDispatch(args: string[]): Promise<number> {
     console.log(`  Updated: ${data.updated.join(', ')}`);
   }
   console.log(`Host config: ${data.hostConfig.path} (${data.hostConfig.created ? 'created' : 'already present'})`);
+  return 0;
+}
+
+async function cmdReadingList(args: string[]): Promise<number> {
+  const dir = getFlagValue(args, '--dir');
+  const kind = getFlagValue(args, '--kind');
+  const wk = getFlagValue(args, '--wk');
+
+  if (!dir) {
+    console.error('Error: --dir is required');
+    return 1;
+  }
+  if (!kind) {
+    console.error(`Error: --kind is required; must be one of ${READING_LIST_KINDS.join(', ')}`);
+    return 1;
+  }
+  if (!(READING_LIST_KINDS as readonly string[]).includes(kind)) {
+    console.error(`Error: --kind must be one of ${READING_LIST_KINDS.join(', ')}; got ${kind}`);
+    return 1;
+  }
+
+  const result = await readingList({ dir, kind: kind as ReadingListKind, wk });
+  if (!result.ok) {
+    console.log(JSON.stringify({ ok: false, error: result.error, message: result.message }, null, 2));
+    return 1;
+  }
+
+  console.log(JSON.stringify(result.data, null, 2));
   return 0;
 }
 
@@ -560,6 +602,9 @@ export async function run(args: string[]): Promise<number> {
       break;
     case 'init-dispatch':
       exitCode = await cmdInitDispatch(args);
+      break;
+    case 'reading-list':
+      exitCode = await cmdReadingList(args);
       break;
     case 'cleanup':
       exitCode = await cmdCleanup(args);

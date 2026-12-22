@@ -2,19 +2,23 @@ import { z } from 'zod';
 import {
   FINDING_JUDGMENTS,
   FIXUP_AUTHORING_RULES,
+  READING_LIST_KINDS,
   abandonDelivery,
   checkEnvironment,
   cleanup,
   commitWorkItemRecord,
   dispatch as runDispatch,
+  fail,
   initDispatch,
   mergeDelivery,
+  readingList,
   status,
   stopRun,
   type DispatchBackgroundOpts,
   type DispatchBackgroundResult,
   type DispatchResult,
   type MergeJudgment,
+  type ReadingListKind,
 } from '@kb/dispatch-core';
 
 export interface ToolDef {
@@ -142,6 +146,25 @@ export function buildTools(opts: BuildToolsOpts = {}): ToolDef[] {
       dir: z.string().describe('Target repo directory'),
     }),
     handler: async (input) => initDispatch({ dir: input.dir as string }),
+  },
+  {
+    name: 'reading-list',
+    description: 'Read-only: the reading list a handoff or a seat of this kind would carry — kb\'s default standing doc, the repository\'s standing docs for the kind (wiki/.dispatch/reading.json), and, when wk is given, the work item\'s docs frontmatter entries — looked up in the working tree at HEAD, with the same MISSING_READ_FIRST and BAD_RECORD refusals a slice or a fix-up gives. Also returns the repository\'s menu (each entry a path and a one-line use_when) for a planner or an orchestrator to pick from into a work item\'s docs field. Writes nothing and starts nothing.',
+    inputSchema: z.object({
+      dir: z.string().describe('Target repo directory'),
+      kind: z.enum([...READING_LIST_KINDS] as [ReadingListKind, ...ReadingListKind[]]).optional().describe('The handoff mode or seat kind to build the list for; required'),
+      wk: z.string().optional().describe('Work item id (WK-NNNN) whose docs frontmatter entries join the list, when given'),
+    }),
+    handler: async (input) => {
+      if (!input.kind) {
+        return fail('MISSING_FIELD', `kind is required; must be one of ${READING_LIST_KINDS.join(', ')}.`);
+      }
+      return readingList({
+        dir: input.dir as string,
+        kind: input.kind as ReadingListKind,
+        wk: input.wk as string | undefined,
+      });
+    },
   },
   {
     name: 'merge-delivery',

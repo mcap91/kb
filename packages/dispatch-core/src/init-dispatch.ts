@@ -44,10 +44,12 @@ to configure models and backends for your repository.
 | \`profiles.json\` | Credential profiles (schema_version 1, inject variable names + optional endpoints; an endpoint is \`host\` or \`host:port\`, port 443 when none is named) | \`{"schema_version": 1}\` |
 | \`validation.json\` | Optional, not scaffolded: commands the host runs against a delivery before review (docs/dispatch-protocol.md "Host Validation Evidence") | \`absent = no command; merge-delivery refuses NO_VALIDATION_REGISTRY unless an operator overrides\` |
 | \`limits.json\` | Optional, not scaffolded: the operator cap on a handoff's \`timeout_secs\`, plus an optional repo default | absent = 3600s cap, no repo default |
+| \`reading.json\` | Optional, not scaffolded: the repository's standing reading-list docs per handoff kind and per seat, plus a menu of optional docs a planner/orchestrator may pick from (docs/dispatch-protocol.md "Reading lists") | absent = no standing docs, no menu |
 
 Secrets paths and backend reachability live outside this directory, in the host-local host config —
-see "Host config" below. None of the four tables above may carry a path: every loader refuses the
-first string value anywhere in the file that looks like a host path (except under a \`base_url\` key).
+see "Host config" below. None of \`models.json\`/\`backends.json\`/\`profiles.json\`/\`limits.json\`/\`reading.json\`
+may carry a path: every loader refuses the first string value anywhere in the file that looks like a
+host path (except under a \`base_url\` key); \`validation.json\` is not covered by this rule.
 
 ## Example models.json
 
@@ -196,6 +198,29 @@ at admission (\`WORKER_TIMEOUT_EXCEEDS_CAP\`), never clamped. Raise the cap, or 
 creating this file (or editing it) and re-dispatching; this file is operator-owned config, never
 written by \`init-dispatch\` or by a worker. A derived review HO carries no \`timeout_secs\` of its
 own, so it takes the repo default (or the built-in default) like any other handoff that omits it.
+
+## reading.json (optional, not scaffolded)
+
+An optional \`standing\` table (handoff kind or seat kind -> repo-relative doc paths) and an optional
+\`menu\` (docs a planner or orchestrator may pick into a work item's \`docs\` field). Every handoff
+\`dispatch\` writes carries kb's default standing doc, this file's \`standing\` entries for its kind,
+and the work item's \`docs\` entries; the read-only \`reading-list\` tool/command gives a seat the
+same list, by \`kind\` (see docs/dispatch-protocol.md "Reading lists"):
+
+\`\`\`json
+{
+  "schema_version": 1,
+  "standing": {
+    "implement": ["docs/style-guide.md"],
+    "orchestrator": ["docs/style-guide.md"]
+  },
+  "menu": [
+    { "path": "docs/migration-notes.md", "use_when": "the slice touches a field this repo is migrating" }
+  ]
+}
+\`\`\`
+
+Absent file, an empty \`standing\` and an empty \`menu\` are all valid and add nothing.
 
 ## Provenance (provider-usage.jsonl)
 

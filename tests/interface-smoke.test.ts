@@ -168,9 +168,10 @@ describe('MCP smoke tests', () => {
     expect(names).toContain('abandon-delivery');
     expect(names).toContain('stop-run');
     expect(names).toContain('commit-record');
+    expect(names).toContain('reading-list');
     expect(names).not.toContain('create-handoff');
     expect(names).not.toContain('derive-review');
     expect(names).not.toContain('restamp');
-    expect(names).toHaveLength(9);
+    expect(names).toHaveLength(10);
   });
 });

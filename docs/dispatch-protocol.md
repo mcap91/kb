@@ -680,7 +680,10 @@ entries, when a work item is given — each path once, at its first place, after
 entries (a slice/fix-up's existing row files plus the work item path, a review's chain-member union, or
 a job's own declared `read_first`). `reading.json`'s `standing` table also accepts the three seat kinds
 (`planner`, `orchestrator`, `overseer`) alongside the five worker modes (`implement`, `code_review`,
-`redteam`, `research`, `explore_code`), ahead of a later seat-facing call reading the same table.
+`redteam`, `research`, `explore_code`). A seat gets this same list from the read-only `reading-list` MCP
+tool/CLI command (`dir`, `kind`, optional `wk`): the same entries a handoff of that kind would carry,
+looked up in the working tree at `HEAD` with the same refusals, plus the menu below. It writes nothing
+and starts nothing.
 
 `reading.json` holds `schema_version: 1`, an optional `standing` object (kind → a list of repo-relative
 paths) and an optional `menu` list (each entry a `path` and a one-line `use_when`); a planner or
