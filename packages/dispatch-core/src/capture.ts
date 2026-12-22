@@ -831,15 +831,13 @@ export interface ProvenanceWriteBack {
 export type ResponseOutcome = 'delivered' | 'failed' | 'refused' | 'timed_out' | 'cancelled';
 
 /**
- * Branch naming is a fixed convention (`dispatch/<handoffId>`), meaningful
- * only once a commit actually landed; refused/no-op/conflict/error outcomes
- * carry no branch value.
+ * The branch the land actually used (one per work item, `dispatch/<work item>`),
+ * meaningful only once a commit actually landed; refused/no-op/conflict/error
+ * outcomes carry no branch value. No per-handoff fallback: the land call
+ * always reports the branch it landed on.
  */
-function deriveBranch(handoffId: string, delivery: DeliveryOutcome): string {
-  if (delivery.status === 'delivered') {
-    return delivery.branch || `dispatch/${handoffId}`;
-  }
-  return '';
+function deriveBranch(delivery: DeliveryOutcome): string {
+  return delivery.status === 'delivered' ? delivery.branch : '';
 }
 
 /**
@@ -1322,7 +1320,7 @@ export async function writeResponseDoc(opts: CaptureOpts): Promise<DispatchResul
   const { runDir, handoff, delivery, piResult, model, isolationBackend } = opts;
 
   const verdict = deriveVerdict(delivery, handoff.mode as HandoffMode, piResult, opts.recoveryEvidence, opts.accumulatedText);
-  const branch = deriveBranch(handoff.id, delivery);
+  const branch = deriveBranch(delivery);
   const changedFiles = delivery.status === 'delivered' ? delivery.changedFiles : [];
   const costUsd = resolveCostUsd(piResult, opts.billing, opts.providerCostCoverage);
   const noUsage = costUsd.reason === 'no_usage';
@@ -1479,7 +1477,7 @@ export function buildProvenanceWriteBack(opts: CaptureOpts): ProvenanceWriteBack
     model: model ?? '',
     enforced: true,
     isolation_backend: isolationBackend ?? '',
-    branch: deriveBranch(handoff.id, delivery),
+    branch: deriveBranch(delivery),
     response: `${handoff.id}.response.md`,
     credentials_granted: opts.credentialsGranted ?? [],
   };

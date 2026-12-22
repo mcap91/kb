@@ -1,12 +1,16 @@
 /**
- * `merge-delivery` MCP tool. Given an implement HO whose delivery has passed
- * code review, merges its delivery branch (`dispatch/<handoff_id>`) into the
- * current branch and deletes the branch. Local only — no remote push; push is
- * the operator's decision.
+ * `merge-delivery` MCP tool. Given a work item whose one branch,
+ * `dispatch/<work item>` (`findWorkItemChainHead` reads its tip, the same
+ * lookup `dispatch` with `mode: code_review` uses), has passed code review,
+ * merges that branch into the current branch and deletes it. Local only — no
+ * remote push; push is the operator's decision.
  *
- * `dispatch/<handoff_id>` is the head of a chain: a fix-up delivery builds on
- * the branch it fixes, so `HEAD..dispatch/<handoff_id>` carries every member.
- * After the merge each fully merged member branch is deleted too.
+ * Every slice, and every fix-up, lands as its own commit on that one
+ * branch, so `HEAD..dispatch/<work item>` carries every member. A work item
+ * with no unmerged delivery refuses `BAD_RECORD`, naming the work item; while
+ * an implement run of the work item is active (`findActiveWorkItemRun`), the
+ * merge refuses `ACTIVE_RUN_EXISTS`, naming the run and its handoff, before
+ * anything else is checked.
  *
  * Trust boundary: a chain commit is recognised as a dispatch delivery by its
  * commit subject and its handoff's mode, not by a recorded run sha, so write
@@ -14,10 +18,14 @@
  * only; `redteam` handoffs are not judged at merge.
  *
  * Preconditions, checked in order, fail closed throughout:
- *   1. Branch `dispatch/<handoff_id>` exists as a local branch.
+ *   1. The work item resolves to its branch (`findWorkItemChainHead`),
+ *      `dispatch/<work item>`, unmerged with `HEAD`; no implement run
+ *      of the work item is active.
  *   2. Review evidence: the governing review is the newest FINISHED
- *      `code_review` HO in `wiki/handoffs/` whose `base_ref` is `dispatch/<id>`
- *      for any chain member (the head included). Finished (chain-reviews.ts)
+ *      `code_review` HO in `wiki/handoffs/` whose `reviewed_sha` is a commit of
+ *      `HEAD..dispatch/<work item>` (the head included). A review with no
+ *      `reviewed_sha`, or whose `reviewed_sha` is reachable from `HEAD` (an
+ *      earlier, merged round), counts for no chain. Finished (chain-reviews.ts)
  *      means its response doc (`<review_id>.response.md`) exists, records a run
  *      that completed (`outcome: delivered`), and holds a valid block or a
  *      non-empty report, and carries at least one of the evidence stamps below; a review that was derived and never finished, or whose
@@ -34,8 +42,8 @@
  *      block is not itself a gate — when `worker_report_chars > 0`, the merge
  *      proceeds with `verdict: 'advisory'` (the orchestrator/operator reads the
  *      prose). Only a missing review HO or no finished review refuses.
- *      A review handoff file that cannot be read or parsed and names a chain
- *      branch as its `base_ref` refuses too: a hidden review must not change
+ *      A review handoff file that cannot be read or parsed and whose frontmatter's
+ *      `reviewed_sha` is a commit of the chain refuses too: a hidden review must not change
  *      which review governs.
  *   3. Commits after the review: its `reviewed_sha` is the head or an ancestor of
  *      it, and every later commit is a dispatch delivery (a hand edit refuses, no
@@ -133,6 +141,8 @@ import { porcelainPaths } from './admission.js';
 import { commitPaths, hostPathRoots, redactHostPaths } from './commit-artifacts.js';
 import {
   DISPATCH_COMMIT_SUBJECT,
+  findActiveWorkItemRun,
+  findWorkItemChainHead,
   latestDeliveredRun,
   trialMerge,
   undeliveredSlices,
@@ -185,7 +195,7 @@ export interface MergeJudgment {
 
 export interface MergeDeliveryOpts {
   dir: string;
-  handoff_id: string;
+  work_item: string;
   override?: MergeOverride;
   judgments?: MergeJudgment[];
 }
@@ -585,6 +595,7 @@ interface ValidationGate {
 async function checkValidationEvidence(
   dir: string,
   handoffId: string,
+  branchName: string,
   review: { id: string; run: string | undefined; sha: string | undefined },
   branchSha: string,
 ): Promise<DispatchResult<ValidationGate>> {
@@ -616,7 +627,7 @@ async function checkValidationEvidence(
     dir,
     handoffId,
     runId,
-    deliveryBranch: `dispatch/${handoffId}`,
+    deliveryBranch: branchName,
     deliverySha: branchSha,
     registry: registry.data,
   });
@@ -1086,7 +1097,7 @@ async function judgeFindings(
     const delivered = after.data.some((c) => deliveredShas.has(c.sha) && DISPATCH_COMMIT_SUBJECT.test(c.subject));
     if (!delivered) {
       problems.push(
-        `${names} judged fix, but no delivery follows review ${review.id} (reviewed ${review.sha}); dispatch a fix-up handoff with base_ref ${branchName}, or judge it dismiss only when a read of the code refutes it, with that read as the reason`,
+        `${names} judged fix, but no delivery follows review ${review.id} (reviewed ${review.sha}); dispatch with work_item, slice and fixup_context, then merge-delivery with work_item, or judge it dismiss only when a read of the code refutes it, with that read as the reason`,
       );
     }
   }
@@ -1112,8 +1123,8 @@ async function judgeFindings(
 }
 
 /**
- * Delete the delivery branch of every chain member that the merge fully
- * absorbed (`git branch -d`, never forced). A branch that no longer exists is
+ * Delete the work item's branch, now that the merge fully absorbed it
+ * (`git branch -d`, never forced). A branch that no longer exists is
  * skipped; one that stays is reported with its reason, never a merge failure.
  */
 async function deleteMergedBranches(
@@ -1249,59 +1260,52 @@ function gitOutput(err: unknown): string {
 }
 
 /**
- * Merge a dispatch delivery chain's head branch (`dispatch/<handoff_id>`) into
+ * Merge a work item's unmerged dispatch chain (its chain end, `findWorkItemChainHead`) into
  * the current branch after confirming a code review of the chain exists and
  * every finding of its reviews is judged. Local only — never pushes to a remote (push is the
  * operator's decision). Never throws — every failure path returns a
  * `DispatchResult`.
  */
 export async function mergeDelivery(opts: MergeDeliveryOpts): Promise<DispatchResult<MergeDeliveryResult>> {
-  const { dir, handoff_id } = opts;
-  const branchName = `dispatch/${handoff_id}`;
-
-  // 1. Delivery branch must exist. When it doesn't, check for a
-  // salvage branch of the same handoff — a salvage branch is evidence and
-  // recovery material; it never merges, so naming it here heads off a
-  // confused re-run of merge-delivery against the wrong branch.
-  let branchSha: string;
-  try {
-    const { stdout } = await execFile('git', ['rev-parse', '--verify', `refs/heads/${branchName}^{commit}`], { cwd: dir });
-    branchSha = stdout.trim();
-  } catch {
-    let salvageBranches: string[] = [];
-    try {
-      const { stdout } = await execFile(
-        'git',
-        ['for-each-ref', '--format=%(refname:short)', `refs/heads/salvage/${handoff_id}/`],
-        { cwd: dir },
-      );
-      salvageBranches = stdout.split('\n').map((line) => line.trim()).filter((line) => line.length > 0);
-    } catch {
-      // Listing salvage branches is best-effort diagnostics; the branch-missing refusal below still fires either way.
-    }
-    if (salvageBranches.length > 0) {
-      return fail(
-        'BAD_RECORD',
-        `Branch ${branchName} does not exist, but salvage branch(es) ${salvageBranches.join(', ')} do. A salvage branch never merges; call dispatch again to build this work item's slice.`,
-      );
-    }
-    return fail('BAD_RECORD', `Branch ${branchName} does not exist`);
+  const { dir, work_item } = opts;
+  if (!/^WK-\d{4}$/.test(work_item)) {
+    return fail('MISSING_FIELD', `work_item must match /^WK-\\d{4}$/; got: ${work_item}`);
   }
 
-  // 2. The governing review: the newest finished code_review of any delivery in HEAD..branch (the head included).
+  // 1. The work item resolves to a chain end (findWorkItemChainHead, the same lookup
+  // dispatch with mode: code_review uses); no implement run of the work item may be active.
+  const head = await findWorkItemChainHead(dir, work_item);
+  if (!head.ok) return head;
+  if (head.data === null) {
+    return fail(
+      'BAD_RECORD',
+      `${work_item} has nothing unmerged to merge: no implement delivery of this work item is still unmerged.`,
+    );
+  }
+  const handoff_id = head.data.hoId;
+  const branchName = head.data.branch;
+  const branchSha = head.data.sha;
+
+  const activeRun = await findActiveWorkItemRun(dir, work_item);
+  if (!activeRun.ok) return activeRun;
+  if (activeRun.data !== null) {
+    return fail(
+      'ACTIVE_RUN_EXISTS',
+      `${activeRun.data.hoId} (run ${activeRun.data.runId}) is an implement handoff of ${work_item} that is still running; merge-delivery refuses while a run is active. ` +
+        'Next step: wait for the run (its watch command, or status) or stop it with stop-run, then call merge-delivery again.',
+      { handoffId: activeRun.data.hoId, runId: activeRun.data.runId },
+    );
+  }
+
+  // 2. The governing review: the newest finished code_review whose reviewed_sha is a commit of HEAD..branch (the head included).
   const unmerged = await listUnmergedCommits(dir, `HEAD..${branchName}`);
   if (!unmerged.ok) return unmerged;
-  const chainIds = new Set([handoff_id]);
-  for (const commit of unmerged.data) {
-    const id = DISPATCH_COMMIT_SUBJECT.exec(commit.subject)?.[1];
-    if (id !== undefined) chainIds.add(id);
-  }
-  const chainBranches = new Set([...chainIds].map((id) => `dispatch/${id}`));
-  const read = await readChainReviews(dir, chainBranches);
+  const unmergedShas = new Set(unmerged.data.map((c) => c.sha));
+  const read = await readChainReviews(dir, unmergedShas);
   if (!read.ok) return read;
   const chainReviews = read.data;
   if (chainReviews.length === 0) {
-    return fail('ADMISSION_FAILED', `No code_review HO found with base_ref: ${[...chainBranches].join(' or ')}`);
+    return fail('ADMISSION_FAILED', `No code_review HO found whose reviewed_sha is a commit of HEAD..${branchName}.`);
   }
   const finishedReviews = chainReviews.filter((r) => r.state === 'finished');
   const reviewHandoff = selectLatestReview(finishedReviews.map((r) => r.handoff));
@@ -1309,7 +1313,7 @@ export async function mergeDelivery(opts: MergeDeliveryOpts): Promise<DispatchRe
     const unfinished = chainReviews.map((r) => `${r.handoff.id} (${r.state})`).join(', ');
     return fail(
       'ADMISSION_FAILED',
-      `No finished code_review of ${[...chainBranches].join(' or ')}: ${unfinished}. Next step: run dispatch with work_item and mode: code_review to derive a review and start it.`,
+      `No finished code_review of HEAD..${branchName}: ${unfinished}. Next step: run dispatch with work_item and mode: code_review to derive a review and start it.`,
     );
   }
   const reviewId = reviewHandoff.id;
@@ -1326,10 +1330,10 @@ export async function mergeDelivery(opts: MergeDeliveryOpts): Promise<DispatchRe
   }
 
   // 4. Every commit in the range is a delivery of an implement handoff — the chain, strictly.
-  const chain = await walkChain(dir, branchName, handoff_id);
+  const chain = await walkChain(dir, branchName);
   if (!chain.ok) return chain;
   const members = chain.data.membersNewestFirst;
-  const reviewCount = finishedReviews.filter((r) => members.some((m) => r.handoff.base_ref === `dispatch/${m.hoId}`)).length;
+  const reviewCount = finishedReviews.length;
 
   // 4a. Only a fix-up may follow the governing review — a new slice after it refuses, no override applies.
   if (reviewedSha !== undefined) {
@@ -1389,7 +1393,7 @@ export async function mergeDelivery(opts: MergeDeliveryOpts): Promise<DispatchRe
   if (!probe.ok) return probe;
 
   // 5b. Host validation evidence for the head — or an audited override.
-  const gateCheck = await checkValidationEvidence(dir, handoff_id, { id: reviewId, run: reviewedRun, sha: reviewedSha }, branchSha);
+  const gateCheck = await checkValidationEvidence(dir, handoff_id, branchName, { id: reviewId, run: reviewedRun, sha: reviewedSha }, branchSha);
   if (!gateCheck.ok) return gateCheck;
   const gate = gateCheck.data;
 
@@ -1624,9 +1628,9 @@ export async function mergeDelivery(opts: MergeDeliveryOpts): Promise<DispatchRe
     return fail('ADMISSION_FAILED', `Merge succeeded but could not resolve HEAD sha in ${dir}.`, err);
   }
 
-  // 5. Delete the head's branch and each chain member's — only reached after a
-  // successful merge, only for branches git confirms are fully merged.
-  const branches = await deleteMergedBranches(dir, [branchName, ...members.slice(1).map((m) => `dispatch/${m.hoId}`)]);
+  // 5. Delete the work item's one branch — only reached after a successful
+  // merge, only when git confirms it is fully merged.
+  const branches = await deleteMergedBranches(dir, [branchName]);
 
   // 10. Write the delivered rows' status into their records as a copy — never a gate input.
   const sliceStatus = await writeSliceStatusAfterMerge(dir, handoff_id, undelivered.data);

@@ -24,7 +24,7 @@ import type { CreateHandoffInput } from '../packages/dispatch-core/src/types.js'
 import { probeWikiSource } from '../packages/dispatch-core/src/wiki-source.js';
 import { SLICE_ID, sliceWorkItemText, writeSliceWorkItem } from './helpers/slice-fixture.js';
 import { writeHostConfig } from './helpers/host-config-fixture.js';
-import { makeDeliveredHead } from './helpers/delivered-head.js';
+import { makeDeliveredHead as makeDeliveredHandoffBranch, type DeliveredHead, type DeliveredHeadOpts } from './helpers/delivered-head.js';
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', args, { cwd }).toString().trim();
@@ -43,6 +43,30 @@ function commitAll(dir: string, message: string): string {
 }
 
 const WK_BODY = sliceWorkItemText('WK-9152', { write_scope: ['src/'] });
+
+/**
+ * `makeDeliveredHead` cuts `dispatch/<hoId>`; this repo has one branch per work item, so each
+ * call folds that commit onto `dispatch/<workItem>` instead (creating it the first time,
+ * fast-forwarding it on every later call whose `fromRef` names the previous call's `.branch`)
+ * and returns the same shape with `branch` renamed.
+ */
+async function makeDeliveredHead(opts: DeliveredHeadOpts): Promise<DeliveredHead> {
+  const head = await makeDeliveredHandoffBranch(opts);
+  const workBranch = `dispatch/${opts.workItem}`;
+  let exists = true;
+  try {
+    execFileSync('git', ['rev-parse', '--verify', '--quiet', `refs/heads/${workBranch}`], { cwd: opts.dir, stdio: 'ignore' });
+  } catch {
+    exists = false;
+  }
+  if (exists) {
+    execFileSync('git', ['update-ref', `refs/heads/${workBranch}`, head.branch], { cwd: opts.dir });
+  } else {
+    execFileSync('git', ['branch', workBranch, head.branch], { cwd: opts.dir });
+  }
+  execFileSync('git', ['branch', '-D', head.branch], { cwd: opts.dir });
+  return { ...head, branch: workBranch };
+}
 
 function makeHandoff(overrides: Partial<Handoff> = {}): Handoff {
   return {

@@ -122,10 +122,10 @@ describe('fixup_context through createHandoff, the CLI and the MCP tool', () => 
     if (!original.ok) throw new Error(original.message);
     execFileSync('git', ['add', '-A'], { cwd: repo });
     execFileSync('git', ['commit', '-m', 'original handoff'], { cwd: repo });
-    // A fix-up is built only on the work item's chain end, so dispatch/HO-0001
+    // A fix-up is built only on the work item's one branch, so dispatch/WK-0001
     // must be a real unmerged delivery branch with its own `dispatch: HO-0001` commit.
     const originalBranch = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: repo }).toString().trim();
-    execFileSync('git', ['checkout', '-b', 'dispatch/HO-0001'], { cwd: repo });
+    execFileSync('git', ['checkout', '-b', 'dispatch/WK-0001'], { cwd: repo });
     await writeFile(join(repo, 'HO-0001.delivered'), 'delivered\n');
     execFileSync('git', ['add', '-A'], { cwd: repo });
     execFileSync('git', ['commit', '-m', 'dispatch: HO-0001'], { cwd: repo });

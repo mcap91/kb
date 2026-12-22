@@ -17,7 +17,8 @@
  * and GIT_AUTHOR_NAME/EMAIL env vars). Delivery always stages into a temp index
  * (GIT_INDEX_FILE) — never the real index — and lands via plumbing
  * (read-tree/write-tree/commit-tree) + a CAS `push` onto
- * `refs/heads/dispatch/<handoffId>`: same tree from the same base as the
+ * `refs/heads/<branch>` (the caller's choice — pipeline.ts's implement land
+ * passes `dispatch/<work item>`): same tree from the same base as the
  * existing tip is an idempotent no-op; a different tree from the same base
  * is a structured conflict, never a clobber (b4r script tests 3-5).
  *
@@ -786,8 +787,8 @@ export interface LandScriptOpts {
   attrSha: string;
   /** The checked TREE from `parseStageOutput` (already validated 40/64-hex). */
   tree: string;
-  /** Branch under `refs/heads/` to land on; default `dispatch/<handoffId>` (a salvage land passes `salvage/<handoffId>/<runId>` instead). */
-  branch?: string;
+  /** Branch under `refs/heads/` to land on (the caller's choice — an implement land passes `dispatch/<work item>`; a salvage land passes `salvage/<handoffId>/<runId>` instead). */
+  branch: string;
   /** Commit message; default `dispatch: <handoffId>`. */
   message?: string;
 }
@@ -801,18 +802,24 @@ export type LandParseResult = { ok: true; outcome: LandOutcome } | { ok: false; 
 
 /**
  * Land script: `commit-tree TREE -p BASE_SHA` with the pinned identity, then
- * the existing CAS push onto `refs/heads/<branch>` (default
- * `dispatch/<handoffId>`; a salvage land passes `salvage/<handoffId>/<runId>`,
- * instead) — same tree from the same base is idempotent, a different tree
- * is a structured conflict, never a clobber. Prints exactly one line
+ * a CAS push onto `refs/heads/<branch>` (the caller's choice — an implement
+ * land passes `dispatch/<work item>`; a salvage land passes
+ * `salvage/<handoffId>/<runId>` instead). The push is allowed — by lease,
+ * never a bare force — in three cases: the branch does not exist yet; its
+ * tip is exactly `BASE_SHA` (the ordinary advance, one slice or fix-up
+ * commit after another); or its tip is already an ancestor of the mother's
+ * current `HEAD` (every commit on it merged already — a branch whose
+ * commits are all reachable from `HEAD` counts as no branch, so this land
+ * replaces it, just like the no-branch case). Any other existing tip is left
+ * alone and read as idempotent (same tree from the same base) or a
+ * structured conflict — never a clobber. Prints exactly one line
  * (`DELIVERED:<sha>`, `IDEMPOTENT`, or `CONFLICT:<tree>`); push stdout is
  * discarded so nothing else can reach that stream. `commit-tree` and `push`
  * carry `--attr-source`; the mother-repo probes carry the same `-c` values
  * only.
  */
 export function buildLandScript(opts: LandScriptOpts): BashScript {
-  const { clonePath, motherRepoWsl, handoffId, baseSha, attrSha, tree } = opts;
-  const branch = opts.branch ?? `dispatch/${handoffId}`;
+  const { clonePath, motherRepoWsl, handoffId, baseSha, attrSha, tree, branch } = opts;
   const message = opts.message ?? `dispatch: ${handoffId}`;
   const scriptContent = `#!/bin/bash
 set -euo pipefail
@@ -838,17 +845,26 @@ COMMIT=$("\${GIT[@]}" commit-tree "$TREE" -p "$BASE_SHA" -m "$COMMIT_MESSAGE")
 
 EXISTING_REF=$("\${GIT_MOTHER[@]}" -C "$MOTHER_REPO" rev-parse --verify "refs/heads/$BRANCH" 2>/dev/null || echo "NONE")
 
-if [ "$EXISTING_REF" = "NONE" ]; then
-  "\${GIT[@]}" push "$MOTHER_REPO" "$COMMIT:refs/heads/$BRANCH" >/dev/null
-  echo "DELIVERED:$COMMIT"
-else
-  EXISTING_TREE=$("\${GIT_MOTHER[@]}" -C "$MOTHER_REPO" rev-parse --verify "refs/heads/$BRANCH^{tree}" 2>/dev/null || echo "")
-  EXISTING_PARENT=$("\${GIT_MOTHER[@]}" -C "$MOTHER_REPO" rev-parse --verify "refs/heads/$BRANCH^" 2>/dev/null || echo "")
-  if [ "$EXISTING_TREE" = "$TREE" ] && [ "$EXISTING_PARENT" = "$BASE_SHA" ]; then
-    echo "IDEMPOTENT"
-  else
-    echo "CONFLICT:$EXISTING_TREE"
+STALE=false
+if [ "$EXISTING_REF" != "NONE" ] && "\${GIT_MOTHER[@]}" -C "$MOTHER_REPO" merge-base --is-ancestor "$EXISTING_REF" HEAD 2>/dev/null; then
+  STALE=true
+fi
+
+if [ "$EXISTING_REF" = "NONE" ] || [ "$STALE" = "true" ] || [ "$EXISTING_REF" = "$BASE_SHA" ]; then
+  LEASE="refs/heads/$BRANCH:$([ "$EXISTING_REF" = "NONE" ] && echo "" || echo "$EXISTING_REF")"
+  if "\${GIT[@]}" push "--force-with-lease=$LEASE" "$MOTHER_REPO" "$COMMIT:refs/heads/$BRANCH" >/dev/null 2>&1; then
+    echo "DELIVERED:$COMMIT"
+    exit 0
   fi
+  EXISTING_REF=$("\${GIT_MOTHER[@]}" -C "$MOTHER_REPO" rev-parse --verify "refs/heads/$BRANCH" 2>/dev/null || echo "NONE")
+fi
+
+EXISTING_TREE=$("\${GIT_MOTHER[@]}" -C "$MOTHER_REPO" rev-parse --verify "refs/heads/$BRANCH^{tree}" 2>/dev/null || echo "")
+EXISTING_PARENT=$("\${GIT_MOTHER[@]}" -C "$MOTHER_REPO" rev-parse --verify "refs/heads/$BRANCH^" 2>/dev/null || echo "")
+if [ "$EXISTING_TREE" = "$TREE" ] && [ "$EXISTING_PARENT" = "$BASE_SHA" ]; then
+  echo "IDEMPOTENT"
+else
+  echo "CONFLICT:$EXISTING_TREE"
 fi
 `;
 

@@ -241,10 +241,10 @@ describe('host validation at delivery (mocked spawnIsolated)', () => {
     expect(evidence).toMatchObject({
       handoff_id: 'HO-V0001',
       run_id: result.data.runId,
-      delivery_branch: 'dispatch/HO-V0001',
+      delivery_branch: 'dispatch/WK-9005',
       outcome: 'pass',
     });
-    expect(evidence.delivery_sha).toBe(git(repo, 'rev-parse', 'dispatch/HO-V0001'));
+    expect(evidence.delivery_sha).toBe(git(repo, 'rev-parse', 'dispatch/WK-9005'));
     expect(result.data.hostValidation).toEqual({ status: 'pass', commandCount: 1 });
     expect(await readFile(result.data.responsePath, 'utf8')).toContain('\nHost validation: pass.\n');
   });

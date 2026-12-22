@@ -242,7 +242,7 @@ The minimal repeatable case: one file, one line, all nine pipeline stages.
 | 4 | tunnel/relay | `RD/relay.cjs`, `RD/forwarder.cjs`, `RD/forwarder.log`, `RD/tunnel-destinations.log`, `RD/provider-usage.jsonl` all exist |
 | 5 | adapter | `RD/prompt.txt` exists; response frontmatter has `model`, `backend`, `backend_fingerprint` |
 | 6 | worker execution | `RD/worker-output.log` non-empty; response frontmatter has `total_tokens` and `cost_usd` (a number, or `null` with `cost_usd_reason`); for a pi-family backend, the response doc's `## Token Detail` table has `rate_key` (the exact rate-table key looked up, WK-0266 s1) and `provider_cost_coverage` (`k/n` 2xx responses from `RD/provider-usage.jsonl` that carried a cost, WK-0266 s2) rows |
-| 7 | delivery | `git rev-parse --verify refs/heads/dispatch/HO-XXXX` resolves; its tip commit's author/committer is `kb-dispatch <dispatch@kb.local>`, message `dispatch: HO-XXXX`; `RD/state.json` has `delivery_status: "delivered"` |
+| 7 | delivery | `git rev-parse --verify refs/heads/dispatch/<work item>` resolves; its tip commit's author/committer is `kb-dispatch <dispatch@kb.local>`, message `dispatch: HO-XXXX`; `RD/state.json` has `delivery_status: "delivered"` |
 | 8 | auto-commit | A commit on the branch you dispatched from, by `kb-dispatch <dispatch@kb.local>`, message `chore: dispatch HO-XXXX <outcome> (<backend>/<model>)`, touching `HO-XXXX.md` + `HO-XXXX.response.md` |
 | 9 | response doc | `wiki/handoffs/HO-XXXX.response.md` frontmatter has `handoff_id`, `outcome`, `branch`, `wiki_commit`, `started_at`, `completed_at`; the HO's own frontmatter gains `run_id`, `response`, `agent`, `branch` |
 
@@ -263,20 +263,21 @@ a code review and `merge-delivery` together, and it closes the dispatch-review-m
 pass.
 
 1. `dispatch` (`kb-dispatch` MCP): `work_item` = the work item from setup, `mode: "code_review"`,
-   `model`/`backend` = your model alias/backend name. Finds the work item's chain end (the golden
-   fixture's HO) itself, derives a new HO with `mode: "code_review"`, `write_scope: []`, `base_ref:
-   dispatch/HO-XXXX` (the golden HO), `reviewed_run` stamped to the golden run's id, and starts
+   `model`/`backend` = your model alias/backend name. Finds the work item's one branch (the golden
+   fixture's delivery) itself, derives a new HO with `mode: "code_review"`, `write_scope: []`,
+   `base_ref: dispatch/<work item>`, `reviewed_run` stamped to the golden run's id, and starts
    that run in the same call.
-2. Assert the **advisory shape**: no `dispatch/HO-XXXX` branch is created for the review HO
+2. Assert the **advisory shape**: no new `dispatch/<work item>` commit is created for the review HO
    itself, and `RD/state.json` has `delivery_status: "no_changes"`. Stages 1-6, 8-9 from the
    golden checklist still apply; there is no stage-7 delivery commit for an advisory run.
-3. `merge-delivery` (`kb-dispatch` MCP; MCP-only, no CLI subcommand): `handoff_id` = the golden
-   fixture's HO id. Merges `dispatch/HO-XXXX` into the branch you're on and deletes it — gated on
+3. `merge-delivery` (`kb-dispatch` MCP; MCP-only, no CLI subcommand): `work_item` = the work item
+   from setup. Finds the work item's one branch (the golden fixture's delivery) itself, merges
+   `dispatch/<work item>` into the branch you're on and deletes it — gated on
    the review HO's response doc (a passing or unparsable-but-prose-bearing review merges; a
    `changes_requested` verdict refuses outright — re-run the chain to get merge evidence in that
    case).
 4. Assert: a new merge commit exists on your branch, and `git rev-parse --verify
-   refs/heads/dispatch/HO-XXXX` (the golden HO's branch) now fails — the branch is gone.
+   refs/heads/dispatch/<work item>` (the golden fixture's branch) now fails — the branch is gone.
 
 ### Two-HO chain step (WK-0270)
 
@@ -290,8 +291,9 @@ branch.
 2. `dispatch`: a second HO (HO-B) with `work_item` = the same work item, `slice: "s2"` (a
    `write_scope` entry distinct from HO-A's). Writes and starts it the same way as the golden
    fixture — it lands as a second commit, subject `dispatch: HO-B`, on top of HO-A's commit on
-   `dispatch/HO-A` (chained HOs are exempt from the `BASE_DRIFT` stamp, so no `base_sha` is
-   needed; `dispatch` finds HO-A as the chain end on its own, from the work item alone).
+   the work item's one branch, `dispatch/<work item>` (chained HOs are exempt from the
+   `BASE_DRIFT` stamp, so no `base_sha` is needed; `dispatch` finds that branch as the chain end on
+   its own, from the work item alone).
 3. `dispatch`: `work_item` = the same work item, `mode: "code_review"`. Derives the review HO and starts
    its run in the same call. Assert the derived review HO's rendered body:
    - Both HO-A and HO-B's acceptance criteria are present, HO-A's first, each prefixed

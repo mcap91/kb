@@ -24,7 +24,31 @@ import { checkAdmission } from '../packages/dispatch-core/src/admission.js';
 import { assemblePrompt } from '../packages/dispatch-core/src/assemble.js';
 import { SLICE_ID, slicesSection } from './helpers/slice-fixture.js';
 import { writeHostConfig } from './helpers/host-config-fixture.js';
-import { makeDeliveredHead } from './helpers/delivered-head.js';
+import { makeDeliveredHead as makeDeliveredHandoffBranch, type DeliveredHead, type DeliveredHeadOpts } from './helpers/delivered-head.js';
+
+/**
+ * `makeDeliveredHead` cuts `dispatch/<hoId>`; this repo has one branch per work item, so each
+ * call folds that commit onto `dispatch/<workItem>` instead (creating it the first time,
+ * fast-forwarding it on every later call whose `fromRef` names the previous call's `.branch`)
+ * and returns the same shape with `branch` renamed.
+ */
+async function makeDeliveredHead(opts: DeliveredHeadOpts): Promise<DeliveredHead> {
+  const head = await makeDeliveredHandoffBranch(opts);
+  const workBranch = `dispatch/${opts.workItem}`;
+  let exists = true;
+  try {
+    execFileSync('git', ['rev-parse', '--verify', '--quiet', `refs/heads/${workBranch}`], { cwd: opts.dir, stdio: 'ignore' });
+  } catch {
+    exists = false;
+  }
+  if (exists) {
+    execFileSync('git', ['update-ref', `refs/heads/${workBranch}`, head.branch], { cwd: opts.dir });
+  } else {
+    execFileSync('git', ['branch', workBranch, head.branch], { cwd: opts.dir });
+  }
+  execFileSync('git', ['branch', '-D', head.branch], { cwd: opts.dir });
+  return { ...head, branch: workBranch };
+}
 
 /**
  * A deterministic snapshot of every path under `root` (relative path, kind,
@@ -727,7 +751,7 @@ describe('admission.ts — attrSha is admission-time mother HEAD', () => {
     execFileSync('git', ['commit', '-qm', 'author HO-0001'], { cwd: repoRoot });
 
     const originalBranch = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: repoRoot }).toString().trim();
-    execFileSync('git', ['checkout', '-q', '-b', 'dispatch/HO-0001'], { cwd: repoRoot });
+    execFileSync('git', ['checkout', '-q', '-b', 'dispatch/WK-9003'], { cwd: repoRoot });
     await writeFile(join(repoRoot, 'HO-0001.delivered'), 'delivered\n', 'utf8');
     execFileSync('git', ['add', '-A'], { cwd: repoRoot });
     execFileSync('git', ['commit', '-qm', 'dispatch: HO-0001'], { cwd: repoRoot });
@@ -741,7 +765,7 @@ describe('admission.ts — attrSha is admission-time mother HEAD', () => {
     const headSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot }).toString().trim();
     expect(headSha).not.toBe(branchSha);
 
-    const result = await checkAdmission(makeSliceHandoff({ base_ref: 'dispatch/HO-0001' }), repoRoot);
+    const result = await checkAdmission(makeSliceHandoff({ base_ref: 'dispatch/WK-9003' }), repoRoot);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.data.baseSha).toBe(branchSha);
@@ -1121,23 +1145,6 @@ ${slicesSection()}`, 'utf8');
     expect((result.detail as { chain_end: string }).chain_end).toBe(head.branch);
   });
 
-  it("one whose base_ref names an older chain member refuses the same", async () => {
-    const first = await makeDeliveredHead({ dir: repo, hoId: 'HO-0001', workItem: WK, slice: SLICE_ID });
-    const second = await makeDeliveredHead({ dir: repo, hoId: 'HO-0002', workItem: WK, slice: SLICE_ID, fromRef: first.branch });
-    const result = await checkAdmission(chainHandoff({ id: 'HO-9401', base_ref: first.branch }), repo);
-    expect(result.ok).toBe(false);
-    if (result.ok) return;
-    expect(result.error).toBe('SLICE_NOT_READY');
-    expect((result.detail as { reason: string }).reason).toBe('not_on_chain_end');
-    expect((result.detail as { chain_end: string }).chain_end).toBe(second.branch);
-  });
-
-  it('the chain end\'s own handoff dispatched again (its own branch exists) is admitted', async () => {
-    await makeDeliveredHead({ dir: repo, hoId: 'HO-9401', workItem: WK, slice: SLICE_ID });
-    const result = await checkAdmission(chainHandoff({ id: 'HO-9401', base_ref: null, base_sha: headSha() }), repo);
-    expect(result.ok).toBe(true);
-  });
-
   it('a code_review handoff is not checked', async () => {
     const result = await checkAdmission(
       chainHandoff({ id: 'HO-9402', mode: 'code_review', write_scope: [], work_item: undefined, slice: undefined, base_ref: null, base_sha: headSha() }),
@@ -1146,36 +1153,14 @@ ${slicesSection()}`, 'utf8');
     expect(result.ok).toBe(true);
   });
 
-  it('an active run of another implement handoff of the same work item refuses ACTIVE_RUN_EXISTS naming it', async () => {
-    await mkdir(join(repo, 'wiki', 'handoffs'), { recursive: true });
-    await writeFile(
-      join(repo, 'wiki', 'handoffs', 'HO-9403.md'),
-      [
-        '---',
-        'id: HO-9403',
-        'title: "Running fixture"',
-        'mode: implement',
-        'write_scope: []',
-        'base_ref: null',
-        'web: false',
-        'credentials: []',
-        'read_first: []',
-        `work_item: ${WK}`,
-        `slice: ${SLICE_ID}`,
-        'acceptance:',
-        '  - "AC-1: placeholder"',
-        'validation: ["true"]',
-        'status: draft',
-        '---',
-        '',
-        '# HO-9403',
-        '',
-      ].join('\n'),
-      'utf8',
-    );
+  it('an active run of another implement handoff of the same work item refuses ACTIVE_RUN_EXISTS naming it, with no handoff file on disk at all (run states alone)', async () => {
     const runDir = join(repo, '.agent-runs', 'runs', 'HO-9403', 'RUN-0001');
     await mkdir(runDir, { recursive: true });
-    await writeFile(join(runDir, 'state.json'), JSON.stringify({ status: 'running', heartbeat_at: new Date().toISOString(), pid: 999999999 }), 'utf8');
+    await writeFile(
+      join(runDir, 'state.json'),
+      JSON.stringify({ status: 'running', heartbeat_at: new Date().toISOString(), pid: 999999999, work_item: WK, mode: 'implement' }),
+      'utf8',
+    );
 
     const result = await checkAdmission(chainHandoff({ id: 'HO-9401', base_ref: null }), repo);
     expect(result.ok).toBe(false);
@@ -1187,37 +1172,32 @@ ${slicesSection()}`, 'utf8');
   });
 
   it('an active run of another work item does not block', async () => {
-    await mkdir(join(repo, 'wiki', 'handoffs'), { recursive: true });
-    await writeFile(
-      join(repo, 'wiki', 'handoffs', 'HO-9404.md'),
-      [
-        '---',
-        'id: HO-9404',
-        'title: "Running fixture, other work item"',
-        'mode: implement',
-        'write_scope: []',
-        'base_ref: null',
-        'web: false',
-        'credentials: []',
-        'read_first: []',
-        'work_item: WK-9999',
-        `slice: ${SLICE_ID}`,
-        'acceptance:',
-        '  - "AC-1: placeholder"',
-        'validation: ["true"]',
-        'status: draft',
-        '---',
-        '',
-        '# HO-9404',
-        '',
-      ].join('\n'),
-      'utf8',
-    );
     const runDir = join(repo, '.agent-runs', 'runs', 'HO-9404', 'RUN-0001');
     await mkdir(runDir, { recursive: true });
-    await writeFile(join(runDir, 'state.json'), JSON.stringify({ status: 'running', heartbeat_at: new Date().toISOString(), pid: 999999999 }), 'utf8');
+    await writeFile(
+      join(runDir, 'state.json'),
+      JSON.stringify({ status: 'running', heartbeat_at: new Date().toISOString(), pid: 999999999, work_item: 'WK-9999', mode: 'implement' }),
+      'utf8',
+    );
 
     const result = await checkAdmission(chainHandoff({ id: 'HO-9401', base_ref: null, base_sha: headSha() }), repo);
     expect(result.ok).toBe(true);
+  });
+
+  it('the handoff\'s own excludeRunId admits it; omitting it refuses ACTIVE_RUN_EXISTS against its own just-written run', async () => {
+    const runDir = join(repo, '.agent-runs', 'runs', 'HO-9401', 'RUN-self');
+    await mkdir(runDir, { recursive: true });
+    await writeFile(
+      join(runDir, 'state.json'),
+      JSON.stringify({ status: 'running', heartbeat_at: new Date().toISOString(), pid: 999999999, work_item: WK, mode: 'implement' }),
+      'utf8',
+    );
+
+    const withoutExclude = await checkAdmission(chainHandoff({ id: 'HO-9401', base_ref: null, base_sha: headSha() }), repo);
+    expect(withoutExclude.ok).toBe(false);
+    if (!withoutExclude.ok) expect(withoutExclude.error).toBe('ACTIVE_RUN_EXISTS');
+
+    const withExclude = await checkAdmission(chainHandoff({ id: 'HO-9401', base_ref: null, base_sha: headSha() }), repo, 'RUN-self');
+    expect(withExclude.ok).toBe(true);
   });
 });

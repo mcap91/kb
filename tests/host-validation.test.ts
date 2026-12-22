@@ -1099,7 +1099,7 @@ describe('renderValidationEvidence teaching sentence (WK-0306, Resolution 1)', (
       const text = refusal(red({ status: 'ran', base_sha: 'b'.repeat(40), setup: null, commands: [step({ name: 'test' })] }));
       expect(text).toContain('Host validation gate refused merge of dispatch/HO-0001: host validation failed (test).');
       expect(text).toContain('The base commit passes the same commands, so this delivery introduced the failure.');
-      expect(text).toContain('dispatch a fix-up handoff with base_ref: dispatch/HO-0001, then call merge-delivery on the fix-up handoff');
+      expect(text).toContain('dispatch with work_item, slice and fixup_context, then call merge-delivery with work_item');
       expect(text).toContain(OVERRIDE_SENTENCE);
       expect(text).not.toContain(JAIL_HERMETICITY_TEACHING_SENTENCE);
       expect(text).not.toContain('Fix the cause and call merge-delivery again');
@@ -1161,7 +1161,7 @@ describe('renderValidationEvidence teaching sentence (WK-0306, Resolution 1)', (
         ['host validation failed (lint); host validation timed out (pytest)'],
       );
       expect(text).toContain('The base commit passes the same commands, so this delivery introduced the failure.');
-      expect(text).toContain('dispatch a fix-up handoff with base_ref: dispatch/HO-0001');
+      expect(text).toContain('dispatch with work_item, slice and fixup_context, then call merge-delivery with work_item');
       expect(text).toContain('pytest timed out at its 900 s limit');
       expect(text).toContain('A timeout is not a test failure.');
     });
@@ -1361,7 +1361,7 @@ describe.skipIf(!BWRAP_FUNCTIONAL)('derive-review -> merge-delivery with a real 
     await writeFile(join(repo, 'wiki', 'handoffs', `${id}.response.md`), `---\nhandoff_id: ${id}\n---\n\nDone.\n`);
     git(repo, 'add', '-A');
     git(repo, 'commit', '-q', '-m', 'implement delivered');
-    git(repo, 'checkout', '-q', '-b', `dispatch/${id}`);
+    git(repo, 'checkout', '-q', '-b', 'dispatch/WK-9294');
     await mkdir(join(repo, 'src'), { recursive: true });
     await writeFile(join(repo, 'src', 'feature.ts'), 'export const f = 1;\n');
     git(repo, 'add', '-A');
@@ -1372,10 +1372,10 @@ describe.skipIf(!BWRAP_FUNCTIONAL)('derive-review -> merge-delivery with a real 
     await mkdir(runDir, { recursive: true });
     await writeFile(
       join(runDir, 'state.json'),
-      JSON.stringify({ schema_version: 2, status: 'delivered', outcome: 'delivered', branch: `dispatch/${id}`, completed_at: '2026-11-09T00:00:00.000Z' }),
+      JSON.stringify({ schema_version: 2, status: 'delivered', outcome: 'delivered', branch: 'dispatch/WK-9294', completed_at: '2026-11-09T00:00:00.000Z' }),
     );
 
-    const derived = await deriveReview({ dir: repo, handoff_id: id });
+    const derived = await deriveReview({ dir: repo, work_item: 'WK-9294' });
     expect(derived.ok).toBe(true);
     if (!derived.ok) return;
     expect(derived.data.hostValidation).toMatchObject({ status: 'fail', failedCommands: ['fails'] });
@@ -1400,14 +1400,14 @@ describe.skipIf(!BWRAP_FUNCTIONAL)('derive-review -> merge-delivery with a real 
     git(repo, 'add', '-A');
     git(repo, 'commit', '-q', '-m', 'review done');
 
-    const refused = await mergeDelivery({ dir: repo, handoff_id: id });
+    const refused = await mergeDelivery({ dir: repo, work_item: 'WK-9294' });
     expect(refused.ok).toBe(false);
     if (refused.ok) return;
     expect(refused.message).toContain('host validation failed (fails)');
 
     const merged = await mergeDelivery({
       dir: repo,
-      handoff_id: id,
+      work_item: 'WK-9294',
       override: { reason: 'known failure, fix tracked separately', actor: 'operator', surface: 'api' },
     });
     expect(merged.ok).toBe(true);

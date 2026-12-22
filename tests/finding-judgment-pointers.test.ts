@@ -77,7 +77,7 @@ describe('finding-judgment pointer texts', () => {
   // (judge every finding, then merge) must point at the rule it is judging by.
   it('points at the judgment rule from the install-dispatch.md workflow step', () => {
     expect(installText).toContain(
-      '5. Judge every finding, per the judgment rule in the orchestrator role, then merge the chain once with `merge-delivery` on the last HO.',
+      '5. Judge every finding, per the judgment rule in the orchestrator role, then merge the chain once with `merge-delivery` with `work_item`.',
     );
   });
 
@@ -173,8 +173,8 @@ function passingTestStepResult(): Record<string, unknown> {
   };
 }
 
-async function writeEvidence(dir: string, handoffId: string, runId = REVIEWED_RUN): Promise<void> {
-  const { stdout } = await execFile('git', ['rev-parse', `dispatch/${handoffId}`], { cwd: dir });
+async function writeEvidence(dir: string, handoffId: string, workItem: string, runId = REVIEWED_RUN): Promise<void> {
+  const { stdout } = await execFile('git', ['rev-parse', `dispatch/${workItem}`], { cwd: dir });
   const evPath = evidencePath(dir, handoffId, runId);
   await mkdir(join(evPath, '..'), { recursive: true });
   const loaded = await loadValidationRegistry(dir);
@@ -185,7 +185,7 @@ async function writeEvidence(dir: string, handoffId: string, runId = REVIEWED_RU
       schema_version: 1,
       handoff_id: handoffId,
       run_id: runId,
-      delivery_branch: `dispatch/${handoffId}`,
+      delivery_branch: `dispatch/${workItem}`,
       delivery_sha: stdout.trim(),
       registry_fingerprint: registryFingerprint,
       started_at: '2026-11-09T00:00:00.000Z',
@@ -197,22 +197,23 @@ async function writeEvidence(dir: string, handoffId: string, runId = REVIEWED_RU
   );
 }
 
-async function writeDeliveredRun(dir: string, handoffId: string): Promise<void> {
+async function writeDeliveredRun(dir: string, handoffId: string, workItem: string): Promise<void> {
   const stateDir = join(dir, '.agent-runs', 'runs', handoffId, REVIEWED_RUN);
   await mkdir(stateDir, { recursive: true });
   await writeFile(
     join(stateDir, 'state.json'),
-    JSON.stringify({ schema_version: 2, outcome: 'delivered', branch: `dispatch/${handoffId}`, completed_at: '2026-11-09T00:00:01.000Z' }),
+    JSON.stringify({ schema_version: 2, outcome: 'delivered', branch: `dispatch/${workItem}`, completed_at: '2026-11-09T00:00:01.000Z' }),
   );
 }
 
 async function createDeliveryBranch(
   dir: string,
   handoffId: string,
+  workItem: string,
   files: Record<string, string> = { 'delivered-file.ts': 'export const x = 1;\n' },
   startPoint?: string,
 ): Promise<void> {
-  const branchName = `dispatch/${handoffId}`;
+  const branchName = `dispatch/${workItem}`;
   const { stdout } = await execFile('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: dir });
   const baseBranch = stdout.trim();
   await execFile('git', ['checkout', '-b', branchName, ...(startPoint !== undefined ? [startPoint] : [])], { cwd: dir });
@@ -234,8 +235,8 @@ async function createDeliveryBranch(
   if ((await execFile('git', ['status', '--porcelain'], { cwd: dir })).stdout.trim() !== '') {
     await execFile('git', ['commit', '-a', '-m', `derive-review stamps for ${handoffId}`], { cwd: dir });
   }
-  await writeDeliveredRun(dir, handoffId);
-  await writeEvidence(dir, handoffId);
+  await writeDeliveredRun(dir, handoffId, workItem);
+  await writeEvidence(dir, handoffId, workItem);
 }
 
 function makeImplementHO(id: string, title: string, workItem: string): string {
@@ -360,13 +361,22 @@ function makeReviewResponse(outcome: string, subject: string, includeFinding: bo
   ].join('\n');
 }
 
+/** `merge-delivery` takes `work_item`, not `handoff_id`; tests resolve the work item from the fixture's own handoff file. */
+async function workItemOf(dir: string, handoffId: string): Promise<string> {
+  const content = await readFile(join(dir, 'wiki', 'handoffs', `${handoffId}.md`), 'utf8');
+  const match = content.match(/^work_item:\s*"?([^"\n]+)"?\s*$/m);
+  if (!match) throw new Error(`${handoffId}.md has no work_item field`);
+  return match[1]!;
+}
+
 async function refusal(dir: string, handoffId: string, judgments?: Parameters<typeof mergeDelivery>[0]['judgments']): Promise<string> {
   const before = await headSha(dir);
-  const result = await mergeDelivery({ dir, handoff_id: handoffId, ...(judgments !== undefined ? { judgments } : {}) });
+  const workItem = await workItemOf(dir, handoffId);
+  const result = await mergeDelivery({ dir, work_item: workItem, ...(judgments !== undefined ? { judgments } : {}) });
   if (result.ok) throw new Error('expected refusal, got ok');
   expect(result.error).toBe('ADMISSION_FAILED');
   expect(await headSha(dir)).toBe(before);
-  expect(await branchExists(dir, `dispatch/${handoffId}`)).toBe(true);
+  expect(await branchExists(dir, `dispatch/${workItem}`)).toBe(true);
   return result.message;
 }
 
@@ -401,14 +411,14 @@ describe('merge-delivery refusal remedies: no remedy offers defer for a finding 
       repoDir,
       {
         'wiki/handoffs/HO-0001.md': makeImplementHO('HO-0001', 'Implement thing', 'WK-0001'),
-        'wiki/handoffs/HO-0002.md': makeReviewHO('HO-0002', 'Code review: Implement thing', 'dispatch/HO-0001', 'WK-0001'),
+        'wiki/handoffs/HO-0002.md': makeReviewHO('HO-0002', 'Code review: Implement thing', 'dispatch/WK-0001', 'WK-0001'),
         'wiki/handoffs/HO-0002.response.md': makeReviewResponse('changes_requested', 'HO-0001', true),
       },
       'add implement + review HOs',
     );
-    await createDeliveryBranch(repoDir, 'HO-0001');
+    await createDeliveryBranch(repoDir, 'HO-0001', 'WK-0001');
     const message = await refusal(repoDir, 'HO-0001', [{ finding: 'F1', judgment: 'fix' }]);
-    expect(message).toContain('dispatch a fix-up handoff with base_ref dispatch/HO-0001');
+    expect(message).toContain('dispatch with work_item, slice and fixup_context, then merge-delivery with work_item');
     expect(message).toContain('judge it dismiss only when a read of the code refutes it, with that read as the reason');
     expect(remedyOnly(message)).not.toContain('defer');
   });
@@ -420,15 +430,17 @@ describe('merge-delivery refusal remedies: no remedy offers defer for a finding 
       repoDir,
       {
         'wiki/handoffs/HO-0001.md': makeImplementHO('HO-0001', 'Implement thing', 'WK-0001'),
-        'wiki/handoffs/HO-0002.md': makeReviewHO('HO-0002', 'Code review', 'dispatch/HO-0001', 'WK-0001', REVIEWED_RUN, null),
+        'wiki/handoffs/HO-0002.md': makeReviewHO('HO-0002', 'Code review', 'dispatch/WK-0001', 'WK-0001', REVIEWED_RUN, null),
         'wiki/handoffs/HO-0002.response.md': makeReviewResponse('changes_requested', 'HO-0001', true),
       },
       'add HOs',
     );
-    await createDeliveryBranch(repoDir, 'HO-0001');
+    await createDeliveryBranch(repoDir, 'HO-0001', 'WK-0001');
     const message = await refusal(repoDir, 'HO-0001', [{ finding: 'F1', judgment: 'fix' }]);
-    expect(message).toContain('carries no reviewed_sha stamp');
-    expect(message).toContain('judge this finding dismiss, naming that review in the reason');
+    // A review with no reviewed_sha counts for no chain, so it never reaches the
+    // judgment remedy at all — the refusal is "no governing review found", which names no finding
+    // and so names no defer either.
+    expect(message).toContain('No code_review HO found whose reviewed_sha is a commit of HEAD..dispatch/WK-0001');
     expect(remedyOnly(message)).not.toContain('defer');
   });
 
@@ -440,17 +452,19 @@ describe('merge-delivery refusal remedies: no remedy offers defer for a finding 
       repoDir,
       {
         'wiki/handoffs/HO-0001.md': makeImplementHO('HO-0001', 'Implement thing', 'WK-0001'),
-        'wiki/handoffs/HO-0002.md': makeReviewHO('HO-0002', 'Code review: reset branch', 'dispatch/HO-0001', 'WK-0001', REVIEWED_RUN, stray),
+        'wiki/handoffs/HO-0002.md': makeReviewHO('HO-0002', 'Code review: reset branch', 'dispatch/WK-0001', 'WK-0001', REVIEWED_RUN, stray),
         'wiki/handoffs/HO-0002.response.md': makeReviewResponse('changes_requested', 'HO-0001', true),
-        'wiki/handoffs/HO-0003.md': makeReviewHO('HO-0003', 'Code review: head', 'dispatch/HO-0001', 'WK-0001'),
+        'wiki/handoffs/HO-0003.md': makeReviewHO('HO-0003', 'Code review: head', 'dispatch/WK-0001', 'WK-0001'),
         'wiki/handoffs/HO-0003.response.md': makeReviewResponse('no_findings', 'HO-0001', false),
       },
       'add HOs',
     );
-    await createDeliveryBranch(repoDir, 'HO-0001');
+    await createDeliveryBranch(repoDir, 'HO-0001', 'WK-0001');
     const message = await refusal(repoDir, 'HO-0001', [{ review: 'HO-0002', finding: 'F1', judgment: 'fix' }]);
-    expect(message).toContain(`review HO-0002 reviewed ${stray}, which is not part of dispatch/HO-0001`);
-    expect(message).toContain('judge this finding dismiss, naming that review in the reason');
+    // HO-0002's reviewed_sha is not a commit of the chain, so it counts for no chain
+    // and never reaches the judgment remedy — the judgment names an unknown review instead, which
+    // names no defer either.
+    expect(message).toContain('judgment for HO-0002/F1 names an unknown review: no findings to judge in HO-0002');
     expect(remedyOnly(message)).not.toContain('defer');
   });
 });

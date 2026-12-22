@@ -67,19 +67,20 @@ export function parseResponseDocFrontmatter(content: string): ResponseDocEvidenc
   };
 }
 
-/** The `base_ref` line of the frontmatter text of a handoff file that did not parse, or `undefined`. */
-function frontmatterBaseRef(content: string): string | undefined {
+/** The `reviewed_sha` line of the frontmatter text of a handoff file that did not parse, or `undefined`. */
+function frontmatterReviewedSha(content: string): string | undefined {
   const frontmatter = content.replace(/\r\n/g, '\n').match(/^---\n([\s\S]*?)(?:\n---|$)/)?.[1] ?? '';
-  return frontmatter.match(/^base_ref:\s*["']?([^"'\s]+)["']?\s*$/m)?.[1];
+  return frontmatter.match(/^reviewed_sha:\s*["']?([^"'\s]+)["']?\s*$/m)?.[1];
 }
 
 /**
  * Every `code_review` HO in `wiki/handoffs/`, parsed. A file that cannot be read or parsed is
- * skipped only when it cannot matter; one that names a branch of `chainBranches` as its `base_ref`
- * (it may be a review of the chain) is a failure, and so is any read error other than "not found" —
- * a review nobody can see must not change which review governs or which findings are judged.
+ * skipped only when it cannot matter; one whose frontmatter's `reviewed_sha` is a commit of
+ * `unmergedShas` (it may be a review of this chain) is a failure, and so is any read error other
+ * than "not found" — a review nobody can see must not change which review governs or which
+ * findings are judged.
  */
-async function readCodeReviews(dir: string, chainBranches: ReadonlySet<string>): Promise<DispatchResult<Handoff[]>> {
+async function readCodeReviews(dir: string, unmergedShas: ReadonlySet<string>): Promise<DispatchResult<Handoff[]>> {
   const handoffsDir = join(dir, 'wiki', 'handoffs');
 
   let files: string[];
@@ -100,11 +101,11 @@ async function readCodeReviews(dir: string, chainBranches: ReadonlySet<string>):
     }
     const parsed = parseHandoffContent(content, file);
     if (!parsed.ok) {
-      const baseRef = frontmatterBaseRef(content);
-      if (baseRef !== undefined && chainBranches.has(baseRef)) {
+      const reviewedSha = frontmatterReviewedSha(content);
+      if (reviewedSha !== undefined && unmergedShas.has(reviewedSha)) {
         return fail(
           'ADMISSION_FAILED',
-          `Handoff ${file} cannot be parsed (${parsed.message}) and names ${baseRef}, a branch of this chain, as its base_ref; it may be a review of this chain — fix or remove it`,
+          `Handoff ${file} cannot be parsed (${parsed.message}) and its reviewed_sha ${reviewedSha} is a commit of this chain; it may be a review of this chain — fix or remove it`,
           parsed,
         );
       }
@@ -149,13 +150,13 @@ export interface ChainReview {
   state: ReviewState;
 }
 
-/** Every `code_review` HO whose `base_ref` is a branch of `chainBranches`, with its response doc and state. */
-export async function readChainReviews(dir: string, chainBranches: ReadonlySet<string>): Promise<DispatchResult<ChainReview[]>> {
-  const reviews = await readCodeReviews(dir, chainBranches);
+/** Every `code_review` HO whose `reviewed_sha` is a commit of `unmergedShas`, with its response doc and state. */
+export async function readChainReviews(dir: string, unmergedShas: ReadonlySet<string>): Promise<DispatchResult<ChainReview[]>> {
+  const reviews = await readCodeReviews(dir, unmergedShas);
   if (!reviews.ok) return reviews;
   const chain: ChainReview[] = [];
   for (const handoff of reviews.data) {
-    if (handoff.base_ref === null || !chainBranches.has(handoff.base_ref)) continue;
+    if (handoff.reviewed_sha === undefined || !unmergedShas.has(handoff.reviewed_sha)) continue;
     const doc = await readResponseDoc(dir, handoff.id);
     if (!doc.ok) return doc;
     chain.push({ handoff, doc: doc.data, state: reviewState(doc.data) });
@@ -166,9 +167,9 @@ export async function readChainReviews(dir: string, chainBranches: ReadonlySet<s
 /** The chain's finished reviews that carry a `reviewed_sha` stamp, which a later review can build on. */
 export async function readFinishedChainReviews(
   dir: string,
-  chainBranches: ReadonlySet<string>,
+  unmergedShas: ReadonlySet<string>,
 ): Promise<DispatchResult<(Handoff & { reviewed_sha: string })[]>> {
-  const chain = await readChainReviews(dir, chainBranches);
+  const chain = await readChainReviews(dir, unmergedShas);
   if (!chain.ok) return chain;
   const finished: (Handoff & { reviewed_sha: string })[] = [];
   for (const { handoff, state } of chain.data) {

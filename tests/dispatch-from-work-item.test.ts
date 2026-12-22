@@ -21,13 +21,37 @@ import { parseHandoff } from '../packages/dispatch-core/src/ho.js';
 import { MAX_FIXUPS_PER_CHAIN } from '../packages/dispatch-core/src/work-item-chain.js';
 import type { DispatchResult } from '../packages/dispatch-core/src/errors.js';
 import { writeSliceWorkItem } from './helpers/slice-fixture.js';
-import { makeDeliveredHead } from './helpers/delivered-head.js';
+import { makeDeliveredHead as makeDeliveredHandoffBranch, type DeliveredHead, type DeliveredHeadOpts } from './helpers/delivered-head.js';
 import { writeHostConfig } from './helpers/host-config-fixture.js';
 
 const WK_ID = 'WK-9440';
 
 function git(cwd: string, ...args: string[]): void {
   execFileSync('git', args, { cwd });
+}
+
+/**
+ * `makeDeliveredHead` cuts `dispatch/<hoId>`; this repo has one branch per work item, so each
+ * call folds that commit onto `dispatch/<workItem>` instead (creating it the first time,
+ * fast-forwarding it on every later call whose `fromRef` names the previous call's `.branch`)
+ * and returns the same shape with `branch` renamed.
+ */
+async function makeDeliveredHead(opts: DeliveredHeadOpts): Promise<DeliveredHead> {
+  const head = await makeDeliveredHandoffBranch(opts);
+  const workBranch = `dispatch/${opts.workItem}`;
+  let exists = true;
+  try {
+    execFileSync('git', ['rev-parse', '--verify', '--quiet', `refs/heads/${workBranch}`], { cwd: opts.dir, stdio: 'ignore' });
+  } catch {
+    exists = false;
+  }
+  if (exists) {
+    execFileSync('git', ['update-ref', `refs/heads/${workBranch}`, head.branch], { cwd: opts.dir });
+  } else {
+    execFileSync('git', ['branch', workBranch, head.branch], { cwd: opts.dir });
+  }
+  execFileSync('git', ['branch', '-D', head.branch], { cwd: opts.dir });
+  return { ...head, branch: workBranch };
 }
 
 async function bootstrapRepo(repo: string): Promise<void> {
@@ -341,12 +365,15 @@ describe('dispatch (work_item form)', () => {
       await writeHostConfig({ backends: { openrouter: null } });
       await commitAll(repo);
 
-      // The next createHandoff call allocates HO-0001 (fresh repo, first allocation).
+      // findActiveWorkItemRun reads work_item/mode from the run's own state.json,
+      // never a handoff file — a run dir named for the id the next createHandoff call will
+      // allocate (HO-0001, fresh repo, first allocation) stands in for "another implement run
+      // of this work item is active" without needing a real second handoff on disk.
       const runDir = join(repo, '.agent-runs', 'runs', 'HO-0001', 'RUN-active');
       await mkdir(runDir, { recursive: true });
       await writeFile(
         join(runDir, 'state.json'),
-        `${JSON.stringify({ schema_version: 2, status: 'running', pid: process.pid, heartbeat_at: new Date().toISOString() }, null, 2)}\n`,
+        `${JSON.stringify({ schema_version: 2, status: 'running', pid: process.pid, heartbeat_at: new Date().toISOString(), work_item: WK_ID, mode: 'implement' }, null, 2)}\n`,
       );
 
       const result = await dispatch({ dir: repo, work_item: WK_ID, model: 'deepseek', backend: 'openrouter' });
@@ -407,7 +434,7 @@ describe('dispatch (work_item + fixup_context form)', () => {
     expect(normalizeHandoff(written)).toBe(normalizeHandoff(directContent));
   });
 
-  /** Authors the chain end a fix-up repairs, with the given grants, and cuts its unmerged dispatch/ branch. */
+  /** Authors the chain end a fix-up repairs, with the given grants, and cuts the work item's unmerged dispatch/ branch. */
   async function authorChainEnd(grants: {
     credentials?: string[];
     vars?: string[];
@@ -420,7 +447,7 @@ describe('dispatch (work_item + fixup_context form)', () => {
     git(repo, 'commit', '-m', 'original handoff');
     const originalBranch = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: repo }).toString().trim();
     const hoId = original.data.handoffId;
-    git(repo, 'checkout', '-b', `dispatch/${hoId}`);
+    git(repo, 'checkout', '-b', `dispatch/${WK_ID}`);
     await writeFile(join(repo, `${hoId}.delivered`), 'delivered\n');
     git(repo, 'add', '-A');
     git(repo, 'commit', '-m', `dispatch: ${hoId}`);
@@ -587,7 +614,7 @@ describe('dispatch (work_item + mode: code_review form)', () => {
     expect(written).toContain('mode: code_review');
   });
 
-  it('on a chain of one delivered slice and one fix-up after it, with no review yet, the range ends at the fix-up\'s delivery — where a review derived from the slice\'s own handoff id ends at the slice\'s delivery', async () => {
+  it('on a chain of one delivered slice and one fix-up after it, with no review yet, the range ends at the fix-up\'s delivery', async () => {
     await bootstrapRepo(repo);
     await writeSliceWorkItem(repo, WK_ID, { title: 'One-row direct build' });
     await commitAll(repo);
@@ -608,11 +635,14 @@ describe('dispatch (work_item + mode: code_review form)', () => {
     expect(calls).toHaveLength(1);
     expect(result.data.review?.range.endsWith(`..${fixup.sha}`)).toBe(true);
 
-    const direct = await deriveReview({ dir: repo, handoff_id: head.hoId });
+    // One branch per work item means there is only ever one way to derive a review: by work_item,
+    // always against the chain's current tip (the fix-up's delivery) — there is no longer a
+    // separate "derive from the slice's own handoff id" path to compare against.
+    const direct = await deriveReview({ dir: repo, work_item: WK_ID });
     expect(direct.ok).toBe(true);
     if (!direct.ok) return;
-    expect(direct.data.range.endsWith(`..${head.sha}`)).toBe(true);
-    expect(direct.data.range).not.toBe(result.data.review?.range);
+    expect(direct.data.range.endsWith(`..${fixup.sha}`)).toBe(true);
+    expect(direct.data.range).toBe(result.data.review?.range);
   });
 
   it('after a finished review and one fix-up, writes a review of kind fixup', async () => {

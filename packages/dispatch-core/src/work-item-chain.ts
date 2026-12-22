@@ -1,10 +1,9 @@
 /**
  * A work item's unmerged dispatch chain: the commits the chain walk sees, which of the
- * work item's slice rows they deliver, and the branch that holds every other unmerged
- * branch of the same work item. Moved out of deriveReview (whose chain-walk and
- * delivered-run lookups this module also carries) so createHandoff can find a work
- * item's chain head without importing deriveReview, which itself imports
- * createHandoff.
+ * work item's slice rows they deliver, and the work item's one branch, `dispatch/<work item>`.
+ * Moved out of deriveReview (whose chain-walk and delivered-run lookups this module also
+ * carries) so createHandoff can find a work item's chain head without importing deriveReview,
+ * which itself imports createHandoff.
  */
 import { execFile as execFileCb } from 'node:child_process';
 import { readFile, readdir } from 'node:fs/promises';
@@ -83,7 +82,7 @@ export async function trialMerge(
  * Refuses when `branch` no longer merges clean with `HEAD` — the one place this message is written;
  * every caller (a later slice, a fix-up, a review, or dispatch admission of a chained handoff) uses
  * it. `label` is the caller's own short description of the step being refused (e.g. `Slice s2 of
- * WK-0001`, `A fix-up of WK-0001`, `A review of HO-0001`, `Handoff HO-0002`). Clean: `ok(null)`. A
+ * <work item>`, `A fix-up of <work item>`, `A review of <handoff>`, `Handoff <handoff>`). Clean: `ok(null)`. A
  * `trialMerge` failure is returned unchanged. A conflict: `fail('SLICE_NOT_READY', ...)` with
  * `detail.reason` `conflicts_with_head`.
  */
@@ -118,14 +117,15 @@ export interface ChainMember {
  * be linear (one parent — a merge commit refuses) with subject `dispatch: HO-XXXX`, whose
  * named HO parses from disk with `mode: implement` (the wiki layer is read live, never from
  * the commit's own git tree: a chained HO's own `.md` file is authored on the mother's
- * current branch, never on the dispatch/ branches themselves). The newest commit must name
- * `handoffId` itself. An empty range (already merged) refuses. Returns members newest-first
- * (head first, then older) plus `rangeBase`, the parent of the oldest member's commit.
+ * current branch, never on the dispatch/ branches themselves). Its head handoff is the newest
+ * commit's — `deliveryBranch` names the work item's one chain, so there is no separate
+ * handoff id to check the newest commit against. An empty range (already merged) refuses.
+ * Returns members newest-first (head first, then older) plus `rangeBase`, the parent of the
+ * oldest member's commit.
  */
 export async function walkChain(
   targetDir: string,
   deliveryBranch: string,
-  handoffId: string,
 ): Promise<DispatchResult<{ membersNewestFirst: ChainMember[]; rangeBase: string }>> {
   let rangeOut: string;
   try {
@@ -193,14 +193,6 @@ export async function walkChain(
     members.push({ hoId, commitSha, parentSha: parentShas[0]!, handoff: memberParsed.data });
   }
 
-  const newest = members[0]!;
-  if (newest.hoId !== handoffId) {
-    return fail(
-      'BAD_RECORD',
-      `The newest commit in range HEAD..${deliveryBranch} (${newest.commitSha}, ${newest.hoId}) is not ${handoffId}'s own delivery commit.`,
-    );
-  }
-
   const rangeBase = members[members.length - 1]!.parentSha;
   return ok({ membersNewestFirst: members, rangeBase });
 }
@@ -239,10 +231,7 @@ export async function latestDeliveredRun(targetDir: string, handoffId: string): 
   return latestRunId;
 }
 
-/** A branch name a chain head may carry: `dispatch/HO-NNNN`. */
-const DISPATCH_BRANCH = /^dispatch\/(HO-\d{4,})$/;
-
-/** The work item's chain head: the unmerged `dispatch/` branch that contains every other one. */
+/** The work item's chain head: the unmerged `dispatch/<work item>` branch, when it carries one. */
 export interface WorkItemChainHead {
   hoId: string;
   branch: string;
@@ -250,104 +239,79 @@ export interface WorkItemChainHead {
 }
 
 /**
- * The branches a work item's chain can be built on: every local `dispatch/HO-NNNN` branch
- * not merged into `HEAD`, whose handoff (read live from `wiki/handoffs/<id>.md`, never from
- * the branch's own tree) parses, is `mode: implement` and carries `work_item: workItem`. A branch
- * that fails any of those is skipped, never refused — it may belong to another work item, an
- * abandoned attempt, or no handoff at all.
- *
- * No branch kept: `ok(null)`. One kept branch whose commit is a descendant of every other
- * kept branch's commit is the head: `ok` with its id, branch and sha. Otherwise the work
- * item has two unmerged attempts that do not contain each other: `fail('SLICE_NOT_READY', ...)`
- * naming them, with `detail.reason` `two_chain_heads`.
+ * The work item's chain head: `dispatch/<work item>`, when it exists and carries at least one
+ * commit not reachable from `HEAD` (a branch whose commits are all reachable from `HEAD` counts
+ * as no branch). One branch per work item means there is nothing left to scan or compare: no
+ * branch is `ok(null)`; an unmerged branch is `ok` with the work item id used to name it, the
+ * branch itself, its tip sha, and `hoId` — the implement handoff that delivered the tip, read
+ * from the tip commit's own `dispatch: HO-XXXX` subject (never from the wiki layer: the subject
+ * is what the chain itself is built from). A tip whose subject does not match that grammar means
+ * the chain is corrupt and fails closed with `BAD_RECORD`.
  */
 export async function findWorkItemChainHead(
   dir: string,
   workItem: string,
-  excludeHoId?: string,
 ): Promise<DispatchResult<WorkItemChainHead | null>> {
-  let listed: string;
+  const branch = `dispatch/${workItem}`;
+  let sha: string;
   try {
     const { stdout } = await execFile(
       'git',
-      ['for-each-ref', '--format=%(refname:short) %(objectname)', '--no-merged=HEAD', 'refs/heads/dispatch/'],
+      ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`],
       { cwd: dir },
     );
-    listed = stdout;
+    sha = stdout.trim();
   } catch (err) {
-    return fail('LOOKUP_FAILED', `Failed to list unmerged dispatch/ branches in ${dir}.`, err);
+    const code = (err as { code?: unknown }).code;
+    if (code === 1) return ok(null); // no such branch
+    return fail('LOOKUP_FAILED', `Failed to check whether ${branch} exists in ${dir}.`, err);
   }
 
-  const candidates: { branch: string; hoId: string; sha: string }[] = [];
-  for (const line of listed.split('\n').map((l) => l.trim()).filter((l) => l.length > 0)) {
-    const [branch, sha] = line.split(' ');
-    if (branch === undefined || sha === undefined) continue;
-    const match = DISPATCH_BRANCH.exec(branch);
-    if (!match) continue;
-    if (match[1] === excludeHoId) continue;
-    candidates.push({ branch, hoId: match[1]!, sha });
-  }
-
-  const kept: { branch: string; hoId: string; sha: string }[] = [];
-  for (const candidate of candidates) {
-    const parsed = await parseHandoff(join(dir, 'wiki', 'handoffs', `${candidate.hoId}.md`));
-    if (!parsed.ok) continue;
-    if (parsed.data.mode !== 'implement') continue;
-    if (parsed.data.work_item !== workItem) continue;
-    kept.push(candidate);
-  }
-
-  if (kept.length === 0) return ok(null);
-  if (kept.length === 1) return ok({ hoId: kept[0]!.hoId, branch: kept[0]!.branch, sha: kept[0]!.sha });
-
-  let head: { branch: string; hoId: string; sha: string } | undefined;
-  for (const candidate of kept) {
-    let containsAllOthers = true;
-    for (const other of kept) {
-      if (other === candidate) continue;
-      try {
-        await execFile('git', ['merge-base', '--is-ancestor', other.sha, candidate.sha], { cwd: dir });
-      } catch (err) {
-        if ((err as { code?: unknown }).code === 1) {
-          containsAllOthers = false;
-          break;
-        }
-        return fail('LOOKUP_FAILED', `Failed to compare ${other.branch} (${other.sha}) with ${candidate.branch} (${candidate.sha}) in ${dir}.`, err);
-      }
-    }
-    if (containsAllOthers) {
-      head = candidate;
-      break;
+  try {
+    await execFile('git', ['merge-base', '--is-ancestor', sha, 'HEAD'], { cwd: dir });
+    return ok(null); // every commit on the branch is already reachable from HEAD — counts as no branch
+  } catch (err) {
+    if ((err as { code?: unknown }).code !== 1) {
+      return fail('LOOKUP_FAILED', `Failed to check whether ${branch} is merged into HEAD in ${dir}.`, err);
     }
   }
 
-  if (head !== undefined) return ok({ hoId: head.hoId, branch: head.branch, sha: head.sha });
+  let subject: string;
+  try {
+    const { stdout } = await execFile('git', ['log', '-1', '--format=%s', sha], { cwd: dir });
+    subject = stdout.trim();
+  } catch (err) {
+    return fail('LOOKUP_FAILED', `Failed to read ${branch}'s tip commit subject in ${dir}.`, err);
+  }
+  const match = DISPATCH_COMMIT_SUBJECT.exec(subject);
+  if (!match) {
+    return fail(
+      'BAD_RECORD',
+      `${branch}'s tip commit (${sha}) has subject "${subject}", not "dispatch: HO-XXXX"; the chain is corrupt.`,
+      { branch, sha, subject },
+    );
+  }
 
-  return fail(
-    'SLICE_NOT_READY',
-    `${workItem} has two unmerged dispatch/ branches that do not contain each other: ${kept.map((c) => c.branch).join(', ')}. ` +
-      `A work item has one chain. Next step: keep one attempt and move each other chain end out of the chain with ` +
-      `abandon-delivery (handoff_id), one end at a time, then retry.`,
-    { reason: 'two_chain_heads', branches: kept.map((c) => c.branch) },
-  );
+  return ok({ hoId: match[1]!, branch, sha });
 }
 
 /**
- * `excludeHoId`'s own run directories are skipped (a run checks the OTHER implement
- * handoffs of its work item, never itself). For each other `.agent-runs/runs/HO-NNNN`
- * directory and each run directory inside it whose `state.json` reads as an object
- * `isRunActive` accepts, parses `wiki/handoffs/<id>.md` live from disk and returns the
- * first whose handoff parses with `mode: implement` and `work_item` equal to `workItem`. No
- * runs directory (`ENOENT`), or no match: `ok(null)`. Another error listing the runs
- * directory is `fail('LOOKUP_FAILED', ...)` with the cause; an unreadable run directory
- * or state file is skipped. Uses its own small readdir/JSON reader rather than
- * dispatch-background.ts's private `listRunIds`/`tryReadJson`, which would make an
- * import cycle (dispatch-background.ts imports admission.ts, which needs this function).
+ * Run states alone, never a handoff file read — a run's own `state.json` records its
+ * `work_item` and `mode` from its first write (`buildRunningState`, dispatch-controller-entry.ts),
+ * so this never parses `wiki/handoffs/<id>.md` and finds a match even once that file is gone (a
+ * refused start before its controller spawned removes it; see `dispatch-background.ts`). `excludeRunId`
+ * leaves out one run BY RUN ID, never by handoff id: the controller's own re-run of admission passes
+ * its own run id so it never refuses itself, while every OTHER run of the same handoff id (there is
+ * normally at most one) still counts. For each other `.agent-runs/runs/HO-NNNN` directory and each run
+ * directory inside it whose `state.json` reads as an object `isRunActive` accepts, returns the first
+ * whose state records `mode: 'implement'` and `work_item` equal to `workItem`. No runs directory
+ * (`ENOENT`), or no match: `ok(null)`. Another error listing the runs directory is
+ * `fail('LOOKUP_FAILED', ...)` with the cause; an unreadable run directory or state file is skipped.
  */
 export async function findActiveWorkItemRun(
   repoRoot: string,
   workItem: string,
-  excludeHoId?: string,
+  excludeRunId?: string,
 ): Promise<DispatchResult<{ hoId: string; runId: string } | null>> {
   const runsRoot = join(repoRoot, '.agent-runs', 'runs');
   let hoIds: string[];
@@ -359,7 +323,6 @@ export async function findActiveWorkItemRun(
   }
 
   for (const hoId of hoIds) {
-    if (hoId === excludeHoId) continue;
     let runIds: string[];
     try {
       runIds = await readdir(join(runsRoot, hoId));
@@ -367,6 +330,7 @@ export async function findActiveWorkItemRun(
       continue; // Unreadable run directory — skipped.
     }
     for (const runId of runIds) {
+      if (runId === excludeRunId) continue;
       let state: Record<string, unknown>;
       try {
         state = JSON.parse(await readFile(join(runsRoot, hoId, runId, 'state.json'), 'utf-8')) as Record<string, unknown>;
@@ -374,11 +338,8 @@ export async function findActiveWorkItemRun(
         continue; // Unreadable or malformed state file — skipped.
       }
       if (typeof state !== 'object' || state === null || !isRunActive(state)) continue;
-
-      const parsed = await parseHandoff(join(repoRoot, 'wiki', 'handoffs', `${hoId}.md`));
-      if (!parsed.ok) continue;
-      if (parsed.data.mode !== 'implement') continue;
-      if (parsed.data.work_item !== workItem) continue;
+      if (state.mode !== 'implement') continue;
+      if (state.work_item !== workItem) continue;
       return ok({ hoId, runId });
     }
   }
@@ -454,7 +415,7 @@ export function sliceChainState(
 /**
  * Row id -> the id of a handoff whose delivery is merged into `HEAD`: a row's delivered-from-git
  * fact that a chain walk (`members`) cannot see, because a merged delivery's commit is no longer
- * in any `HEAD..dispatch/<id>` range. Lists every commit reachable from `HEAD`
+ * in any `HEAD..dispatch/<work item>` range. Lists every commit reachable from `HEAD`
  * (`git log --format=%s HEAD`); for each subject matching `DISPATCH_COMMIT_SUBJECT`, parses the
  * named `wiki/handoffs/<id>.md` live from disk and keeps it when it parses, is `mode: implement`,
  * names `workItem` as its `work_item`, carries a `slice`, and has a blank `fixup_context`. A named

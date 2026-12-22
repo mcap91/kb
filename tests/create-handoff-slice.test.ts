@@ -17,8 +17,32 @@ import { createHandoff, STALE_TEST_RULE } from '../packages/dispatch-core/src/cr
 import { parseHandoff } from '../packages/dispatch-core/src/ho.js';
 import type { CreateHandoffInput } from '../packages/dispatch-core/src/types.js';
 import { readValidationEvidence, validationEvidencePath, type ValidationEvidence } from '../packages/dispatch-core/src/host-validation.js';
-import { makeDeliveredHead } from './helpers/delivered-head.js';
+import { makeDeliveredHead as makeDeliveredHandoffBranch, type DeliveredHead, type DeliveredHeadOpts } from './helpers/delivered-head.js';
 import { MAX_FIXUPS_PER_CHAIN } from '../packages/dispatch-core/src/work-item-chain.js';
+
+/**
+ * `makeDeliveredHead` cuts `dispatch/<hoId>`; this repo has one branch per work item, so each
+ * call folds that commit onto `dispatch/<workItem>` instead (creating it the first time,
+ * fast-forwarding it on every later call whose `fromRef` names the previous call's `.branch`,
+ * exactly as the production land does) and returns the same shape with `branch` renamed.
+ */
+async function makeDeliveredHead(opts: DeliveredHeadOpts): Promise<DeliveredHead> {
+  const head = await makeDeliveredHandoffBranch(opts);
+  const workBranch = `dispatch/${opts.workItem}`;
+  let exists = true;
+  try {
+    execFileSync('git', ['rev-parse', '--verify', '--quiet', `refs/heads/${workBranch}`], { cwd: opts.dir, stdio: 'ignore' });
+  } catch {
+    exists = false;
+  }
+  if (exists) {
+    execFileSync('git', ['update-ref', `refs/heads/${workBranch}`, head.branch], { cwd: opts.dir });
+  } else {
+    execFileSync('git', ['branch', workBranch, head.branch], { cwd: opts.dir });
+  }
+  execFileSync('git', ['branch', '-D', head.branch], { cwd: opts.dir });
+  return { ...head, branch: workBranch };
+}
 
 
 function probeBwrapFunctional(): boolean {
@@ -552,7 +576,7 @@ describe('createHandoff from a slice row', () => {
     if (!created.ok) throw new Error(created.message);
     const parsed = await parseHandoff(created.data.handoffPath);
     if (!parsed.ok) throw new Error(parsed.message);
-    expect(parsed.data.base_ref).toBe('dispatch/HO-0001');
+    expect(parsed.data.base_ref).toBe(`dispatch/${WK_ID}`);
     expect(parsed.data.read_first).toEqual(['src/other.ts', 'src/on-branch.ts', `wiki/issues/${WK_ID}.md`, 'docs/engineering_guidelines.md']);
   });
 });
@@ -572,12 +596,13 @@ describe('createHandoff from a slice row — fix-up and drift', () => {
   /**
    * A fix-up is built only on a REAL unmerged chain head — a bare `git branch`
    * cut at HEAD carries no delivery commit of its own, so it is merged into HEAD by
-   * construction and is not a chain head at all. Cuts `dispatch/<hoId>` with its own
-   * `dispatch: <hoId>` commit ahead of the current branch, then returns to it.
+   * construction and is not a chain head at all. Cuts `dispatch/<workItem>` (the
+   * work item's one branch) with its own `dispatch: <hoId>` commit ahead of the
+   * current branch, then returns to it.
    */
   function cutUnmergedDeliveryBranch(hoId: string): void {
     const originalBranch = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: repo }).toString().trim();
-    git(repo, 'checkout', '-b', `dispatch/${hoId}`);
+    git(repo, 'checkout', '-b', `dispatch/${WK_ID}`);
     execFileSync('bash', ['-c', `echo delivered > ${JSON.stringify(`${hoId}.delivered`)}`], { cwd: repo });
     git(repo, 'add', '-A');
     git(repo, 'commit', '-m', `dispatch: ${hoId}`);
@@ -613,7 +638,7 @@ describe('createHandoff from a slice row — fix-up and drift', () => {
     const parsed = await parseHandoff(created.data.handoffPath);
     if (!parsed.ok) throw new Error(parsed.message);
     expect(parsed.data).toMatchObject({
-      base_ref: 'dispatch/HO-0001',
+      base_ref: `dispatch/${WK_ID}`,
       fixup_context: 'Finding 1:\n- "x" fails',
       slice: 's1',
       write_scope: ['src/existing.ts', 'src/brand-new.ts'],
@@ -635,7 +660,7 @@ describe('createHandoff from a slice row — fix-up and drift', () => {
     expect(lead).toContain('s1');
     expect(lead).toContain('First slice');
     expect(lead).toContain(WK_ID);
-    expect(lead).toContain('`dispatch/HO-0001`');
+    expect(lead).toContain(`\`dispatch/${WK_ID}\``);
     expect(lead).toContain(
       `Your task is to fix what this handoff's \`fixup_context\` lists, shown to you under "${FIXUP_FINDINGS_HEADING}".`,
     );
@@ -949,7 +974,7 @@ describe('createHandoff chains a slice on the work item\'s last delivery', () =>
     expect(parsed.data.base_ref).toBeNull();
   });
 
-  it('a later slice gets dispatch/<head>, found on its own, with no base_ref passed', async () => {
+  it('a later slice gets dispatch/<work item>, found on its own, with no base_ref passed', async () => {
     await setupChainRepo(CHAIN_WK, CHAIN_SLICES);
     const head = await makeDeliveredHead({ dir: repo, hoId: 'HO-0001', workItem: CHAIN_WK, slice: 's1' });
 
@@ -1097,8 +1122,10 @@ describe('createHandoff chains a slice on the work item\'s last delivery', () =>
     if (!fixup.ok) return;
     const parsed = await parseHandoff(fixup.data.handoffPath);
     if (!parsed.ok) throw new Error(parsed.message);
+    // One branch per work item: first.branch and second.branch are the same name now
+    // (dispatch/<work item>); the chain-end rule is proven by findWorkItemChainHead's
+    // and walkChain's own tests, which read the tip commit, not the branch name.
     expect(parsed.data.base_ref).toBe(second.branch);
-    expect(parsed.data.base_ref).not.toBe(first.branch);
   });
 
   // A fix-up repairs the last unmerged delivery; with none, it is an operator decision.
@@ -1177,22 +1204,6 @@ describe('createHandoff chains a slice on the work item\'s last delivery', () =>
     expect(created.ok).toBe(false);
     if (created.ok) return;
     expect(created.error).toBe('LOOKUP_FAILED');
-  });
-
-  it('two delivered implement branches of the work item that do not contain each other refuse SLICE_NOT_READY with reason two_chain_heads, naming both, and write no handoff file', async () => {
-    await setupChainRepo(CHAIN_WK, CHAIN_SLICES);
-    const first = await makeDeliveredHead({ dir: repo, hoId: 'HO-0001', workItem: CHAIN_WK, slice: 's1' });
-    const second = await makeDeliveredHead({ dir: repo, hoId: 'HO-0002', workItem: CHAIN_WK, slice: 's1' });
-    const before = await readdir(join(repo, 'wiki', 'handoffs'));
-
-    const created = await createHandoff(chainInput({ slice: 's2' }));
-    expect(created.ok).toBe(false);
-    if (created.ok) return;
-    expect(created.error).toBe('SLICE_NOT_READY');
-    expect((created.detail as { reason: string }).reason).toBe('two_chain_heads');
-    expect(created.message).toContain(first.branch);
-    expect(created.message).toContain(second.branch);
-    expect(await readdir(join(repo, 'wiki', 'handoffs'))).toEqual(before);
   });
 
   it('refuses a record-shape problem (MISSING_FIELD) before any chain check, even with an undelivered depends_on row chained on a red head', async () => {

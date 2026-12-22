@@ -404,7 +404,7 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
   }
   const sliceHeading = `### Slice ${slice}`;
   const fixupLead =
-    `This handoff is a fix-up of slice ${slice} (${row.title}) of ${workItem}, on branch \`dispatch/${fixupHead?.hoId}\`. ` +
+    `This handoff is a fix-up of slice ${slice} (${row.title}) of ${workItem}, on branch \`dispatch/${workItem}\`. ` +
     `The slice is already built on that branch. Your task is to fix what this handoff's \`fixup_context\` lists, shown to you under "${FIXUP_FINDINGS_HEADING}". ` +
     `Each fix adds a test that fails before the fix and passes after it. ${STALE_TEST_RULE} The branch must still satisfy the slice text below.`;
   const section = readSliceSection(workItemText, slice);
@@ -453,9 +453,9 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
   }
 
   if (!isFixup) {
-    codeBaseRef = head.data ? `dispatch/${head.data.hoId}` : undefined;
+    codeBaseRef = head.data ? head.data.branch : undefined;
 
-    const chainResult = head.data ? await walkChain(targetDir, head.data.branch, head.data.hoId) : null;
+    const chainResult = head.data ? await walkChain(targetDir, head.data.branch) : null;
     if (chainResult !== null && !chainResult.ok) return chainResult;
     const membersNewestFirst = chainResult !== null ? chainResult.data.membersNewestFirst : [];
 
@@ -561,8 +561,8 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
 
   let fixupChainEnd: string | undefined;
   if (isFixup) {
-    fixupChainEnd = `dispatch/${fixupHead!.hoId}`;
-    const chainResult = await walkChain(targetDir, fixupHead!.branch, fixupHead!.hoId);
+    fixupChainEnd = fixupHead!.branch;
+    const chainResult = await walkChain(targetDir, fixupHead!.branch);
     if (!chainResult.ok) return chainResult;
     const fixups = chainResult.data.membersNewestFirst.filter((member) => (member.handoff.fixup_context ?? '').trim() !== '');
     const limitsConfig = await loadLimitsConfig(targetDir);

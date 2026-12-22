@@ -877,18 +877,22 @@ export async function checkWorkItemExists(
 
 /**
  * v2 one-chain-per-work-item gate, extending the work-item-existence gate:
- * an `implement`-mode HO must be built on its work item's current chain end — the
- * unmerged `dispatch/` branch `findWorkItemChainHead` returns, excluding this handoff's
- * own branch — and no other implement handoff of the same work item may be actively
- * running. Non-implement modes skip this entirely (`ok(null)`).
+ * an `implement`-mode HO must be built on its work item's current chain end —
+ * `dispatch/<work item>` when that branch is unmerged, else `HEAD` (no `base_ref`) —
+ * and no other implement run of the same work item may be actively running. Non-implement
+ * modes skip this entirely (`ok(null)`). `excludeRunId`, when given, is this handoff's OWN
+ * run id — passed by the controller's own re-run of admission (`pipeline.ts`'s
+ * `checkAdmission` call, threading `opts.runId`) so a run never refuses itself once it has
+ * written its own `running` state.json; `launchDispatchBackground`'s pre-spawn call passes
+ * none, since no run of this handoff exists yet at that point.
  */
-export async function checkWorkItemChain(handoff: Handoff, repoRoot: string): Promise<DispatchResult<null>> {
+export async function checkWorkItemChain(handoff: Handoff, repoRoot: string, excludeRunId?: string): Promise<DispatchResult<null>> {
   if (handoff.mode !== 'implement') return ok(null);
 
-  const head = await findWorkItemChainHead(repoRoot, handoff.work_item!, handoff.id);
+  const head = await findWorkItemChainHead(repoRoot, handoff.work_item!);
   if (!head.ok) return head;
 
-  const chainEnd = head.data ? `dispatch/${head.data.hoId}` : null;
+  const chainEnd = head.data ? head.data.branch : null;
   const declaredBaseRef = handoff.base_ref === null || handoff.base_ref === '' ? null : handoff.base_ref;
 
   if (declaredBaseRef !== chainEnd) {
@@ -902,7 +906,7 @@ export async function checkWorkItemChain(handoff: Handoff, repoRoot: string): Pr
     );
   }
 
-  const activeRun = await findActiveWorkItemRun(repoRoot, handoff.work_item!, handoff.id);
+  const activeRun = await findActiveWorkItemRun(repoRoot, handoff.work_item!, excludeRunId);
   if (!activeRun.ok) return activeRun;
   if (activeRun.data !== null) {
     return fail(
@@ -1062,7 +1066,7 @@ async function checkBaseDrift(handoff: Handoff, repoRoot: string, baseSha: strin
  * source delivery pins), then refuses `BASE_DRIFT` if a fresh-HEAD HO's
  * declared paths changed since its `base_sha` / `base_wiki_sha`.
  */
-export async function checkAdmission(handoff: Handoff, repoRoot: string): Promise<DispatchResult<AdmissionResult>> {
+export async function checkAdmission(handoff: Handoff, repoRoot: string, excludeRunId?: string): Promise<DispatchResult<AdmissionResult>> {
   // §7.1 bad_record — defensive re-check; ho.ts already validated this on parse,
   // but admission never trusts a caller-constructed Handoff object it did not
   // parse itself.
@@ -1109,7 +1113,7 @@ export async function checkAdmission(handoff: Handoff, repoRoot: string): Promis
   const workItemExistsCheck = await checkWorkItemExists(handoff, repoRoot);
   if (!workItemExistsCheck.ok) return workItemExistsCheck;
 
-  const workItemChainCheck = await checkWorkItemChain(handoff, repoRoot);
+  const workItemChainCheck = await checkWorkItemChain(handoff, repoRoot, excludeRunId);
   if (!workItemChainCheck.ok) return workItemChainCheck;
 
   // A handoff built on a chain end (a non-empty base_ref naming a work_item — a chained implement

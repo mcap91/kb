@@ -253,6 +253,20 @@ upgrade: a fix-up of a chain whose last delivery was written before the upgrade 
 `worker_timeout_seconds` itself when it needs more than the default worker limit. A run started before
 the upgrade reports no worker limit to the new `status` and `wait-for-run`.
 
+## Migrating off per-handoff dispatch branches
+<!-- one-branch-text: migration section starts -->
+
+Before this upgrade, every implement delivery landed on its own branch, `dispatch/HO-NNNN`. After it,
+a work item builds on one branch, `dispatch/` followed by the work item id, and `dispatch` neither reads
+nor builds on a per-handoff branch any more. Before updating kb, merge or abandon every unmerged
+`dispatch/HO-NNNN` branch in the repo: `git for-each-ref --no-merged=HEAD 'refs/heads/dispatch/HO-*'`
+lists them, and each one is either `merge-delivery`-ready or given up with `abandon-delivery`. After the
+update, a `dispatch/HO-NNNN` branch left behind is not read, not built on, and not deleted by anything
+here: build its slice again with `dispatch` (`work_item` and `slice`), which starts a fresh chain on the
+work item's new one branch, and dispose of the old branch by hand.
+
+<!-- one-branch-text: migration section ends -->
+
 ## MCP Client Setup
 
 If the consuming repo uses native MCP clients, verify the client registration still points to the

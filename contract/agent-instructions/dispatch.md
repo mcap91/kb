@@ -9,7 +9,9 @@
 - `dispatch` also takes `work_item` (+ optional `slice`): for a work item whose `## Slices`
   table has one row, it writes the handoff from that row and starts the run in the same call — a direct
   build, through the same gates as a slice chain. On a table with several rows and no `slice` it refuses
-  `MISSING_FIELD` and lists the rows; a refusal after the write removes the handoff file.
+  `MISSING_FIELD` and lists the rows; a refusal after the write, before a controller spawns, removes the
+  handoff file — once a controller has spawned, the file stays as that run's own record instead, whatever
+  the start gate says, naming the run and saying it may still be live (`status`, `stop-run`).
 - For pipeline work, delegate via kb-dispatch; do not spawn coding-agent subagents or workflows unless the
   operator explicitly approves.
 - `HO-*` handoffs are dispatch-owned (`wiki/handoffs/`, excluded from wiki scans); never create them via
@@ -32,8 +34,8 @@
 - The suite runs in parallel from one setting in the repo's own test config, never from a handoff, the
   validation registry or a CI file. Setup, test rules, the slow-suite ladder, every run of a build chain and how many suites fit a host at once: `docs/parallel_tests.md`.
 - Parallel work in one checkout is supported: several sessions and several dispatches run at once. Only five
-  things block. Two runs of the same handoff, or of two implement handoffs of one work item
-  (`ACTIVE_RUN_EXISTS`). An implement handoff whose base is no longer its work item's chain end
+  things block. One implement run per work item at a time (`ACTIVE_RUN_EXISTS`). An implement handoff whose
+  base is no longer its work item's chain end
   (`SLICE_NOT_READY`, `not_on_chain_end`). A work item's chain end that no longer merges with `HEAD`, for a
   later slice, a fix-up, a review or a dispatch built on it (`SLICE_NOT_READY`, `conflicts_with_head`).
   Uncommitted changes in a handoff's own

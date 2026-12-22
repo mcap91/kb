@@ -190,7 +190,7 @@ terminal status:
 npm run dispatch -- wait-for-run --dir "$MY_REPO" --run-id RUN-<uuid>
 ```
 
-For `implement` mode, a successful run lands a scope-checked commit onto `refs/heads/dispatch/HO-XXXX`
+For `implement` mode, a successful run lands a scope-checked commit onto `refs/heads/dispatch/<work item>`
 and writes the result to `wiki/handoffs/HO-XXXX.response.md` (both auto-committed). Advisory modes
 (`code_review`/`redteam`/`research`/`explore_code`) never deliver a commit — the worker's response is the deliverable.
 
@@ -277,6 +277,6 @@ for the full orchestration recipe):
    delivery automatically.
 4. After the last slice, `dispatch` with `work_item` + `mode: code_review` reviews the whole chain in one
    call, then read its response doc.
-5. Judge every finding, per the judgment rule in the orchestrator role, then merge the chain once with `merge-delivery` on the last HO.
+5. Judge every finding, per the judgment rule in the orchestrator role, then merge the chain once with `merge-delivery` with `work_item`.
 
 Each wiki or dispatch tool call accepts a `dir` parameter to target a consuming repo.

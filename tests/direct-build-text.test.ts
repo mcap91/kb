@@ -37,7 +37,9 @@ const DISPATCH_BLOCK_SENTENCE =
   '`dispatch` also takes `work_item` (+ optional `slice`): for a work item whose `## Slices` ' +
   'table has one row, it writes the handoff from that row and starts the run in the same call — a direct ' +
   'build, through the same gates as a slice chain. On a table with several rows and no `slice` it refuses ' +
-  '`MISSING_FIELD` and lists the rows; a refusal after the write removes the handoff file.';
+  '`MISSING_FIELD` and lists the rows; a refusal after the write, before a controller spawns, removes the ' +
+  'handoff file — once a controller has spawned, the file stays as that run\'s own record instead, whatever ' +
+  'the start gate says, naming the run and saying it may still be live (`status`, `stop-run`).';
 
 const PROTOCOL_SENTENCE =
   '`dispatch` (CLI and MCP) takes one of four forms: `work_item` alone for a slice; `work_item` with ' +

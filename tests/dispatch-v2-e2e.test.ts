@@ -318,6 +318,7 @@ describe('dispatch v2 e2e (fake-tier) — full pipeline chain', () => {
         baseSha: admission.data.baseSha,
         attrSha: admission.data.attrSha,
         tree: stageRun.stage.tree,
+        branch: `dispatch/${handoff.id}`,
       });
       const landExec = await execDirectModule.execBash({ scriptContent: landScript.scriptContent, timeoutMs: 120_000 });
       expect(landExec.ok).toBe(true);

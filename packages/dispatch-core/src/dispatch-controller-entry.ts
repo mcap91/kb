@@ -37,7 +37,7 @@ import {
   type CancelPhase,
   type DispatchResult2,
 } from './pipeline.js';
-import { parseHandoff } from './ho.js';
+import { parseHandoff, type HandoffMode } from './ho.js';
 import { getRunDir } from './paths.js';
 import { writeJsonAtomic } from './run-state.js';
 
@@ -264,6 +264,18 @@ export interface V2RunState {
   schema_version: 2;
   run_id: string;
   handoff_id: string;
+  /**
+   * The handoff's own `work_item` declaration, recorded at this run's first write —
+   * `null` when the handoff declares none (every mode but implement, and an implement handoff
+   * with no work_item, which admission refuses before a run ever starts). Read directly by
+   * `findActiveWorkItemRun` (work-item-chain.ts), which checks run states alone for an active
+   * implement run of a work item and never parses the handoff file to learn this.
+   */
+  work_item: string | null;
+  /** The handoff's own `slice` declaration at this run's first write — `null` when the handoff declares none. */
+  slice: string | null;
+  /** The handoff's own `mode` at this run's first write — read by `findActiveWorkItemRun` alongside `work_item`. */
+  mode: HandoffMode;
   model: string;
   status: V2RunStatus;
   pid: number;
@@ -363,10 +375,18 @@ export function parseControllerArgv(argv: string[]): ControllerArgv {
   return { dir, handoff, model, backend, runId, effort, preflight };
 }
 
-/** Build the initial `running` state.json payload. Exported for direct unit testing. */
+/**
+ * Build the initial `running` state.json payload. Exported for direct unit testing.
+ * `workItem`/`slice` are the handoff's own declarations (`null` when it declares none);
+ * `mode` is the handoff's own mode — all three are recorded once, here, at the run's first
+ * write, since the handoff itself never changes after a run starts.
+ */
 export function buildRunningState(opts: {
   runId: string;
   handoffId: string;
+  workItem: string | null;
+  slice: string | null;
+  mode: HandoffMode;
   model: string;
   pid: number;
   startedAt: string;
@@ -376,6 +396,9 @@ export function buildRunningState(opts: {
     schema_version: 2,
     run_id: opts.runId,
     handoff_id: opts.handoffId,
+    work_item: opts.workItem,
+    slice: opts.slice,
+    mode: opts.mode,
     model: opts.model,
     status: 'running',
     pid: opts.pid,
@@ -672,7 +695,17 @@ async function main(): Promise<void> {
   // heartbeat write can never complete its rename after the terminal write,
   // which would regress state.json back to `running` (the WK-0013 class).
   let writeChain: Promise<void> = Promise.resolve();
-  let state = buildRunningState({ runId, handoffId, model, pid, startedAt, heartbeatAt: startedAt });
+  let state = buildRunningState({
+    runId,
+    handoffId,
+    workItem: parsedHandoff.data.work_item ?? null,
+    slice: parsedHandoff.data.slice ?? null,
+    mode: parsedHandoff.data.mode,
+    model,
+    pid,
+    startedAt,
+    heartbeatAt: startedAt,
+  });
   // Set by the SIGTERM handler; after it, only the handler's own
   // `writeCancelled` writes (see the deps below).
   let cancelled = false;

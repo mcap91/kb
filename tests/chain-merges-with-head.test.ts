@@ -210,10 +210,11 @@ async function setupRepo(slicesSection: string = CHAIN_SLICES): Promise<string> 
   return repo;
 }
 
-/** Cuts `dispatch/<hoId>` one commit ahead of `fromRef`, carrying a handoff, a delivered run and
- * (unless `storedEvidence: 'none'`) a passing stored evidence file — hand-rolled rather than
- * tests/helpers/delivered-head.ts's `makeDeliveredHead`, so the delivery commit can also change
- * `conflict.txt`, which that helper's fixed marker-file shape does not allow. */
+/** Cuts `dispatch/<work item>` one commit ahead of `fromRef` (extending it when it already
+ * exists), carrying a handoff, a delivered run and (unless `storedEvidence: 'none'`) a passing
+ * stored evidence file — hand-rolled rather than tests/helpers/delivered-head.ts's
+ * `makeDeliveredHead`, so the delivery commit can also change `conflict.txt`, which that
+ * helper's fixed marker-file shape does not allow. */
 async function deliverHead(
   repo: string,
   hoId: string,
@@ -249,8 +250,20 @@ async function deliverHead(
   git(repo, 'commit', '-q', '-m', `author ${hoId}`);
 
   const current = git(repo, 'rev-parse', '--abbrev-ref', 'HEAD');
-  const branch = `dispatch/${hoId}`;
-  git(repo, 'checkout', '-q', '-b', branch, opts.fromRef ?? 'HEAD');
+  const branch = `dispatch/${WK}`;
+  const branchExists = (() => {
+    try {
+      execFileSync('git', ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], { cwd: repo, stdio: 'ignore' });
+      return true;
+    } catch {
+      return false;
+    }
+  })();
+  if (branchExists) {
+    git(repo, 'checkout', '-q', branch);
+  } else {
+    git(repo, 'checkout', '-q', '-b', branch, opts.fromRef ?? 'HEAD');
+  }
   if (opts.branchConflictContent !== undefined) {
     await writeTextFile(repo, 'conflict.txt', opts.branchConflictContent);
     git(repo, 'add', 'conflict.txt');
@@ -346,7 +359,7 @@ describe('create-handoff: a later slice', () => {
     expect(created.error).toBe('SLICE_NOT_READY');
     expect((created.detail as { reason: string }).reason).toBe('conflicts_with_head');
     expect((created.detail as { conflicts: string[] }).conflicts).toEqual(['conflict.txt']);
-    expect((created.detail as { base_ref: string }).base_ref).toBe('dispatch/HO-0001');
+    expect((created.detail as { base_ref: string }).base_ref).toBe(`dispatch/${WK}`);
     expect(created.message).toContain('conflict.txt');
     expect(created.message).toContain('Next step: stop and report to the operator.');
     expect(created.message).toContain('abandon-delivery');
@@ -429,7 +442,7 @@ describe('derive-review', () => {
     await deliverHead(repo, hoId, 's1', { branchConflictContent: 'branch change\n' });
     await writeImplementResponse(hoId);
 
-    const result = await deriveReview({ dir: repo, handoff_id: hoId });
+    const result = await deriveReview({ dir: repo, work_item: WK });
     expect(result.ok).toBe(true);
   });
 
@@ -441,13 +454,13 @@ describe('derive-review', () => {
     await conflictHeadWithMain(repo);
     const before = await readdir(join(repo, 'wiki', 'handoffs'));
 
-    const result = await deriveReview({ dir: repo, handoff_id: hoId });
+    const result = await deriveReview({ dir: repo, work_item: WK });
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error).toBe('SLICE_NOT_READY');
     expect((result.detail as { reason: string }).reason).toBe('conflicts_with_head');
     expect((result.detail as { conflicts: string[] }).conflicts).toEqual(['conflict.txt']);
-    expect((result.detail as { base_ref: string }).base_ref).toBe(`dispatch/${hoId}`);
+    expect((result.detail as { base_ref: string }).base_ref).toBe(`dispatch/${WK}`);
     expect(result.message).toContain('Next step: stop and report to the operator.');
     expect(result.message).toContain('abandon-delivery');
     expect(await readdir(join(repo, 'wiki', 'handoffs'))).toEqual(before);
@@ -464,7 +477,7 @@ describe('derive-review', () => {
     await writeImplementResponse(hoId);
     await conflictHeadWithMain(repo);
 
-    const result = await deriveReview({ dir: repo, handoff_id: hoId });
+    const result = await deriveReview({ dir: repo, work_item: WK });
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error).toBe('SLICE_NOT_READY');

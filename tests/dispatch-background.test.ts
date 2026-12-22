@@ -18,7 +18,7 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 
 import {
-  checkActiveRunExists,
+  controllerWasSpawned,
   launchDispatchBackground,
   pollDispatchStartGate,
 } from '../packages/dispatch-core/src/dispatch-background.js';
@@ -86,84 +86,13 @@ async function writeState(handoffId: string, runId: string, state: Record<string
 }
 
 // ---------------------------------------------------------------------------
-// ACTIVE_RUN_EXISTS guard (dispatch-background.ts)
-// ---------------------------------------------------------------------------
-
-describe('checkActiveRunExists (ACTIVE_RUN_EXISTS guard)', () => {
-  it('refuses when a running run has a fresh heartbeat and a live pid', async () => {
-    await writeState('HO-0200', 'RUN-aaa', {
-      schema_version: 2,
-      status: 'running',
-      pid: process.pid,
-      heartbeat_at: new Date().toISOString(),
-    });
-
-    const result = await checkActiveRunExists(repoRoot, 'HO-0200');
-    expect(result.ok).toBe(false);
-    if (!result.ok) {
-      expect(result.error).toBe('ACTIVE_RUN_EXISTS');
-    }
-  });
-
-  it('refuses when a running run has a dead pid but a fresh heartbeat', async () => {
-    await writeState('HO-0201', 'RUN-bbb', {
-      schema_version: 2,
-      status: 'running',
-      pid: DEAD_PID,
-      heartbeat_at: new Date().toISOString(),
-    });
-
-    const result = await checkActiveRunExists(repoRoot, 'HO-0201');
-    expect(result.ok).toBe(false);
-    if (!result.ok) {
-      expect(result.error).toBe('ACTIVE_RUN_EXISTS');
-    }
-  });
-
-  it('refuses when a running run has a stale heartbeat but a live pid', async () => {
-    await writeState('HO-0202', 'RUN-ccc', {
-      schema_version: 2,
-      status: 'running',
-      pid: process.pid,
-      heartbeat_at: new Date(Date.now() - 3600_000).toISOString(), // 1h stale
-    });
-
-    const result = await checkActiveRunExists(repoRoot, 'HO-0202');
-    expect(result.ok).toBe(false);
-  });
-
-  it('passes when the only run for the handoff is terminal', async () => {
-    await writeState('HO-0203', 'RUN-ddd', {
-      schema_version: 2,
-      status: 'completed',
-      pid: process.pid,
-      heartbeat_at: new Date(Date.now() - 3600_000).toISOString(),
-    });
-
-    const result = await checkActiveRunExists(repoRoot, 'HO-0203');
-    expect(result.ok).toBe(true);
-  });
-
-  it('passes when a running run has both a stale heartbeat and a dead pid (crashed run)', async () => {
-    await writeState('HO-0204', 'RUN-eee', {
-      schema_version: 2,
-      status: 'running',
-      pid: DEAD_PID,
-      heartbeat_at: new Date(Date.now() - 3600_000).toISOString(),
-    });
-
-    const result = await checkActiveRunExists(repoRoot, 'HO-0204');
-    expect(result.ok).toBe(true);
-  });
-
-  it('passes when no run directory exists yet for the handoff', async () => {
-    const result = await checkActiveRunExists(repoRoot, 'HO-NONE');
-    expect(result.ok).toBe(true);
-  });
-});
-
-// ---------------------------------------------------------------------------
 // Start-gate poll (dispatch-background.ts)
+//
+// WK-0461 s3: the per-handoff active-run guard that used to live here is gone — the
+// work-item-level check (admission's `checkWorkItemChain`, via
+// `findActiveWorkItemRun`) covers every case it had. Its heartbeat/pid
+// liveness matrix now lives in tests/run-key.test.ts, against `isRunActive`
+// directly.
 // ---------------------------------------------------------------------------
 
 describe('pollDispatchStartGate (exact-path polling)', () => {
@@ -198,6 +127,9 @@ describe('pollDispatchStartGate (exact-path polling)', () => {
       expect(result.error).toBe('BACKGROUND_LAUNCH_FAILED');
       expect(result.message).toMatch(/timeout/i);
     }
+    // WK-0461 s3: a timeout only ever fires while the controller pid is still alive, so the
+    // handoff file this run started stays — controllerWasSpawned is true.
+    expect(controllerWasSpawned(result)).toBe(true);
   });
 
   it('fails fast (not a full timeout) when the controller pid is already dead', async () => {
@@ -208,6 +140,9 @@ describe('pollDispatchStartGate (exact-path polling)', () => {
       expect(result.error).toBe('BACKGROUND_LAUNCH_FAILED');
       expect(result.message).toMatch(/exited/i);
     }
+    // The controller process was spawned (it ran, then exited before the gate) — its handoff
+    // file stays too.
+    expect(controllerWasSpawned(result)).toBe(true);
   });
 });
 
@@ -362,10 +297,13 @@ describe('parseControllerArgv', () => {
 });
 
 describe('buildRunningState', () => {
-  it('produces the schema_version 2 running shape', () => {
+  it('produces the schema_version 2 running shape, carrying work_item/slice/mode', () => {
     const state = buildRunningState({
       runId: 'RUN-abc',
       handoffId: 'HO-0004',
+      workItem: 'WK-0123',
+      slice: 's1',
+      mode: 'implement',
       model: 'deepseek',
       pid: 1234,
       startedAt: '2026-09-07T00:00:00.000Z',
@@ -376,6 +314,9 @@ describe('buildRunningState', () => {
       schema_version: 2,
       run_id: 'RUN-abc',
       handoff_id: 'HO-0004',
+      work_item: 'WK-0123',
+      slice: 's1',
+      mode: 'implement',
       model: 'deepseek',
       status: 'running',
       pid: 1234,
@@ -692,6 +633,9 @@ describe('controller terminal state.json write (AC4 kill diagnostics)', () => {
     const runningState = buildRunningState({
       runId: 'RUN-wd1',
       handoffId: 'HO-0260',
+      workItem: 'WK-0260',
+      slice: 's1',
+      mode: 'implement',
       model: 'claude-sonnet-5',
       pid: 1234,
       startedAt,
@@ -736,6 +680,9 @@ describe('controller terminal state.json write (AC4 kill diagnostics)', () => {
     const runningState = buildRunningState({
       runId: 'RUN-wd2',
       handoffId: 'HO-0260',
+      workItem: 'WK-0260',
+      slice: 's1',
+      mode: 'implement',
       model: 'claude-sonnet-5',
       pid: 1234,
       startedAt,

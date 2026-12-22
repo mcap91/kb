@@ -1,5 +1,5 @@
 /**
- * WK-0295 / WK-0294 — the run-dir evidence channel (DEC-0047 A3.3, A4.1, A4.4).
+ * The run-dir evidence channel.
  * A derived code_review dispatched through the real runDispatch() gets the
  * implement response and the host validation evidence JSON copied into its
  * own run dir, and the worker's actual jail (the plan runDispatch built) can
@@ -7,7 +7,7 @@
  * names both copies and says execution is out of scope. Only the worker
  * process is replaced: the mocked spawnIsolated swaps the worker command for
  * `cat` and runs the REAL spawnIsolated against the real bwrap plan.
- * Temp dirs only (WK-0043); skips loudly without a working bwrap.
+ * Temp dirs only; skips loudly without a working bwrap.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
@@ -56,7 +56,7 @@ function probeBwrapFunctional(): boolean {
 
 const BWRAP_FUNCTIONAL = probeBwrapFunctional();
 if (!BWRAP_FUNCTIONAL) {
-  console.warn('SKIPPED: "review evidence run-dir channel (WK-0295)" requires a working bwrap.');
+  console.warn('SKIPPED: "review evidence run-dir channel" requires a working bwrap.');
 }
 
 const realSpawnIsolated = spawnIsolatedModule.spawnIsolated;
@@ -82,13 +82,17 @@ const REVIEW = 'HO-9296';
 const IMPL_RUN = 'RUN-00000000-0000-4000-8000-000000000001';
 const RESPONSE_MARKER = 'IMPLEMENT-RESPONSE-BODY-9295';
 
-const REVIEW_HO = `---
+/** `reviewed_sha` is the implement delivery commit's own sha: stageReviewEvidence now resolves
+ * the implement handoff from its subject (`dispatch: <id>`), never from `base_ref`. */
+function reviewHo(deliverySha: string): string {
+  return `---
 id: ${REVIEW}
 title: Code review fixture
 mode: code_review
 write_scope: []
 base_ref: dispatch/${IMPL}
 reviewed_run: "${IMPL_RUN}"
+reviewed_sha: "${deliverySha}"
 web: false
 credentials: []
 data_mounts: []
@@ -102,6 +106,7 @@ status: draft
 ## Task
 Review the delivery.
 `;
+}
 
 /** `wiki/.dispatch/` tables a test may override; the default is the pi-family content the existing tests use. */
 interface RegistryOverride {
@@ -118,7 +123,7 @@ async function setupRepo(shape: 'tracked' | 'nested-private', registry?: Registr
   commitAll(repo, 'init');
   git(repo, 'checkout', '-q', '-b', `dispatch/${IMPL}`);
   await writeFile(join(repo, 'feature.ts'), 'export const f = 1;\n');
-  commitAll(repo, 'delivery');
+  commitAll(repo, `dispatch: ${IMPL}`);
   const deliverySha = git(repo, 'rev-parse', 'HEAD');
   git(repo, 'checkout', '-q', '-');
 
@@ -140,7 +145,7 @@ async function setupRepo(shape: 'tracked' | 'nested-private', registry?: Registr
   await writeHostConfig({ backends: Object.fromEntries(Object.keys(backends).map((name) => [name, null])) });
   // The response lands on main after the delivery branch was cut — invisible to a base_ref clone.
   await writeFile(join(wiki, 'handoffs', `${IMPL}.response.md`), `---\nhandoff_id: ${IMPL}\n---\n\n${RESPONSE_MARKER}\n`);
-  await writeFile(join(wiki, 'handoffs', `${REVIEW}.md`), REVIEW_HO);
+  await writeFile(join(wiki, 'handoffs', `${REVIEW}.md`), reviewHo(deliverySha));
   if (shape === 'tracked') {
     commitAll(repo, 'wiki records');
   } else {
@@ -176,7 +181,7 @@ function withCommand(plan: BwrapPlan, command: string[]): BwrapPlan {
 }
 
 describe.skipIf(!BWRAP_FUNCTIONAL).each(['tracked', 'nested-private'] as const)(
-  'derived review run-dir evidence channel — %s wiki (WK-0295)',
+  'derived review run-dir evidence channel — %s wiki',
   (shape) => {
     let repo: string | undefined;
 
@@ -239,10 +244,11 @@ describe.skipIf(!BWRAP_FUNCTIONAL).each(['tracked', 'nested-private'] as const)(
     // Why: fail closed — a derived review must not dispatch without the facts its derivation promised.
     it('refuses to stage when the host evidence is gone', async () => {
       repo = await setupRepo(shape);
+      const deliverySha = git(repo, 'rev-parse', `dispatch/${IMPL}`);
       await rm(join(repo, '.agent-runs', 'runs', IMPL, IMPL_RUN, 'validation-evidence.json'));
       const staged = await stageReviewEvidence({
         dir: repo,
-        handoff: { mode: 'code_review', base_ref: `dispatch/${IMPL}`, reviewed_run: IMPL_RUN },
+        handoff: { mode: 'code_review', base_ref: `dispatch/${IMPL}`, reviewed_run: IMPL_RUN, reviewed_sha: deliverySha },
         runDir: await mkdtemp(join(tmpdir(), 'kb-review-run-')),
       });
       expect(staged.ok).toBe(false);
@@ -252,16 +258,36 @@ describe.skipIf(!BWRAP_FUNCTIONAL).each(['tracked', 'nested-private'] as const)(
 
     it('refuses to stage a malformed evidence file and names the next step', async () => {
       repo = await setupRepo(shape);
+      const deliverySha = git(repo, 'rev-parse', `dispatch/${IMPL}`);
       await writeFile(join(repo, '.agent-runs', 'runs', IMPL, IMPL_RUN, 'validation-evidence.json'), '{ not json');
       const staged = await stageReviewEvidence({
         dir: repo,
-        handoff: { mode: 'code_review', base_ref: `dispatch/${IMPL}`, reviewed_run: IMPL_RUN },
+        handoff: { mode: 'code_review', base_ref: `dispatch/${IMPL}`, reviewed_run: IMPL_RUN, reviewed_sha: deliverySha },
         runDir: await mkdtemp(join(tmpdir(), 'kb-review-run-')),
       });
       expect(staged.ok).toBe(false);
       if (staged.ok) return;
       expect(staged.message).toContain('Malformed validation evidence');
       expect(staged.message).toContain(`run dispatch (work_item and mode: code_review) again for ${IMPL}`);
+    });
+
+    // stageReviewEvidence resolves the implement handoff from the subject of the
+    // reviewed_sha commit, never from base_ref — it must still find the right evidence when
+    // base_ref names no handoff at all (e.g. the next slice, which moves delivery onto one branch
+    // per work item, so base_ref no longer carries the implement id).
+    it('finds the implement handoff from the reviewed_sha commit, even when base_ref names no handoff', async () => {
+      repo = await setupRepo(shape);
+      const deliverySha = git(repo, 'rev-parse', `dispatch/${IMPL}`);
+      const staged = await stageReviewEvidence({
+        dir: repo,
+        handoff: { mode: 'code_review', base_ref: null, reviewed_run: IMPL_RUN, reviewed_sha: deliverySha },
+        runDir: await mkdtemp(join(tmpdir(), 'kb-review-run-')),
+      });
+      expect(staged.ok).toBe(true);
+      if (!staged.ok) return;
+      expect(staged.data).not.toBeNull();
+      const evidence = JSON.parse(await readFile(staged.data!.evidencePath, 'utf8'));
+      expect(evidence.handoff_id).toBe(IMPL);
     });
   },
 );

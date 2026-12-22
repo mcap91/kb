@@ -42,21 +42,19 @@ reading list, the repository's `implement` standing docs and the work item's `do
 the row title and `mode` to `implement`; `work_item` and `slice` are recorded. A fix-up of the slice
 carries the same list, built the same way.
 
-For a slice that is not a fix-up, `dispatch` finds the work item's chain head itself: among
-unmerged `dispatch/` branches whose handoff is `mode: implement` and whose `work_item` matches, the one
-branch that contains every other such branch's commit. It sets `base_ref` to `dispatch/<that head's id>`
-when one exists, or no `base_ref` when the work item has no unmerged delivery; a caller-given `base_ref`
-is accepted only when it equals that value, and refused `INVALID_HANDOFF` otherwise. It then refuses
-`SLICE_NOT_READY` in six cases: `dependency_undelivered`, when a `depends_on` row of the slice has no
-delivery in the chain (or a `depends_on` cycle); `already_delivered`, when the requested row is already
-delivered — by a chain member, or by a delivery merged into `HEAD` — naming the delivering handoff;
-`head_not_green`, when the chain head's last delivery's host validation did not pass; `no_head_evidence`,
-when this machine holds no delivered run of the head or its evidence cannot be produced; `two_chain_heads`,
-when two unmerged branches of the work item do not contain each other (keep one
-attempt and move each other chain end out of the chain with `abandon-delivery`, one end at a time, then
-retry); and `conflicts_with_head`, when a trial merge of the chain head with `HEAD` conflicts, naming
-every conflicted path and the way out through `abandon-delivery`. A row counts as
-delivered by a delivery — in the chain or already
+A work item builds on one branch, `dispatch/<work item>`. For a slice that is not a fix-up, `dispatch`
+finds that branch itself: when it exists and is unmerged with `HEAD`, it is the chain end; a branch
+whose commits are all reachable from `HEAD` counts as no branch. It sets `base_ref` to
+`dispatch/<work item>` when a chain end exists, or no `base_ref` when the work item has no unmerged
+delivery; a caller-given `base_ref` is accepted only when it equals that value, and refused
+`INVALID_HANDOFF` otherwise. It then refuses `SLICE_NOT_READY` in five cases: `dependency_undelivered`,
+when a `depends_on` row of the slice has no delivery in the chain (or a `depends_on` cycle);
+`already_delivered`, when the requested row is already delivered — by a chain member, or by a delivery
+merged into `HEAD` — naming the delivering handoff; `head_not_green`, when the chain head's last
+delivery's host validation did not pass; `no_head_evidence`, when this machine holds no delivered run of
+the head or its evidence cannot be produced; and `conflicts_with_head`, when a trial merge of the chain
+end with `HEAD` conflicts, naming every conflicted path and the way out through `abandon-delivery`. A row
+counts as delivered by a delivery — in the chain or already
 merged into `HEAD` — never by its own status cell; a row with a closed status is not required. A
 chain-head lookup outside a
 git repository, or one that otherwise cannot run, refuses `LOOKUP_FAILED`. The head's host validation
@@ -65,9 +63,9 @@ is never run again, with one exception: a stored red whose failed steps all time
 the code) is run again once, the same way as when no stored result exists, and the new result decides the
 call; a refusal for a head that times out again names the timeout, never a fix-up. It is produced once, the
 same way, when no such stored result exists. A fix-up call
-(`fixup_context` given) runs its own chain checks instead: it finds the work item's chain head the same
+(`fixup_context` given) runs its own chain checks instead: it finds the work item's chain end the same
 way, refuses `INVALID_HANDOFF` when the work item has no unmerged delivery or when `base_ref` does not
-equal `dispatch/<that head's id>` (naming the chain end), then walks the chain and refuses `FIXUP_LIMIT`
+equal `dispatch/<work item>` (naming the chain end), then walks the chain and refuses `FIXUP_LIMIT`
 when it already holds `MAX_FIXUPS_PER_CHAIN` (three) fix-ups, naming each of them and the limit, then
 runs the same trial merge of the chain end with `HEAD` and refuses `SLICE_NOT_READY` with
 `conflicts_with_head` on a conflict, exactly as the later-slice path does.
@@ -100,16 +98,19 @@ passes: the jail, host validation, a code review, a judgment per finding, the fi
 `merge-delivery`. Every refusal writing that row can give is given here too — `MISSING_FIELD` when the
 table has several rows and no `slice` is given, listing the row ids; `SLICE_NOT_READY` when the row is
 already delivered. A refusal after the handoff is written (an unknown model, `ACTIVE_RUN_EXISTS`, an
-admission refusal) removes the file; `allocate` can hand the handoff id it used out again. A job-only field (`title`,
+admission refusal), before a controller was spawned, removes the file; `allocate` can hand the handoff id
+it used out again. Once a controller was spawned, the file stays instead, as the record of that run,
+whatever the start gate says — the refusal names the handoff id and the run id and says the run may
+still be live (`status`, `stop-run`). A job-only field (`title`,
 `acceptance`, `validation`, `objective`, `context`, `constraints`, `expected_output`, `read_first`)
 given on `work_item` or `mode: code_review` is refused `INVALID_HANDOFF`, naming every one given.
 
 `work_item` with `fixup_context` is a fix-up of the work item's last unmerged delivery instead of a new slice
-build: `dispatch` finds the `base_ref` it repairs itself (the work item's chain end,
-`findWorkItemChainHead`) and never takes it as an input; a work item with no unmerged delivery is
+build: `dispatch` finds the `base_ref` it repairs itself (the work item's one branch,
+`dispatch/<work item>`) and never takes it as an input; a work item with no unmerged delivery is
 refused `INVALID_HANDOFF`, the message saying it has no unmerged delivery to fix. Every other fix-up
 refusal comes from the same slice-writing path, with the same code — `FIXUP_LIMIT`; `SLICE_NOT_READY`,
-including `conflicts_with_head` and `two_chain_heads`; `MISSING_FIELD` when the table has several rows
+including `conflicts_with_head`; `MISSING_FIELD` when the table has several rows
 and no `slice` is given. `fixup_context` without `work_item` is refused `INVALID_HANDOFF`, naming both; a blank
 `fixup_context` is refused `MISSING_FIELD`, naming it. Grants (`credentials`, `web`, `runtime_envs`,
 `data_mounts`, `export_mounts`, `worker_timeout_seconds`) follow one rule for a fix-up: one given here, even empty
@@ -118,14 +119,13 @@ or false, replaces the copied value whole; one omitted is copied from the handof
 repairs when omitted, and a slice build (no `fixup_context`) takes it directly.
 
 `work_item` with `mode: code_review` starts a code review of the work item's own chain end instead of a slice or
-fix-up build: `dispatch` finds the chain end itself (`findWorkItemChainHead`), derives the review handoff
-for it, then starts that run in the same call — one call where writing the review and starting it took
-two before this slice. The whole-chain/fix-up split, the range, the evidence, and the
-`SLICES_UNDELIVERED`, `SLICE_NOT_READY` (`conflicts_with_head`), and already-covered-head refusals all
-stay the review derivation's own, with the same codes; the chain-end lookup and the launch are the only
-parts `dispatch` adds. A work item with no unmerged delivery at all is refused `BAD_RECORD`, naming the
-work item and saying it has nothing unmerged to review, and writes no file; two chain ends come back as
-`findWorkItemChainHead`'s own `SLICE_NOT_READY` refusal with `detail.reason` `two_chain_heads`. The call
+fix-up build: `dispatch` finds the chain end itself (the work item's one branch, `dispatch/<work item>`),
+derives the review handoff for it, then starts that run in the same call — one call where writing the
+review and starting it took two before this slice. The whole-chain/fix-up split, the range, the evidence,
+and the `SLICES_UNDELIVERED`, `SLICE_NOT_READY` (`conflicts_with_head`), and already-covered-head
+refusals all stay the review derivation's own, with the same codes; the chain-end lookup and the launch
+are the only parts `dispatch` adds. A work item with no unmerged delivery at all is refused `BAD_RECORD`,
+naming the work item and saying it has nothing unmerged to review, and writes no file. The call
 waits for its own validation run — reusing the delivery's stored passing evidence, or running the
 registered commands when none matches, bounded by the registry's own limits (the setup's and each
 command's `timeout_ms` in `wiki/.dispatch/validation.json`) — before the review handoff is written and
@@ -133,8 +133,9 @@ its run started; the reviewer starts whether that evidence is green or red. `mod
 other inputs are `work_item`, `model`, `backend`, `effort`, `preflight` and `verbose`: `slice`, `fixup_context`,
 `vars`, or any grant given with it is refused `INVALID_HANDOFF`, naming every one given, because a
 review's envelope comes from the implement handoff it reviews, never from this call. No `work_item` is refused
-`MISSING_FIELD`, naming `work_item`. A refusal after the review handoff is written removes it, the same as any
-other form; a second call writes a new review handoff.
+`MISSING_FIELD`, naming `work_item`. A refusal after the review handoff is written, before a controller
+was spawned, removes it, the same as any other form (once a controller was spawned, the file stays
+instead, as that run's own record); a second call writes a new review handoff.
 
 A job `mode` (`redteam`, `research` or `explore_code`) writes the handoff for the same `title`,
 `acceptance`, `validation` and optional fields (`objective`, `context`, `constraints`, `expected_output`,
@@ -143,8 +144,9 @@ A job `mode` (`redteam`, `research` or `explore_code`) writes the handoff for th
 work item, if any, with `work_item`. A job `mode` missing `title`, `acceptance` or
 `validation` is refused `MISSING_FIELD`, naming the missing inputs; every other refusal admission gives
 for it (for example `ENVELOPE_EXCEEDS_MODE` for `web: true` on `explore_code`, or for `runtime_envs`) is
-given here too, with the same code. A refusal after the write removes the handoff file, as for every
-other form.
+given here too, with the same code. A refusal after the write, before a controller was spawned,
+removes the handoff file, as for every other form; once a controller was spawned, the file stays
+instead, as that run's own record.
 
 Every successful `dispatch` result carries `handoffRelativePath`, the repository-relative path of the
 handoff the run uses, and `writeScope`, the write scope written into it — except a `mode: code_review`
@@ -184,10 +186,11 @@ each finding is fixed with such a test, and each changed assertion is listed old
 The findings section does not widen the write scope or grant any other authority. A fix-up that must
 touch a file outside the row needs the row widened first.
 
-A fix-up's `base_ref` always matches `dispatch/HO-NNNN`, the work item's chain end; `dispatch` reads that
-id's `wiki/handoffs/HO-NNNN.md` from the working tree and copies `runtime_envs`, `vars`, `data_mounts`,
-`export_mounts`, `credentials`, `web` and `worker_timeout_seconds` from it, field by field, for every one of those
-seven fields the fix-up call leaves unset. A field the call does give — including `[]` or `false` — is
+A fix-up's `base_ref` always matches `dispatch/<work item>`, the work item's one branch; `dispatch` reads
+the newest delivery's handoff on that branch (`wiki/handoffs/<its id>.md`) from the working tree and
+copies `runtime_envs`, `vars`, `data_mounts`, `export_mounts`, `credentials`, `web` and
+`worker_timeout_seconds` from it, field by field, for every one of those seven fields the fix-up call
+leaves unset. A field the call does give — including `[]` or `false` — is
 written whole instead, never merged with the original's value. A chain end of the wrong shape, or naming
 a handoff file that does not exist or fails to parse, is refused before any id is allocated or file
 written. This copy happens when the fix-up's handoff is written, not again; it re-runs no admission
@@ -237,7 +240,7 @@ Five mode ceilings (DEC-0007 D4); a handoff may narrow a ceiling, never widen it
 
 | Mode | `write_scope` | `web` | Delivers a commit? |
 |------|---------------|-------|---------------------|
-| `implement` | required, non-empty | opt-in | yes — scope-checked commit onto `dispatch/HO-XXXX` |
+| `implement` | required, non-empty | opt-in | yes — scope-checked commit onto `dispatch/<work item>` |
 | `code_review` | must be empty | never | no — response only |
 | `redteam` | must be empty | never | no — response only |
 | `research` | must be empty | opt-in | no — response only; never emits the recovery block (prose only) |
@@ -280,12 +283,12 @@ here is a persisted review state — it all re-runs, every time, against the liv
 | An HO carrying `reviewed_sha`: the commit it would clone (`base_ref`, else HEAD) is that sha — a derived review runs only against the head it was derived for | `REVIEWED_SHA_MISMATCH` |
 | Fresh-HEAD HOs: declared paths haven't changed since `base_sha`/`base_wiki_sha` | `BASE_DRIFT` (see below) |
 
-One work item builds on one chain: an `implement` handoff's `base_ref` (excluding its own branch, when it
-is re-dispatched) must equal `dispatch/<id>` of the work item's current chain head, or carry no `base_ref`
+One work item builds on one chain, one branch, `dispatch/<work item>`: an `implement` handoff's
+`base_ref` must equal that branch when it is unmerged with `HEAD`, or carry no `base_ref`
 when the work item has no unmerged delivery, else it refuses `SLICE_NOT_READY` with `detail.reason`
 `not_on_chain_end`, naming the declared `base_ref` and the expected chain end; and no other `implement`
 handoff of the same work item may have an active run (a fresh heartbeat or a live pid), else it refuses
-`ACTIVE_RUN_EXISTS` naming that handoff and run. Giving a work item two unmerged chain ends, or two
+`ACTIVE_RUN_EXISTS` naming that handoff and run. A handoff built on a stale chain end, or two
 implement handoffs running at once, is exactly what these two checks close. Right after that chain-end
 check, any handoff with a non-empty `base_ref` and a `work_item` — a chained implement handoff, a fix-up, or
 or a `code_review` handoff — gets a trial merge of `base_ref` with `HEAD`, refusing
@@ -769,7 +772,7 @@ with commit subject `salvage: <handoff id> <run id>`. `state.json` carries `salv
 `saved`, `no_delta`, `refused_out_of_scope`, `secret_in_diff`, `skipped_advisory` — a non-`implement`
 handoff grants no write authority to salvage in the first place — or `failed`) and `salvage_branch`
 (the branch name when `saved`, `null` otherwise); the kill message's trailing sentence names the same
-outcome. A salvage branch never merges: `merge-delivery` merges only `dispatch/<handoff id>`, a
+outcome. A salvage branch never merges: `merge-delivery` merges only `dispatch/<work item>`, a
 dispatch chain whose branch carries a `salvage:` commit is refused the same way a hand edit is, and
 admission's `base_ref` gate refuses anything that doesn't start with `dispatch/` — a salvage branch
 included. It is kept on the mother repo until an operator deletes it (`git branch -D
@@ -798,7 +801,7 @@ recovers it. Candidates are every OTHER run directory under `.agent-runs/runs/<h
 kept clone directory still exists, oldest `state.json` `started_at` first (a run with no readable
 `started_at` last); a run still active by the same liveness rule `ACTIVE_RUN_EXISTS` uses, a run whose
 `state.json` reads `worker_exit_confirmed: false` (a process may still be writing to it), a `delivered`
-run, and a run whose kept clone's `HEAD` is the parent of an existing `dispatch/<handoff id>` (a
+run, and a run whose kept clone's `HEAD` is the parent of an existing `dispatch/<work item>` (a
 delivery on that base supersedes it) are all skipped outright — no salvage, no removal, nothing
 written; the 24h orphan sweep removes the clone instead. A kept clone whose `state.json` is missing or
 does not parse is skipped the same way, since none of the rules above can be read for it. Everything
@@ -852,16 +855,16 @@ are still keyed by handoff id; upgrade when one branch per work item is built, w
 lookup and the salvage branch family). It lists `refs/heads/salvage/` once, same
 ordering, and considers a candidate only when its own handoff parses, is `mode: implement`, names the
 same work item and slice, and has the same blankness of `fixup_context` as the handoff being run — a
-fix-up's salvage is never resumed into a slice run, nor the reverse. A candidate is skipped, newest
-first, for the first of these that applies: its handoff has an unmerged `dispatch/<id>` branch (a
-delivery already exists); its handoff's delivery was abandoned (an `abandoned/<id>/` branch exists
-instead); its parent is not the admission `base_sha`; or its changes fail the same write_scope check
-above — a candidate that fails the write_scope check is skipped, not refused, so a later handoff's
+fix-up's salvage is never resumed into a slice run, nor the reverse. One branch per work item means
+neither of the two branches a cross-handoff candidate used to be skipped for (its own unmerged delivery
+branch, an abandoned-delivery branch) is made any more: a candidate is skipped, newest first, only when
+its parent is not the admission `base_sha`, or its changes fail the same write_scope check above — a
+candidate that fails the write_scope check is skipped, not refused, so a later handoff's
 narrowed scope never blocks a resume from an earlier one. A delivery that has already merged has no
-branch left (`merge-delivery` deletes it), so for that handoff's salvage the parent test is the only
-guard. The chosen candidate restores exactly as any other matched salvage does. Every salvage this
+branch left (`merge-delivery` deletes it), so for every handoff's salvage the parent test is the only
+guard, exactly as it already is for a merged handoff. The chosen candidate restores exactly as any other matched salvage does. Every salvage this
 lookup passed over, of the handoff itself or of another handoff of the same work item and slice, is
-named with its reason (the four above, or, for a branch whose handoff could not be parsed at all, one
+named with its reason (the two above, or, for a branch whose handoff could not be parsed at all, one
 count line rather than a name) in the response doc's `## Skipped Salvage` section and in the details
 of a 6c refusal — which still fires only for the handoff's own out-of-scope salvage, never for a
 cross-handoff candidate.
@@ -1000,7 +1003,10 @@ the failure.
 
 **Land.** A clean tree is committed with `commit-tree TREE -p base_sha` and a pinned identity
 (`kb-dispatch <dispatch@kb.local>`), then pushed with compare-and-swap semantics onto
-`refs/heads/dispatch/<handoff_id>`. The land script prints exactly one token — `DELIVERED:<sha>`,
+`refs/heads/dispatch/<work item>` — the one branch of the implement handoff's work item; the first
+land creates it, a later one advances it from the tip the run was cut from, and a branch whose
+commits are all reachable from `HEAD` is replaced rather than extended. The land script prints
+exactly one token — `DELIVERED:<sha>`,
 `IDEMPOTENT`, or `CONFLICT:<tree>`. The same tree from the same base is an idempotent no-op; a different
 tree from the same base is a structured `conflict`, never a clobber. Land runs under the same 900 s
 per-step limit as every other delivery step; a step the limit stops fails `DELIVERY_FAILED` with `Land
@@ -1012,12 +1018,12 @@ run with `DELIVERY_FAILED` rather than truncating or committing.
 
 | Outcome | Meaning |
 |---------|---------|
-| `delivered` | Landed onto `dispatch/HO-XXXX`; branch + commit + changed files reported |
+| `delivered` | Landed onto `dispatch/<work item>`; branch + commit + changed files reported |
 | `no_delta` | Worker ran but produced no tree change |
 | `no_changes` | Advisory mode (nothing to deliver), or an idempotent re-delivery |
 | `refused_out_of_scope` | A changed path fell outside `write_scope`, or any path is a gitlink (embedded repo); diff quarantined to the run dir |
 | `secret_in_diff` | A granted credential's value appeared in a staged blob or change-named path; diff quarantined |
-| `conflict` | `dispatch/HO-XXXX` already carries a different tree from the same base |
+| `conflict` | `dispatch/<work item>` already carries a different tree from the same base |
 
 Advisory modes (`code_review`/`redteam`/`research`) never reach this gate at all — their §-envelope
 grants no write authority. The pipeline still runs the same stage script for them, but with an **empty
@@ -1181,7 +1187,7 @@ What the controller's SIGTERM handler does depends on whether the worker had alr
   tunnel forwarder and scrubs the run dir's forwarder files, both bounded by a 15 s cleanup cap. Because
   the state flips before the scrub finishes, wait for the controller process to exit before reading the run
   dir — a still-running controller may still be rewriting those files. A delivery that lands before the
-  controller exits can leave a `dispatch/<handoff id>` branch while `state.json` still says `cancelled`
+  controller exits can leave a `dispatch/<work item>` branch while `state.json` still says `cancelled`
   (the cancel handler's own write wins the race); the clone in that case stays, named in `kept_clone`, until
   the next dispatch of the handoff recovers it, or the 24 h orphan sweep removes it.
 
@@ -1202,14 +1208,17 @@ delivery (see "Host Validation Evidence" below; it reuses the evidence the deliv
 delivery branch, `reviewed_sha` stamped to the delivery branch head that was validated, and a
 `### Host Validation Evidence` section rendered from the evidence JSON into the HO's Context.
 
-**Chain.** The reviewed chain is every commit in `HEAD..dispatch/<implement_id>`
-in the mother checkout — exactly the range `merge-delivery` ships. Each commit must have exactly one
+**Chain.** `dispatch` with `mode: code_review` takes the work item, not a handoff id: the reviewed chain
+is every commit in `HEAD..dispatch/<work item>` in the mother checkout — exactly the range
+`merge-delivery` ships. No branch for the work item (or one whose commits are all reachable from
+`HEAD`, which counts as none) refuses `BAD_RECORD`, naming the work item and saying it has nothing
+unmerged to review. Each commit must have exactly one
 parent (else `BAD_RECORD` naming the commit, "merge commit") and the subject `dispatch: HO-XXXX` (else
 `BAD_RECORD` naming the commit and its subject); its named `wiki/handoffs/HO-XXXX.md` is read live from
 disk (never from the commit's own git tree — DEC-0039) and must parse with `mode: implement` (else
-`BAD_RECORD` naming the commit, the HO, and its mode). The newest commit in the range must be the
-implement HO's own delivery, or derivation refuses `BAD_RECORD`. An empty range (the delivery branch is
-already merged) refuses `BAD_RECORD`. A member already reachable from `HEAD` is excluded by the range
+`BAD_RECORD` naming the commit, the HO, and its mode). The newest commit's own handoff id is the head the
+review is derived for; one branch per work item means there is no longer a separate id to check it
+against. A member already reachable from `HEAD` is excluded by the range
 itself. The chain is computed against `HEAD` at derive time, so the merge target the Objective names is
 `HEAD`'s branch at that moment.
 
@@ -1299,7 +1308,7 @@ sha is not an ancestor of the head, or is not a commit in the repository, is ign
   longer than any backtick run inside the text (`(none recorded)` when it has none). One fixed sentence
   above the fences says the text was written by the orchestrator and is not evidence. Stamps
   (`reviewed_run`, `reviewed_sha` = the head), the Host Validation Evidence, the copied fields and
-  `base_ref: dispatch/<head>` are as for a whole-chain review.
+  `base_ref: dispatch/<work item>` are as for a whole-chain review.
 
 `DeriveReviewResult` reports `kind` (`whole_chain` or `fixup`), the `range` covered, and for a fix-up the
 `earlierReviewId`. `merge-delivery` still requires one judgment per finding of every review on the chain.
@@ -1470,19 +1479,27 @@ belong to the reviewer only: the merge gate never reads them.
 
 ### `merge-delivery`
 
-Merges the chain head `dispatch/<handoff_id>` into the current branch. A fix-up delivery builds on the
-branch it fixes, so the head's history carries every earlier member (`HEAD..dispatch/<handoff_id>`, the
-same chain a `mode: code_review` dispatch walks). After the merge it deletes the head's branch and each other member's
-branch that git confirms is fully merged (`git branch -d`, never forced). Local only — no remote push.
+Takes `work_item` (shape `WK-####`), never `handoff_id`. Finds the work item's chain end itself
+(the same one branch per work item a `mode: code_review` dispatch uses) and merges that branch
+(`dispatch/<work item>`) into the current branch. Every slice and every fix-up lands as its own commit
+on that one branch, so its history carries every earlier member (`HEAD..dispatch/<work item>`, the same
+chain a `mode: code_review` dispatch walks). After the merge it deletes that one branch, now that it is
+fully merged (`git branch -d`, never forced). Local only — no remote
+push. A work item with no unmerged delivery refuses `BAD_RECORD`, naming the work item; an id of the wrong
+shape refuses `MISSING_FIELD`. While an implement run of the work item is active (`findActiveWorkItemRun`),
+the merge refuses `ACTIVE_RUN_EXISTS`, naming the run and its handoff, before anything else is checked.
 
 Trust boundary: a chain commit is recognised as a dispatch delivery by its commit subject and its
 handoff's mode, not by a recorded run sha, so write access to the repository is trusted.
 
 Preconditions (checked in order, fail-closed):
-1. Delivery branch exists. This is checked before the review lookup, because the chain is read from
-   it.
-2. Review evidence: the governing review is the newest finished `code_review` HO whose `base_ref` is
-   `dispatch/<id>` for any member of the chain, the head included. A fix-up delivery on top of a
+1. The work item resolves to its one branch, `dispatch/<work item>`, unmerged with `HEAD`.
+   This is checked before the review lookup, because the chain is read from it. No implement run
+   of the work item may be active.
+2. Review evidence: the governing review is the newest finished `code_review` HO whose `reviewed_sha` is
+   a commit of `HEAD..dispatch/<work item>` (the head included). A review with no `reviewed_sha`, or
+   whose `reviewed_sha` is reachable from `HEAD` (an earlier, merged round of the same work item), counts
+   for no chain. A fix-up delivery on top of a
    reviewed delivery needs no new review. A new slice on top of a reviewed delivery does (precondition 4).
    A review is finished when its response doc exists, records a run
    that completed (`outcome: delivered`), and holds a valid block or a non-empty report. A review that
@@ -1492,8 +1509,8 @@ Preconditions (checked in order, fail-closed):
    with its state (`no response doc`, `run did not complete: <outcome>`, `no evidence stamps` or `empty
    report`) and the next step: dispatch it, or call `dispatch` with `mode: code_review` to derive a new
    one. A review handoff file that cannot
-   be read or parsed and names a chain branch as its `base_ref` refuses, naming the file and the
-   problem: a hidden review must not change which review governs. Evidence is read from the governing
+   be read or parsed and whose frontmatter's `reviewed_sha` is a commit of the chain refuses, naming the
+   file and the problem: a hidden review must not change which review governs. Evidence is read from the governing
    doc's frontmatter — `recovery_outcome`, `recovery_valid`, `worker_report_chars` (see "Capture and
    Provenance") — never by re-parsing the rendered `## Worker Report` markdown. Review is prose-first.
    `recovery_valid: true` merges with `verdict: structured` whatever the outcome: a review advises and
@@ -1506,7 +1523,7 @@ Preconditions (checked in order, fail-closed):
    handoff in the chain. Any other commit — a hand edit, a merge, a commit outside the chain — refuses,
    naming the commit sha and subject; derive a review for the new head. No override applies, because
    that code was never reviewed. A review with no `reviewed_sha` skips this check and refuses at step 7.
-4. Chain walk: every commit in `HEAD..dispatch/<handoff_id>` is a delivery of an implement handoff.
+4. Chain walk: every commit in `HEAD..dispatch/<work item>` is a delivery of an implement handoff.
    Only a fix-up may follow the governing review: once the review carries a `reviewed_sha`, every
    chain member after it must carry a non-blank `fixup_context` — `dispatch` writes that field
    only for a fix-up. A new slice after the review refuses `ADMISSION_FAILED`, naming the commit, its
@@ -1548,8 +1565,8 @@ Preconditions (checked in order, fail-closed):
    these, and only these — including `NO_VALIDATION_REGISTRY`. The reviewer's copy of the evidence is
    never read. The refusal names the next step by what the
    baseline shows. A red result whose base commit passes the same commands says the delivery introduced
-   the failure; the step is a fix-up handoff with `base_ref: dispatch/<id>`, then `merge-delivery` on
-   the fix-up handoff. A red result that also fails on the base commit, or whose baseline did not run,
+   the failure; the step is `dispatch` with `work_item`, `slice` and `fixup_context`, then
+   `merge-delivery` with `work_item`. A red result that also fails on the base commit, or whose baseline did not run,
    says the failure is not specific to the delivery, keeps the jail hermeticity sentence, and names the
    step: fix the test's host dependency or the base, then call `merge-delivery` again. A red result whose
    failed steps all timed out names them as timed out, with the limit, the host's load average and its
@@ -1573,8 +1590,9 @@ Preconditions (checked in order, fail-closed):
    result and runs the same registered setup and commands on it in the same jail. A red merge result
    refuses before any record is committed and before main moves. The refusal names the failing steps and
    the tree, and names the next step by what the same commands do on main's head: when main's head
-   passes, dispatch a fix-up handoff with `base_ref: dispatch/<id>` whose `fixup_context` names the
-   failing steps and main's commits since the merge-base, or report to the operator when the fix belongs
+   passes, `dispatch` with `work_item`, `slice` and `fixup_context` naming the
+   failing steps and main's commits since the merge-base, then `merge-delivery` with `work_item`; or
+   report to the operator when the fix belongs
    on main; when main's head also fails, report to the operator. An override clears a red merge result,
    or one that could not be produced, like any other problem of this step. When an override clears a
    problem of the head's own evidence, the merge result is not run. A fast-forward runs nothing more: the
@@ -1609,8 +1627,8 @@ from these cells either way.
 **Judgments.** Judgments cover `code_review` findings only; `redteam` handoffs are not judged at merge.
 Which judgment a finding gets follows the judgment rule in the orchestrator role; the gate here checks
 only that each finding has a judgment.
-The findings to judge are the findings of every finished `code_review` on the chain (its `base_ref` is a
-chain member's branch) whose response has a valid structured block. Deriving another review hides
+The findings to judge are the findings of every finished `code_review` on the chain (its `reviewed_sha`
+is a commit of `HEAD..dispatch/<work item>`) whose response has a valid structured block. Deriving another review hides
 nothing: the findings of every finished review still need judgments. Capture stamps them
 into the response frontmatter as `recovery_findings`, a one-line JSON array of `{id, title, severity,
 blocking}`; a malformed value, including one that lists an id twice, refuses. A review with no response
@@ -1622,8 +1640,8 @@ doc, a run that did not complete, an empty report, or no valid block adds no fin
   least one implement delivery of the chain after it. If the sha is not on the branch or not a commit in the repository (the branch was
   reset or delivered again, or the stamp was edited), or if the review carries no `reviewed_sha`, start a new
   review of the chain, then judge the finding `dismiss`, naming that review in the reason. If no delivery
-  follows, dispatch a fix-up with `base_ref: dispatch/<handoff_id>`, or judge the finding `dismiss` only when
-  a read of the code refutes it, with that read as the reason.
+  follows, `dispatch` with `work_item`, `slice` and `fixup_context`, then `merge-delivery` with `work_item`,
+  or judge the finding `dismiss` only when a read of the code refutes it, with that read as the reason.
 - The merge refuses, with nothing committed, when a finding has no judgment (the message lists each as
   `<review id>/<finding id> [<severity>] <title>`), when a judgment names an unknown review or finding or
   repeats one, or when a rule above fails. A judgment passed when no review has findings is an unknown
@@ -1666,20 +1684,17 @@ evidence passed, `override` when an override cleared step 7.
 
 ### `abandon-delivery`
 
-Moves an unmerged implement delivery branch (`dispatch/<id>`) out of its work item's chain by renaming
-it to `abandoned/<id>/<full commit sha>`, never deleting a commit: a handoff abandoned again after a new
-delivery gets a new name, since the sha differs. It is the way out of a `SLICE_NOT_READY` /
-`two_chain_heads` refusal (abandon each extra chain end, one at a time), of a `SLICE_NOT_READY` /
-`conflicts_with_head` refusal (abandon the chain end, one end at a time, then build its slices again from
-`HEAD`), and of a chain the operator gives
-up on. It refuses, in order: a bad `handoff_id` (`MISSING_FIELD`); a handoff that does not parse or is not
-`mode: implement` (`BAD_RECORD`); no `dispatch/<id>` branch (`BAD_RECORD`); a branch already merged into
-`HEAD` — nothing to abandon (`BAD_RECORD`); an active implement run of the same work item, this handoff
-included (`ACTIVE_RUN_EXISTS`) — a running fix-up built on the branch would bring its commits back; and
-another unmerged implement branch of the same work item whose commits still contain this branch's commit
-— abandon the chain end first, one end at a time (`BAD_RECORD`, naming every such branch). When the target
-name already exists (a second abandon of the same handoff landing on the same commit), it deletes
-`refs/heads/dispatch/<id>` instead of renaming, since the old name would no longer point anywhere new.
+Takes `work_item` (shape `WK-####`), never `handoff_id`. Moves a work item's unmerged dispatch branch
+(`dispatch/<work item>`) out of its chain by renaming it to `abandoned/<work item>/<full commit sha>`,
+never deleting a commit: a work item abandoned again after a new delivery gets a new name, since the sha
+differs. It is the way out of a `SLICE_NOT_READY` / `conflicts_with_head` refusal (abandon the chain end,
+then build its slices again from `HEAD`), and of a chain the operator gives
+up on. It refuses, in order: a `work_item` of the wrong shape (`MISSING_FIELD`); no `dispatch/<work item>`
+branch (`BAD_RECORD`); a branch already merged into
+`HEAD` — nothing to abandon (`BAD_RECORD`); and an active implement run of the work item
+(`ACTIVE_RUN_EXISTS`) — a running fix-up built on the branch would bring its commits back. When the target
+name already exists (a second abandon of the same work item landing on the same commit), it deletes
+`refs/heads/dispatch/<work item>` instead of renaming, since the old name would no longer point anywhere new.
 
 When a work item's chain end no longer merges with `HEAD`, a seat stops and reports rather than trying to
 clear the conflict itself (a fix-up does not clear a conflict). The tool path back is `abandon-delivery`
@@ -1799,7 +1814,7 @@ orchestrator reviews the chain    → dispatch --work-item --mode code_review, o
 orchestrator judges each finding → fix | dismiss | defer, per the judgment rule in the orchestrator role (reason required for dismiss and defer)
 orchestrator sends one fix-up    → dispatch --work-item --fixup-context (the findings to fix); writes the fix-up handoff on the chain end automatically and starts the run in one call
 orchestrator reviews the fix-up  → dispatch --work-item --mode code_review (covers only the fix-up)
-orchestrator merges the chain    → merge-delivery on the last HO, once, with a judgment for every finding of every review on the chain
+orchestrator merges the chain    → merge-delivery with --work-item, once, with a judgment for every finding of every review on the chain
 ```
 
 The review audits the delivered code. Its findings advise the orchestrator; the review outcome does not
@@ -1807,8 +1822,8 @@ block a merge by itself. The merge is refused while a finding has no judgment, w
 no implement delivery after the review, while the chain has no finished review, while a slice was
 delivered after the review, or while the host validation of the last delivery is not green or the
 merge result is not green.
-Each fix adds a test that fails before the fix and passes after it. `dispatch --work-item --mode code_review` on the fix-up HO then
-reviews only the fix-up; skip it only for a trivial fix-up. One budget covers every fix-up on a chain,
+Each fix adds a test that fails before the fix and passes after it. `dispatch --work-item --mode code_review`
+then reviews only the fix-up; skip it only for a trivial fix-up. One budget covers every fix-up on a chain,
 review-driven or not: at most three; past that, the orchestrator stops and reports to the operator,
 because the slice or the spec is wrong. `dispatch` enforces this itself: it builds a fix-up only on
 the work item's chain end and refuses a fourth with `FIXUP_LIMIT`, naming the existing fix-ups and the
@@ -1856,14 +1871,20 @@ consuming repo, the write scope never overlaps them — those trees belong to th
 handoff's write scope names. `status` and `stop-run` still work while stale, so a stale session can see and
 stop its runs.
 
-`ACTIVE_RUN_EXISTS` refuses a second active run of one handoff, and an implement run while another
-implement handoff of the same work item is running. Other handoffs dispatch concurrently, each in its
-own clone of `base_sha`. Only merges to main serialize.
+`ACTIVE_RUN_EXISTS` refuses one implement run per work item at a time: an implement handoff of a work
+item while another implement handoff of that same work item is running. Other handoffs dispatch
+concurrently, each in its own clone of `base_sha`. Only merges to main serialize. This is the one
+check admission, `merge-delivery` and `abandon-delivery` each run (`findActiveWorkItemRun`,
+work-item-chain.ts) — from run states alone, never a handoff file read: a run's `state.json` records
+its own `work_item`, `slice` and `mode` from its first write, so the check still finds an active run
+once its handoff file is gone. The run being admitted excludes only itself, by run id, so the
+controller's own re-run of admission (inside its spawned run) never refuses itself.
 
-The second of those two checks is itself a check-then-act race: admission's own scan of `state.json`
+This check is itself a check-then-act race: admission's own scan of `state.json`
 files only sees a run once its controller has written one, so two `dispatch` calls for implement
 handoffs of the same work item, started within the same few seconds, can both pass admission before
-either controller exists. `launchDispatchBackground` closes that window with a start lock, taken right
+either controller exists. `launchDispatchBackground` closes that window with a start lock — the work
+item's own start reservation — taken right
 after the handoff parses and before admission runs: an implement handoff with a `work_item` takes
 `.agent-runs/locks/start-<work item>.lock` — one file per work item, not per handoff or per slice, since
 kb already allows only one implement run per work item at a time. The lock is held until its own start
@@ -1874,6 +1895,13 @@ refusal means a START is in progress, not necessarily a running worker yet. The 
 over, when its holder's pid is dead and the file's mtime is older than the start gate's own timeout; a
 launcher killed hard (the controller spawn never even completing) leaves the lock in place until both
 of those are true, same as any other holder.
+
+A start refused before its controller process was spawned (admission, model resolution, the start lock
+itself) removes the handoff file the earlier write wrote, so `allocate` can hand that id out again. Once
+a controller was spawned, the handoff file stays as the record of that run instead, whatever the start
+gate says afterward — a timeout, or the controller exiting before the gate confirmed it: the refusal
+names the handoff id and the run id and says the run may still be live (check `status`, or stop it with
+`stop-run`). The same rule holds for a review handoff and a job handoff.
 
 `dispatch` itself is background-only: it returns a `watch` command immediately rather than blocking on
 the worker. A refusal above happens synchronously, before that background run is even started. A refusal the
