@@ -386,7 +386,7 @@ export async function findActiveWorkItemRun(
   return ok(null);
 }
 
-// shortcut: one constant for every repo, not a repo setting; upgrade when the number must differ per repo or per run.
+// Default fix-up limit per work item's unmerged chain, used when wiki/.dispatch/limits.json sets no max_fixups_per_chain key (repo-config.ts).
 export const MAX_FIXUPS_PER_CHAIN = 3;
 
 /** The chain-member fields `sliceChainState` needs: a work-item id, a slice row id, and whether it is a fix-up. */

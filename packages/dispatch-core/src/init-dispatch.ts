@@ -43,7 +43,7 @@ to configure models and backends for your repository.
 | \`backends.json\` | Backend name → family, base_url, api_key_env | \`{}\` |
 | \`profiles.json\` | Credential profiles (schema_version 1, inject variable names + optional endpoints; an endpoint is \`host\` or \`host:port\`, port 443 when none is named) | \`{"schema_version": 1}\` |
 | \`validation.json\` | Optional, not scaffolded: commands the host runs against a delivery before review (docs/dispatch-protocol.md "Host Validation Evidence") | \`absent = no command; merge-delivery refuses NO_VALIDATION_REGISTRY unless an operator overrides\` |
-| \`limits.json\` | Optional, not scaffolded: the operator cap on a handoff's \`worker_timeout_seconds\`, plus an optional repo default | absent = 3600s cap, no repo default |
+| \`limits.json\` | Optional, not scaffolded: the operator cap on a handoff's \`worker_timeout_seconds\`, plus an optional repo default, plus an optional cap on a work item's fix-up chain | absent = 3600s cap, no repo default, three-fix-up chain cap |
 | \`reading.json\` | Optional, not scaffolded: the repository's standing reading-list docs per handoff kind and per seat, plus a menu of optional docs a planner/orchestrator may pick from (docs/dispatch-protocol.md "Reading lists") | absent = no standing docs, no menu |
 
 Secrets paths and backend reachability live outside this directory, in the host-local host config —
@@ -198,6 +198,21 @@ at admission (\`WORKER_TIMEOUT_EXCEEDS_CAP\`), never clamped. Raise the cap, or 
 creating this file (or editing it) and re-dispatching; this file is operator-owned config, never
 written by \`init-dispatch\` or by a worker. A derived review HO carries no \`worker_timeout_seconds\` of its
 own, so it takes the repo default (or the built-in default) like any other handoff that omits it.
+
+The same file also caps how many fix-ups a work item's unmerged chain may hold, with its own key,
+\`max_fixups_per_chain\`:
+
+\`\`\`json
+{
+  "schema_version": 1,
+  "max_fixups_per_chain": 5
+}
+\`\`\`
+
+A fix-up call that would add one past the limit is refused (\`FIXUP_LIMIT\`), naming each fix-up
+already in the chain and the limit in force. Absent file, or the key absent, the limit is 3, as
+today. A value that is not a positive integer — zero, negative, a fraction, or a string — refuses at
+config load, naming the file and the key.
 
 ## reading.json (optional, not scaffolded)
 

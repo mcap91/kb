@@ -15,7 +15,7 @@ import { checkWriteScopeEntryKind } from './write-scope-chain.js';
 import { parseHandoff } from './ho.js';
 import { buildReadingList } from './reading-list.js';
 import { allFailedStepsTimedOut, evidenceForDelivery, readValidationEvidence, validationEvidencePath, type ValidationEvidence } from './host-validation.js';
-import { loadValidationRegistry } from './repo-config.js';
+import { loadLimitsConfig, loadValidationRegistry } from './repo-config.js';
 import { findWorkItemChainHead, latestDeliveredRun, mergedSliceDeliveries, refuseConflictsWithHead, sliceChainState, walkChain, MAX_FIXUPS_PER_CHAIN, type WorkItemChainHead } from './work-item-chain.js';
 import { probeWikiSource } from './wiki-source.js';
 
@@ -565,13 +565,16 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
     const chainResult = await walkChain(targetDir, fixupHead!.branch, fixupHead!.hoId);
     if (!chainResult.ok) return chainResult;
     const fixups = chainResult.data.membersNewestFirst.filter((member) => (member.handoff.fixup_context ?? '').trim() !== '');
-    if (fixups.length >= MAX_FIXUPS_PER_CHAIN) {
+    const limitsConfig = await loadLimitsConfig(targetDir);
+    if (!limitsConfig.ok) return limitsConfig;
+    const fixupLimit = limitsConfig.data.maxFixupsPerChain ?? MAX_FIXUPS_PER_CHAIN;
+    if (fixups.length >= fixupLimit) {
       return fail(
         'FIXUP_LIMIT',
-        `The chain of ${workItem} already holds ${fixups.length} fix-up(s) (the limit is ${MAX_FIXUPS_PER_CHAIN}): ${fixups.map((m) => m.hoId).join(', ')}. ` +
+        `The chain of ${workItem} already holds ${fixups.length} fix-up(s) (the limit is ${fixupLimit}, set by "max_fixups_per_chain" in wiki/.dispatch/limits.json): ${fixups.map((m) => m.hoId).join(', ')}. ` +
           'One more is refused. Next step: report to the operator, the slice or the spec is wrong. The chain can still merge, ' +
           "on the operator's ruling, while its last delivery is green, or be given up with abandon-delivery.",
-        { fixups: fixups.map((m) => m.hoId), limit: MAX_FIXUPS_PER_CHAIN },
+        { fixups: fixups.map((m) => m.hoId), limit: fixupLimit },
       );
     }
 

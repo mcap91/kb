@@ -671,7 +671,7 @@ is written only if absent):
 | `backends.json` | name → `family` (`pi` \| `codex` \| `claude`), `base_url`, `api_key_env`, optional `effort_mapping`, optional `rate_key_prefix` — no secrets path; see "Host config" below |
 | `profiles.json` | credential profiles — see "Credentials" |
 | `validation.json` | optional, not scaffolded: commands the host runs against a delivery before review — see "Host Validation Evidence"; absent = no command; `merge-delivery` refuses `NO_VALIDATION_REGISTRY` unless an operator overrides |
-| `limits.json` | optional, not scaffolded: operator cap on a handoff's `worker_timeout_seconds`, plus an optional repo default applied when a handoff declares none — `{ "schema_version": 1, "max_worker_timeout_seconds": <positive integer>, "default_worker_timeout_seconds": <positive integer, optional, <= the cap> }`; absent = 3600s cap, no repo default |
+| `limits.json` | optional, not scaffolded: operator cap on a handoff's `worker_timeout_seconds`, plus an optional repo default applied when a handoff declares none, plus an optional cap on a work item's unmerged fix-up chain — `{ "schema_version": 1, "max_worker_timeout_seconds": <positive integer>, "default_worker_timeout_seconds": <positive integer, optional, <= the cap>, "max_fixups_per_chain": <positive integer, optional> }`; absent = 3600s timeout cap, no repo default, three-fix-up chain cap |
 | `reading.json` | optional, not scaffolded: the repository's standing reading-list docs per kind and its menu of optional docs — see "Reading lists" below; absent = no standing docs, no menu |
 
 ### Reading lists
@@ -745,6 +745,13 @@ salvage attempt's own time), and `salvage_status`/`salvage_branch` (below). The 
 (`configured_limit_seconds`, `elapsed_seconds`, `heartbeat_age_seconds`) are written only on a watchdog kill;
 `salvage_status` and `salvage_branch` are written by every run end that salvages (below), watchdog
 kill or not.
+
+`wiki/.dispatch/limits.json`'s `max_fixups_per_chain` caps how many fix-ups a work item's unmerged
+chain may hold: a fix-up call that would add one more is refused `FIXUP_LIMIT`, naming each held
+fix-up and the limit in force. Absent file, or the key absent, the limit is `MAX_FIXUPS_PER_CHAIN`
+(three, work-item-chain.ts), as today. A value that is not a positive integer — zero, negative, a
+fraction, or a string — refuses at config load (`BAD_RECORD`, naming the file and the key), which
+blocks every dispatch in the repo, same as a bad `max_worker_timeout_seconds`.
 
 Independently of a watchdog kill, every v2 run's `state.json` also carries `worker_limit_seconds`: the
 effective watchdog bound resolved by the same three-step order above, written once a run starts and

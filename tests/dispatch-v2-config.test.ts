@@ -1150,6 +1150,56 @@ describe('repo-config.ts — wiki/.dispatch/ table loaders', () => {
       const okAgain = await loadLimitsConfig(dir);
       expect(okAgain.ok).toBe(true);
     });
+
+    it('loads max_fixups_per_chain alongside max_worker_timeout_seconds, with no unknown-key warning', async () => {
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        await writeDispatchConfig(
+          dir,
+          'limits.json',
+          JSON.stringify({ schema_version: 1, max_worker_timeout_seconds: 3600, max_fixups_per_chain: 5 }),
+        );
+
+        const result = await loadLimitsConfig(dir);
+        expect(result.ok).toBe(true);
+        if (!result.ok) return;
+        expect(result.data).toEqual({ maxWorkerTimeoutSeconds: 3600, maxFixupsPerChain: 5 });
+        expect(warnSpy).not.toHaveBeenCalled();
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
+
+    it('leaves maxFixupsPerChain undefined when the key is absent', async () => {
+      await writeDispatchConfig(dir, 'limits.json', JSON.stringify({ schema_version: 1, max_worker_timeout_seconds: 3600 }));
+
+      const result = await loadLimitsConfig(dir);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.data.maxFixupsPerChain).toBeUndefined();
+    });
+
+    it('leaves maxFixupsPerChain undefined when limits.json is absent', async () => {
+      const result = await loadLimitsConfig(dir);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.data.maxFixupsPerChain).toBeUndefined();
+    });
+
+    it.each([0, -1, 1.5, '5'])('refuses a max_fixups_per_chain of %j, naming the file and the key', async (badValue) => {
+      await writeDispatchConfig(
+        dir,
+        'limits.json',
+        JSON.stringify({ schema_version: 1, max_worker_timeout_seconds: 3600, max_fixups_per_chain: badValue }),
+      );
+
+      const result = await loadLimitsConfig(dir);
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('BAD_RECORD');
+      expect(result.message).toContain('limits.json');
+      expect(result.message).toContain('max_fixups_per_chain');
+    });
   });
 });
 

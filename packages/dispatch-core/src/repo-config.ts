@@ -578,23 +578,37 @@ export interface LimitsConfig {
    * falls back to its own built-in default.
    */
   defaultWorkerTimeoutSeconds?: number;
+  /**
+   * Repo-owned cap on how many fix-ups a work item's unmerged chain may hold,
+   * applied by the slice-chaining fix-up check in place of
+   * `MAX_FIXUPS_PER_CHAIN` (work-item-chain.ts). Absent when `limits.json` is
+   * absent or the key is absent — the caller then falls back to that constant.
+   */
+  maxFixupsPerChain?: number;
 }
 
 const LIMITS_FILE = 'limits.json';
-const LIMITS_KNOWN_KEYS = new Set(['schema_version', 'max_worker_timeout_seconds', 'default_worker_timeout_seconds']);
+const LIMITS_KNOWN_KEYS = new Set([
+  'schema_version',
+  'max_worker_timeout_seconds',
+  'default_worker_timeout_seconds',
+  'max_fixups_per_chain',
+]);
 
 /**
  * Load `wiki/.dispatch/limits.json`: the sole operator-owned cap on a
  * handoff's `worker_timeout_seconds` (`max_worker_timeout_seconds`), plus an optional
  * repo default (`default_worker_timeout_seconds`) the pipeline applies when a
- * handoff declares no `worker_timeout_seconds` of its own. Absent file = valid,
+ * handoff declares no `worker_timeout_seconds` of its own, plus an optional cap on a
+ * work item's unmerged fix-up chain (`max_fixups_per_chain`). Absent file = valid,
  * defaulting to `DEFAULT_MAX_WORKER_TIMEOUT_SECONDS` (equal to the built-in
  * default, so a handoff may always declare the default) with no repo
- * default. Validated like its
+ * default and no fix-up chain cap. Validated like its
  * models.json/backends.json siblings: malformed JSON or a bad value refuses
  * naming the file; an unrecognized key warns rather than refuses. A declared
  * default above the cap refuses, naming both keys and both values; a default
- * equal to the cap is valid.
+ * equal to the cap is valid. `max_fixups_per_chain`, when present, must be a
+ * positive integer, refused by name otherwise.
  */
 export async function loadLimitsConfig(dir: string): Promise<DispatchResult<LimitsConfig>> {
   const loaded = await loadJsonFile(dispatchConfigPath(dir, LIMITS_FILE), LIMITS_FILE);
@@ -619,9 +633,18 @@ export async function loadLimitsConfig(dir: string): Promise<DispatchResult<Limi
     return fail('BAD_RECORD', `${LIMITS_FILE}: "max_worker_timeout_seconds" must be a positive integer.`);
   }
 
+  const rawMaxFixups = loaded.data.max_fixups_per_chain;
+  let maxFixupsPerChain: number | undefined;
+  if (rawMaxFixups !== undefined) {
+    if (typeof rawMaxFixups !== 'number' || !Number.isInteger(rawMaxFixups) || rawMaxFixups <= 0) {
+      return fail('BAD_RECORD', `${LIMITS_FILE}: "max_fixups_per_chain" must be a positive integer.`);
+    }
+    maxFixupsPerChain = rawMaxFixups;
+  }
+
   const rawDefault = loaded.data.default_worker_timeout_seconds;
   if (rawDefault === undefined) {
-    return ok({ maxWorkerTimeoutSeconds: raw });
+    return ok({ maxWorkerTimeoutSeconds: raw, ...(maxFixupsPerChain !== undefined ? { maxFixupsPerChain } : {}) });
   }
   if (typeof rawDefault !== 'number' || !Number.isInteger(rawDefault) || rawDefault <= 0) {
     return fail('BAD_RECORD', `${LIMITS_FILE}: "default_worker_timeout_seconds" must be a positive integer.`);
@@ -633,7 +656,11 @@ export async function loadLimitsConfig(dir: string): Promise<DispatchResult<Limi
     );
   }
 
-  return ok({ maxWorkerTimeoutSeconds: raw, defaultWorkerTimeoutSeconds: rawDefault });
+  return ok({
+    maxWorkerTimeoutSeconds: raw,
+    defaultWorkerTimeoutSeconds: rawDefault,
+    ...(maxFixupsPerChain !== undefined ? { maxFixupsPerChain } : {}),
+  });
 }
 
 // ---------------------------------------------------------------------------
