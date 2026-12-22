@@ -330,17 +330,36 @@ export interface AssembleOpts {
   /** Derived review only: the run-dir copies of the host evidence and implement response (WK-0294/WK-0295). */
   reviewEvidence?: StagedReviewEvidence;
   /**
-   * The salvage branch pipeline.ts resumed this run's clone from, when one
-   * matched the admission base_sha. Set only for an implement handoff with a
-   * matching salvage; renders the "Resumed work" section right after Context.
+   * The work item's branch ends in an unfinished tail of this slice's kind
+   * (kept commits from runs that stopped, read off `dispatch/<work item>`
+   * before the clone was created) — set only for an implement handoff whose
+   * base already carries one; renders the "Resumed work" section right after
+   * Context.
    */
-  resumedFrom?: string;
+  resumedFrom?: ResumedWork;
 }
 
-const RESUMED_WORK_TEXT =
-  'A previous run of this handoff was stopped before it finished. Its changes are already in your ' +
-  'working tree: `git status` lists them, and `git diff` shows the edits to tracked files. Check ' +
-  'them against the task, keep what is right, fix what is not, and finish the task.';
+/**
+ * A branch's unfinished tail, as `assemblePrompt`'s caller reads it off
+ * `dispatch/<work item>` (work-item-chain.ts's `peekUnfinishedTail`) before
+ * the clone exists: the kept commits (newest first) and the sha a `git diff`
+ * against shows them — the newest delivery below the tail, or the branch's
+ * own base when there is none.
+ */
+export interface ResumedWork {
+  commits: string[];
+  diffBase: string;
+}
+
+function resumedWorkText(resumed: ResumedWork): string {
+  return (
+    `This handoff's branch ends in unfinished work of this slice from a run that stopped: ${resumed.commits.join(', ')}. ` +
+    'It is already in your working tree. See it with `git diff ' +
+    resumed.diffBase +
+    '` (the newest delivery below it, or the branch\'s base when there is none). ' +
+    'Check it against the task, keep what is right, fix what is not, and finish the task.'
+  );
+}
 
 /** Heading of the findings section an implement fix-up prompt renders; createHandoff's generated objective names it. */
 export const FIXUP_FINDINGS_HEADING = '### Findings to fix (the task of this handoff)';
@@ -379,7 +398,7 @@ export async function assemblePrompt(
   ];
 
   if (opts.resumedFrom) {
-    sections.push(`### Resumed work\n${RESUMED_WORK_TEXT}`);
+    sections.push(`### Resumed work\n${resumedWorkText(opts.resumedFrom)}`);
   }
 
   const fixupContext = handoff.fixup_context?.trim();

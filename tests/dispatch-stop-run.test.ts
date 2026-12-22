@@ -289,7 +289,7 @@ describe.skipIf(process.platform === 'win32')('stopRun — waits for the result'
       '  state.heartbeat_at = now;',
       '  state.completed_at = now;',
       "  state.salvage_status = 'saved';",
-      "  state.salvage_branch = 'salvage/HO-CONTROLLER/RUN-controller';",
+      "  state.kept_commit = 'deadbeef0101';",
       "  fs.writeFileSync(path, JSON.stringify(state, null, 2) + '\\n');",
       '  process.exit(0);',
       '});',
@@ -323,12 +323,12 @@ describe.skipIf(process.platform === 'win32')('stopRun — waits for the result'
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
     expect(result.data.salvageStatus).toBe('saved');
-    expect(result.data.salvageBranch).toBe('salvage/HO-CONTROLLER/RUN-controller');
+    expect(result.data.keptCommit).toBe('deadbeef0101');
 
     const stateAfter = await readJson(statePath);
     expect(stateAfter.status).toBe('cancelled');
     expect(stateAfter.salvage_status).toBe('saved');
-    expect(stateAfter.salvage_branch).toBe('salvage/HO-CONTROLLER/RUN-controller');
+    expect(stateAfter.kept_commit).toBe('deadbeef0101');
   });
 
   it('a process that ignores SIGTERM, called with { waitMs: 500 }: returns the still-running note and leaves state.json untouched', async () => {

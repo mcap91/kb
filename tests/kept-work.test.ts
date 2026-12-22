@@ -5,7 +5,7 @@
  * admission re-applies the same rule — plus a resumed chain reviewing and merging once its kept
  * work is finished off by a delivery.
  */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFile as execFileCallback, execFileSync } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -19,7 +19,14 @@ import { createHandoff } from '../packages/dispatch-core/src/create-handoff.js';
 import { deriveReview } from '../packages/dispatch-core/src/derive-review.js';
 import { parseHandoff } from '../packages/dispatch-core/src/ho.js';
 import { mergeDelivery } from '../packages/dispatch-core/src/merge-delivery.js';
+import { runDispatch } from '../packages/dispatch-core/src/pipeline.js';
+import { dispatch, type DispatchCallOpts } from '../packages/dispatch-core/src/dispatch-background.js';
+import { ok as dispatchOk } from '../packages/dispatch-core/src/errors.js';
+import { getClonePathForRun } from '../packages/dispatch-core/src/clone.js';
 import type { CreateHandoffInput } from '../packages/dispatch-core/src/types.js';
+import * as spawnIsolatedModule from '../packages/dispatch-core/src/spawn-isolated.js';
+import { stubToolchainProbes } from './helpers/toolchain-stub.js';
+import { writeHostConfig } from './helpers/host-config-fixture.js';
 
 const execFile = promisify(execFileCallback);
 
@@ -682,5 +689,261 @@ describe('a resumed chain reviews and merges', () => {
     // commits at all: a kept commit is never a member, so it never inflates this count.
     expect(result.data.implementDeliveries).toBe(3);
     await execFile('git', ['cat-file', '-e', 'HEAD:s2-fix.ts'], { cwd: repoDir });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Real pipeline: a stopped run's kept commit on dispatch/<work item>, read
+// back by the next dispatch of the same slice. mockLaunch/mocked
+// spawnIsolated throughout -- no real worker, no real controller process.
+// ---------------------------------------------------------------------------
+
+/** Adds the backend/model tables and host config a real `runDispatch()` call needs, on top of `setupWkRepo`'s own bootstrap + slices table. */
+async function addPipelineConfig(dir: string): Promise<void> {
+  await writeFile(
+    join(dir, 'wiki', '.dispatch', 'backends.json'),
+    JSON.stringify({ 'claude-saas': { family: 'claude', base_url: null, api_key_env: null } }, null, 2),
+    'utf8',
+  );
+  await writeFile(
+    join(dir, 'wiki', '.dispatch', 'models.json'),
+    JSON.stringify({ 'claude-sonnet-5': { available_on: ['claude-saas'], model_id: 'claude-sonnet-5' } }, null, 2),
+    'utf8',
+  );
+  await writeFile(join(dir, 'wiki', '.dispatch', 'profiles.json'), JSON.stringify({ schema_version: 1 }), 'utf8');
+  await writeHostConfig({ backends: { 'claude-saas': null } });
+}
+
+/** Minimal valid `claude -p --output-format json` success payload, so parseClaudeOutput resolves `completed` rather than ADAPTER_FAILED. */
+const FAKE_CLAUDE_JSON = JSON.stringify({ result: 'done', is_error: false, num_turns: 1 });
+
+describe('a stopped run resumes on the work item branch (real pipeline)', () => {
+  let repo: string;
+  let savedHome: string | undefined;
+  let testHome: string | undefined;
+
+  beforeEach(async () => {
+    repo = await mkdtemp(join(tmpdir(), 'kb-kept-work-pipeline-'));
+    await setupWkRepo(repo);
+    await addPipelineConfig(repo);
+    savedHome = process.env.HOME;
+    testHome = await mkdtemp(join(tmpdir(), 'kb-kept-work-home-'));
+    await mkdir(join(testHome, '.claude'), { recursive: true });
+    await writeFile(
+      join(testHome, '.claude', '.credentials.json'),
+      JSON.stringify({ claudeAiOauth: { accessToken: 'planted-claude-access-0123456789' } }),
+      'utf8',
+    );
+    process.env.HOME = testHome;
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    if (savedHome === undefined) delete process.env.HOME;
+    else process.env.HOME = savedHome;
+    if (testHome) await rm(testHome, { recursive: true, force: true });
+    await rm(repo, { recursive: true, force: true });
+  });
+
+  it('a record commit on main that touches none of its files, then the same slice resumes, delivers, and names the kept commit on the result and the response doc', async () => {
+    const first = await createHandoff({ dir: repo, work_item: WK_ID, slice: 's1' });
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+
+    vi.spyOn(spawnIsolatedModule, 'spawnIsolated').mockImplementation(async (plan, spawnOpts) => {
+      await writeFile(join(plan.cwd, 'src', 's1.ts'), 'export const s1 = 2;\n', 'utf8');
+      if (spawnOpts?.stdoutLogPath) await writeFile(spawnOpts.stdoutLogPath, FAKE_CLAUDE_JSON, 'utf8');
+      return dispatchOk({ stdout: '', stderr: 'boom\n', exitCode: 1, signal: null, truncated: false, timedOut: false, streamDrainTimedOut: false });
+    });
+    const run1 = await runDispatch({
+      dir: repo,
+      handoff: first.data.handoffRelativePath,
+      model: 'claude-sonnet-5',
+      backend: 'claude-saas',
+      preflight: false,
+      runId: 'RUN-00000000-0000-4000-8000-00000000f001',
+    });
+    expect(run1.ok).toBe(false);
+    if (run1.ok) return;
+    const keptCommit = (run1.detail as { kept_commit: string }).kept_commit;
+    expect(keptCommit).toEqual(expect.any(String));
+    expect(git(repo, 'rev-parse', `dispatch/${WK_ID}`)).toBe(keptCommit);
+    expect(git(repo, 'log', '-1', '--format=%s', keptCommit)).toBe(`unfinished: ${first.data.handoffId}`);
+
+    // A record commit on main, touching none of the slice's own files --
+    // the chain's own base moves, but the kept work still carries forward.
+    await writeFile(join(repo, 'NOTES.md'), 'unrelated record entry\n', 'utf8');
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'record: unrelated note');
+
+    const second = await createHandoff({ dir: repo, work_item: WK_ID, slice: 's1' });
+    expect(second.ok).toBe(true);
+    if (!second.ok) return;
+    expect(second.data.handoffId).not.toBe(first.data.handoffId);
+
+    vi.restoreAllMocks();
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    let sawKeptContent: string | undefined;
+    vi.spyOn(spawnIsolatedModule, 'spawnIsolated').mockImplementation(async (plan, spawnOpts) => {
+      sawKeptContent = await readFile(join(plan.cwd, 'src', 's1.ts'), 'utf8').catch(() => undefined);
+      // The worker finishes the task on top of what it already finds kept in its tree.
+      await writeFile(join(plan.cwd, 'src', 's1.ts'), 'export const s1 = 2;\nexport const s1Done = true;\n', 'utf8');
+      if (spawnOpts?.stdoutLogPath) await writeFile(spawnOpts.stdoutLogPath, FAKE_CLAUDE_JSON, 'utf8');
+      return dispatchOk({ stdout: '', stderr: '', exitCode: 0, signal: null, truncated: false, timedOut: false, streamDrainTimedOut: false });
+    });
+    const run2 = await runDispatch({
+      dir: repo,
+      handoff: second.data.handoffRelativePath,
+      model: 'claude-sonnet-5',
+      backend: 'claude-saas',
+      preflight: false,
+      runId: 'RUN-00000000-0000-4000-8000-00000000f002',
+    });
+    expect(run2.ok).toBe(true);
+    if (!run2.ok) return;
+    expect(run2.data.delivery.status).toBe('delivered');
+    expect(run2.data.resumedFrom).toEqual([keptCommit]);
+    // The clone the worker saw already carried the kept content -- checked out from base, never restored.
+    expect(sawKeptContent).toBe('export const s1 = 2;\n');
+    const responseContent = await readFile(run2.data.responsePath, 'utf8');
+    expect(responseContent).toContain(`resumed_from: [${JSON.stringify(keptCommit)}]`);
+    expect(git(repo, 'show', `dispatch/${WK_ID}:src/s1.ts`)).toBe('export const s1 = 2;\nexport const s1Done = true;');
+  });
+});
+
+
+// ---------------------------------------------------------------------------
+// Kept-clone recovery, no branch yet: landable only when the clone's own
+// base is an ancestor of HEAD; not an ancestor (a given-up line) is left in
+// place and named.
+// ---------------------------------------------------------------------------
+
+describe('dispatch — kept-clone recovery with no work item branch yet', () => {
+  let repo: string;
+
+  beforeEach(async () => {
+    repo = await mkdtemp(join(tmpdir(), 'kb-kept-work-ancestor-'));
+    await setupWkRepo(repo);
+  });
+
+  afterEach(async () => {
+    await rm(repo, { recursive: true, force: true });
+  });
+
+  function mockLaunch(): { launch: DispatchCallOpts['launch']; calls: unknown[] } {
+    const calls: unknown[] = [];
+    const launch = (async (opts: unknown) => {
+      calls.push(opts);
+      return dispatchOk({
+        runId: 'RUN-mock',
+        handoffId: 'HO-mock',
+        model: 'claude-sonnet-5',
+        status: 'running' as const,
+        runDir: '/mock/run-dir',
+        statePath: '/mock/run-dir/state.json',
+        logPath: '/mock/run-dir/worker-output.log',
+        responsePath: '/mock/HO-mock.response.md',
+        pid: 4242,
+        watch: 'npx tsx mock-watch --run-id RUN-mock',
+      });
+    }) as DispatchCallOpts['launch'];
+    return { launch, calls };
+  }
+
+  async function writeCandidateState(hoId: string, runId: string, state: Record<string, unknown>): Promise<string> {
+    const runDir = join(repo, '.agent-runs', 'runs', hoId, runId);
+    await mkdir(runDir, { recursive: true });
+    await writeFile(join(runDir, 'state.json'), `${JSON.stringify(state, null, 2)}\n`, 'utf8');
+    return runDir;
+  }
+
+  async function readCandidateState(hoId: string, runId: string): Promise<Record<string, unknown>> {
+    return JSON.parse(await readFile(join(repo, '.agent-runs', 'runs', hoId, runId, 'state.json'), 'utf8')) as Record<string, unknown>;
+  }
+
+  function baseState(hoId: string, runId: string): Record<string, unknown> {
+    return {
+      schema_version: 2, run_id: runId, handoff_id: hoId, work_item: WK_ID, slice: 's1', mode: 'implement',
+      model: 'claude-sonnet-5', status: 'failed', pid: 999999999, pgid: 999999999,
+      started_at: '2026-01-01T00:00:00.000Z', heartbeat_at: '2026-01-01T00:00:05.000Z', completed_at: '2026-01-01T00:00:05.000Z',
+      outcome: 'failed', delivery_status: null, branch: null, error: 'kept.',
+    };
+  }
+
+  it('a clone cut from a commit that is an ancestor of HEAD creates the branch, parented on that commit, subject naming the candidate\'s own handoff id; state.json carries recovered_at', async () => {
+    const baseSha = git(repo, 'rev-parse', 'HEAD');
+    const clonePath = getClonePathForRun('RUN-00000000-0000-4000-8000-00000000a701');
+    await rm(clonePath, { recursive: true, force: true });
+    execFileSync('git', ['clone', repo, clonePath], { stdio: 'ignore' });
+    execFileSync('git', ['checkout', baseSha], { cwd: clonePath, stdio: 'ignore' });
+    await writeFile(join(clonePath, 'src', 's1.ts'), 'export const s1 = 2;\n', 'utf8');
+
+    await authorHandoff(repo, 'HO-9608', { slice: 's1' });
+    await writeCandidateState('HO-9608', 'RUN-00000000-0000-4000-8000-00000000a701', baseState('HO-9608', 'RUN-00000000-0000-4000-8000-00000000a701'));
+
+    // HEAD moves forward on main -- base_sha stays an ancestor.
+    await writeFile(join(repo, 'NOTES.md'), 'unrelated\n', 'utf8');
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'record: unrelated note');
+
+    try {
+      const { launch, calls } = mockLaunch();
+      const result = await dispatch({ dir: repo, work_item: WK_ID, slice: 's1', launch });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(calls).toHaveLength(1);
+      expect(result.data.unlandedKeptClones).toBeUndefined();
+
+      const branchSha = git(repo, 'rev-parse', `dispatch/${WK_ID}`);
+      expect(git(repo, 'log', '-1', '--format=%s', branchSha)).toBe('unfinished: HO-9608');
+      expect(git(repo, 'rev-parse', `${branchSha}^`)).toBe(baseSha);
+      expect(git(repo, 'show', `${branchSha}:src/s1.ts`)).toBe('export const s1 = 2;');
+
+      const state = await readCandidateState('HO-9608', 'RUN-00000000-0000-4000-8000-00000000a701');
+      expect(state.salvage_status).toBe('saved');
+      expect(state.kept_commit).toBe(branchSha);
+      expect(state.recovered_at).toEqual(expect.any(String));
+    } finally {
+      await rm(clonePath, { recursive: true, force: true });
+    }
+  });
+
+  it('a clone cut from a commit that is not an ancestor of HEAD (a given-up line) is not landed, and is named in the dispatch result', async () => {
+    // A second, unrelated history line -- orphaned, then abandoned (the
+    // branch pointing at it is deleted; only its sha survives, in the clone).
+    // Its commit has no parent at all, so it is never an ancestor of master's
+    // own HEAD, whatever master does next.
+    git(repo, 'checkout', '-q', '--orphan', 'given-up-line');
+    await writeFile(join(repo, 'GIVEN-UP.md'), 'this line was abandoned\n', 'utf8');
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'a line nobody kept building on');
+    const givenUpSha = git(repo, 'rev-parse', 'HEAD');
+    git(repo, 'checkout', '-q', 'master');
+    git(repo, 'branch', '-D', 'given-up-line');
+
+    const clonePath = getClonePathForRun('RUN-00000000-0000-4000-8000-00000000a702');
+    await rm(clonePath, { recursive: true, force: true });
+    execFileSync('git', ['clone', repo, clonePath], { stdio: 'ignore' });
+    execFileSync('git', ['checkout', givenUpSha], { cwd: clonePath, stdio: 'ignore' });
+    await writeFile(join(clonePath, 'src', 's1.ts'), 'export const s1 = 2;\n', 'utf8');
+
+    await authorHandoff(repo, 'HO-9609', { slice: 's1' });
+    await writeCandidateState('HO-9609', 'RUN-00000000-0000-4000-8000-00000000a702', baseState('HO-9609', 'RUN-00000000-0000-4000-8000-00000000a702'));
+
+    try {
+      const { launch, calls } = mockLaunch();
+      const result = await dispatch({ dir: repo, work_item: WK_ID, slice: 's1', launch });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(calls).toHaveLength(1);
+      expect(result.data.unlandedKeptClones).toEqual(['RUN-00000000-0000-4000-8000-00000000a702']);
+      expect(() => execFileSync('git', ['rev-parse', '--verify', `refs/heads/dispatch/${WK_ID}`], { cwd: repo, stdio: 'ignore' })).toThrow();
+
+      const state = await readCandidateState('HO-9609', 'RUN-00000000-0000-4000-8000-00000000a702');
+      expect(state.salvage_status).toBeUndefined();
+    } finally {
+      await rm(clonePath, { recursive: true, force: true });
+    }
   });
 });

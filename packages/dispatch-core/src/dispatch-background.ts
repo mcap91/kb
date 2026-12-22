@@ -13,12 +13,14 @@
  * gate polls one exact path instead of diffing directory listings.
  */
 import { randomUUID } from 'node:crypto';
-import { spawn } from 'node:child_process';
-import { access, mkdir, readFile, rm } from 'node:fs/promises';
+import { execFile as execFileCb, spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { access, mkdir, readFile, readdir, rm } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 
-import { readSlices } from '@kb/wiki-core';
+import { readSlices, type SliceRow } from '@kb/wiki-core';
 
 import type { DispatchResult } from './errors.js';
 import { ok, fail, V2_REFUSAL_CODES } from './errors.js';
@@ -28,12 +30,16 @@ import { createHandoff } from './create-handoff.js';
 import { deriveReview } from './derive-review.js';
 import type { HostValidationSummary } from './host-validation.js';
 import { resolveModelFromConfig, resolveModelByMode, resolveModelInferBackend } from './model-registry.js';
-import { getRunDir } from './paths.js';
+import { getRunDir, isRunId } from './paths.js';
 import { isAlive, isRunActive } from './run-state.js';
+import { writeJsonAtomic } from './run-state.js';
 import { acquireLock, releaseLockIfOwned } from './file-lock.js';
+import { getClonePathForRun, removeClone } from './clone.js';
+import { buildRecoveryScanList, computeKeptWorkSkeletonPaths, landKeptWork } from './pipeline.js';
+import { findActiveWorkItemRun, findWorkItemChainHead } from './work-item-chain.js';
+import type { SecretValue } from './secret-scrub.js';
 
-// Re-exported: pipeline.ts imports isRunActive from this module.
-export { isRunActive };
+const execFile = promisify(execFileCb);
 
 const DEFAULT_STARTUP_TIMEOUT_MS = 30_000;
 const POLL_INTERVAL_MS = 150;
@@ -545,6 +551,14 @@ export interface DispatchOutcome extends DispatchBackgroundResult {
   writeScope?: string[];
   /** Present only for the `mode: code_review` form. */
   review?: DispatchReviewFields;
+  /**
+   * Run ids of a kept clone of this exact slice and kind that `recoverKeptClonesBeforeDispatch`
+   * found but did not land — cut from a commit that is no longer the work item's chain head nor
+   * an ancestor of HEAD (a given-up branch), or left in place because an implement run of the
+   * work item was active. Present only when non-empty; the 24h orphan sweep (clone.ts) still
+   * removes the clone eventually.
+   */
+  unlandedKeptClones?: string[];
 }
 
 /**
@@ -588,6 +602,309 @@ async function resolveWorkItemSlice(
 
   return ok(slices.data[0]!.id);
 }
+
+/** One kept clone of an earlier run of this work item, found entirely from run state and that run's own handoff file. `matchesSliceKind` is set once against the dispatch about to run; a candidate of another slice or kind is listed (so it can be named) but never landed by this dispatch. */
+interface KeptCloneCandidate {
+  hoId: string;
+  runId: string;
+  clonePath: string;
+  statePath: string;
+  matchesSliceKind: boolean;
+}
+
+/**
+ * List every kept clone of an EARLIER run of this work item — scanned across every
+ * `.agent-runs/runs/<handoff id>/<run id>/` directory (a fresh handoff id is minted on every
+ * dispatch, so this is never scoped to one handoff id the way the retired per-handoff salvage
+ * recovery was). A candidate's own `state.json` must record `work_item` and `mode: 'implement'`
+ * matching this dispatch's own; its own handoff file (kept on disk once a controller was spawned
+ * for it — `handleLaunchFailure`) is read to set `matchesSliceKind` against `sliceId`/
+ * `wantFixupBlank`. Skips a run still active (`isRunActive`), one whose exit was never confirmed
+ * (`worker_exit_confirmed: false` — its clone may still be written to), and one already
+ * delivered (its commit already supersedes any clone). Unreadable run directories, state files
+ * and handoff files are skipped, never refused.
+ */
+async function listKeptCloneCandidates(
+  repoRoot: string,
+  workItem: string,
+  sliceId: string,
+  wantFixupBlank: boolean,
+): Promise<KeptCloneCandidate[]> {
+  const runsRoot = join(repoRoot, '.agent-runs', 'runs');
+  let hoIds: string[];
+  try {
+    hoIds = await readdir(runsRoot);
+  } catch {
+    return [];
+  }
+
+  const candidates: KeptCloneCandidate[] = [];
+  for (const hoId of hoIds) {
+    let runIds: string[];
+    try {
+      runIds = await readdir(join(runsRoot, hoId));
+    } catch {
+      continue;
+    }
+    for (const runId of runIds) {
+      if (!isRunId(runId)) continue;
+      const statePath = join(runsRoot, hoId, runId, 'state.json');
+      let state: Record<string, unknown>;
+      try {
+        state = JSON.parse(await readFile(statePath, 'utf-8')) as Record<string, unknown>;
+      } catch {
+        continue;
+      }
+      if (typeof state !== 'object' || state === null) continue;
+      if (state.mode !== 'implement') continue;
+      if (state.work_item !== workItem) continue;
+      if (isRunActive(state)) continue;
+      if (state.worker_exit_confirmed === false) continue;
+      if (state.status === 'delivered') continue;
+
+      const clonePath = getClonePathForRun(runId);
+      if (!existsSync(clonePath)) continue;
+
+      const parsed = await parseHandoff(join(repoRoot, 'wiki', 'handoffs', `${hoId}.md`));
+      if (!parsed.ok) continue;
+      const isFixupBlank = (parsed.data.fixup_context ?? '').trim() === '';
+      const matchesSliceKind = state.slice === sliceId && isFixupBlank === wantFixupBlank;
+
+      candidates.push({ hoId, runId, clonePath, statePath, matchesSliceKind });
+    }
+  }
+  return candidates;
+}
+
+/**
+ * Merge a recovery outcome onto a candidate's own `state.json`: `salvage_status`/`kept_commit`
+ * always, `recovered_at` (ISO 8601 — no run of this dispatch exists yet, so there is no run id
+ * to name), and `kept_clone` set to the clone path when it was kept, removed when it was not. A
+ * `status: running` record (its own controller died without ever writing a result) also gets
+ * `status: failed`, a fresh `completed_at`, and the fixed error text naming a later dispatch as
+ * the one that recovered it.
+ */
+async function writeRecoveredCandidateState(
+  statePath: string,
+  state: Record<string, unknown>,
+  outcome: { status: string; commit: string | null; keptClonePath?: string },
+): Promise<void> {
+  const next: Record<string, unknown> = { ...state };
+  next.salvage_status = outcome.status;
+  next.kept_commit = outcome.commit;
+  next.recovered_at = new Date().toISOString();
+  if (outcome.keptClonePath !== undefined) {
+    next.kept_clone = outcome.keptClonePath;
+  } else {
+    delete next.kept_clone;
+  }
+  if (state.status === 'running') {
+    next.status = 'failed';
+    next.completed_at = new Date().toISOString();
+    next.error =
+      "PIPELINE_FAILED: The run's controller ended without writing a result; a later dispatch of the work item recovered its clone.";
+  }
+  await writeJsonAtomic(statePath, next);
+}
+
+/**
+ * Land one candidate, or leave it in place. Lands only when the work item's current chain head
+ * (`findWorkItemChainHead`) is exactly the commit the candidate's clone was cut from (its own
+ * `git rev-parse HEAD`), or, when the work item carries no unmerged chain head at all, when that
+ * commit is an ancestor of the mother's current `HEAD` (`git merge-base --is-ancestor`) — the
+ * land then creates the branch there. A candidate cut from a commit that is neither (the tip of
+ * a branch that was given up) is left in place, not landed: landing it would bring the given-up
+ * commits back as the work item's chain. Never throws; a land failure (or a failed scan-list
+ * build) writes the candidate's own `state.json` as a failed recovery and leaves the clone kept.
+ * Returns `true` only when the clone was landed and removed.
+ */
+async function landOneKeptClone(opts: {
+  repoRoot: string;
+  workItem: string;
+  writeScope: string[];
+  attrSha: string;
+  candidate: KeptCloneCandidate;
+  scanListResult: DispatchResult<SecretValue[]>;
+}): Promise<boolean> {
+  const { repoRoot, workItem, writeScope, attrSha, candidate, scanListResult } = opts;
+
+  let state: Record<string, unknown>;
+  try {
+    state = JSON.parse(await readFile(candidate.statePath, 'utf-8')) as Record<string, unknown>;
+  } catch {
+    return false;
+  }
+
+  let cloneHead: string;
+  try {
+    const head = await execFile('git', ['rev-parse', 'HEAD'], { cwd: candidate.clonePath });
+    cloneHead = head.stdout.trim();
+  } catch {
+    await writeRecoveredCandidateState(candidate.statePath, state, {
+      status: 'failed',
+      commit: null,
+      keptClonePath: candidate.clonePath,
+    });
+    return false;
+  }
+
+  const chainHead = await findWorkItemChainHead(repoRoot, workItem);
+  let landable: boolean;
+  if (!chainHead.ok) {
+    landable = false;
+  } else if (chainHead.data !== null) {
+    landable = chainHead.data.sha === cloneHead;
+  } else {
+    try {
+      await execFile('git', ['merge-base', '--is-ancestor', cloneHead, 'HEAD'], { cwd: repoRoot });
+      landable = true;
+    } catch {
+      landable = false;
+    }
+  }
+  if (!landable) return false;
+
+  if (!scanListResult.ok) {
+    await writeRecoveredCandidateState(candidate.statePath, state, {
+      status: 'failed',
+      commit: null,
+      keptClonePath: candidate.clonePath,
+    });
+    return false;
+  }
+
+  const skeletonPaths = await computeKeptWorkSkeletonPaths(candidate.clonePath, cloneHead, writeScope);
+  const landResult = await landKeptWork({
+    dir: repoRoot,
+    clonePath: candidate.clonePath,
+    baseSha: cloneHead,
+    attrSha,
+    writeScope,
+    skeletonPaths,
+    secretValues: scanListResult.data,
+    runDir: dirname(candidate.statePath),
+    handoffId: candidate.hoId,
+    workItem,
+    runId: candidate.runId,
+    mode: 'implement',
+  });
+
+  if (landResult.status === 'failed') {
+    await writeRecoveredCandidateState(candidate.statePath, state, {
+      status: 'failed',
+      commit: null,
+      keptClonePath: candidate.clonePath,
+    });
+    return false;
+  }
+
+  await removeClone(candidate.clonePath).catch(() => undefined);
+  await writeRecoveredCandidateState(candidate.statePath, state, { status: landResult.status, commit: landResult.commit });
+  return true;
+}
+
+/**
+ * Kept-clone recovery — `landKeptWork`'s only caller outside a live pipeline run. Run from
+ * `dispatch()`, before `createHandoff` (so before `resolveSliceOpts` and before admission): a
+ * kept clone a failed land, an unconfirmed worker exit, a cut-short stop, or a dead controller
+ * left behind gets one chance to reach the work item's branch here, before the chain-position
+ * gate (`checkWorkItemChain`, admission.ts) runs against whatever the branch's tip is at that
+ * moment.
+ *
+ * Every kept clone of the work item is listed (so one of another slice or kind can still be
+ * named), but only a candidate of THIS dispatch's own slice and kind is ever landed —
+ * `writeScope` is the dispatched slice row's own write_scope (the caller's read, mirroring
+ * `resolveSliceOpts`'s own), which fits only this slice and kind. A candidate of another slice
+ * or kind is left for the dispatch of ITS OWN slice and kind to recover; never landed here, and
+ * reported in `unlanded` alongside one that matched but could not be landed.
+ *
+ * Takes the work item's start lock (the same file `acquireWorkItemStartLock` takes, under the
+ * label `kept-clone recovery`), but only when there is at least one candidate, and releases it
+ * before returning — `launchDispatchBackground`'s own `acquireWorkItemStartLock` call, later in
+ * the same `dispatch()` call, takes it again, so neither call ever holds it twice at once. A
+ * caller that cannot take the lock refuses `ACTIVE_RUN_EXISTS`, naming the holder, before any
+ * handoff file is written — the same refusal a start gives today. While the lock is held, lands
+ * nothing while an implement run of the work item is active (`findActiveWorkItemRun`): landing
+ * then would move the tip that run was cut from, and its own land would end `conflict`. The
+ * dispatch about to be attempted then goes on to its own usual `ACTIVE_RUN_EXISTS` refusal.
+ *
+ * Returns the run ids of every candidate found but not landed (left for a later dispatch, or
+ * because an implement run was active), for the caller to name on its own result.
+ */
+async function recoverKeptClonesBeforeDispatch(opts: {
+  repoRoot: string;
+  workItem: string;
+  sliceId: string;
+  writeScope: string[];
+  wantFixupBlank: boolean;
+  staleMs: number;
+}): Promise<DispatchResult<{ unlanded: string[] }>> {
+  const candidates = await listKeptCloneCandidates(opts.repoRoot, opts.workItem, opts.sliceId, opts.wantFixupBlank);
+  if (candidates.length === 0) return ok({ unlanded: [] });
+
+  const locksDir = join(opts.repoRoot, '.agent-runs', 'locks');
+  try {
+    await mkdir(locksDir, { recursive: true });
+  } catch (err) {
+    return fail('BACKGROUND_LAUNCH_FAILED', `Failed to prepare the start-lock folder ${locksDir}.`, err);
+  }
+  const lockPath = join(locksDir, `start-${opts.workItem}.lock`);
+  const lockResult = await acquireLock(lockPath, opts.staleMs, 'kept-clone recovery');
+  if (!lockResult.acquired) {
+    const holder = lockResult.heldByLabel ?? 'another handoff';
+    return fail(
+      'ACTIVE_RUN_EXISTS',
+      `A start of an implement handoff of ${opts.workItem} is in progress (${holder}); wait for it, ` +
+        'then dispatch again',
+      { workItem: opts.workItem, holderHandoffId: lockResult.heldByLabel, holderPid: lockResult.heldByPid },
+    );
+  }
+
+  try {
+    const activeRun = await findActiveWorkItemRun(opts.repoRoot, opts.workItem);
+    if (!activeRun.ok) return activeRun;
+    if (activeRun.data !== null) {
+      return ok({ unlanded: candidates.map((c) => c.runId) });
+    }
+
+    const matching = candidates.filter((c) => c.matchesSliceKind);
+    const unlanded: string[] = candidates.filter((c) => !c.matchesSliceKind).map((c) => c.runId);
+    if (matching.length === 0) return ok({ unlanded });
+
+    const attrShaResult = await execFile('git', ['rev-parse', 'HEAD'], { cwd: opts.repoRoot });
+    const attrSha = attrShaResult.stdout.trim();
+    const scanListResult = await buildRecoveryScanList(opts.repoRoot);
+
+    for (const candidate of matching) {
+      const landed = await landOneKeptClone({
+        repoRoot: opts.repoRoot,
+        workItem: opts.workItem,
+        writeScope: opts.writeScope,
+        attrSha,
+        candidate,
+        scanListResult,
+      });
+      if (!landed) unlanded.push(candidate.runId);
+    }
+    return ok({ unlanded });
+  } finally {
+    await releaseLockIfOwned(lockPath, lockResult.token);
+  }
+}
+
+/** The dispatched slice row, read the same way `resolveSliceOpts` reads it — `null` when the work item file or the row itself cannot be read, in which case recovery is skipped and `createHandoff`'s own refusal (naming the missing file or row) is left to run unobstructed. */
+async function readWorkItemSliceRow(targetDir: string, workItem: string, sliceId: string): Promise<SliceRow | null> {
+  let text: string;
+  try {
+    text = await readFile(join(targetDir, 'wiki', 'issues', `${workItem}.md`), 'utf-8');
+  } catch {
+    return null;
+  }
+  const slices = readSlices(text);
+  if (!slices.ok) return null;
+  return slices.data.find((row) => row.id === sliceId) ?? null;
+}
+
 
 /**
  * The `mode: code_review` form: hands `work_item` straight to `deriveReview`, which finds the work
@@ -795,6 +1112,26 @@ export async function dispatch(opts: DispatchCallOpts): Promise<DispatchResult<D
     return fail('MISSING_FIELD', 'fixup_context must not be blank.');
   }
 
+  // Kept-clone recovery: land an earlier run's own kept clone of this exact slice and kind
+  // onto the work item's branch — before createHandoff (so before resolveSliceOpts and
+  // admission); see recoverKeptClonesBeforeDispatch's own doc. Needs the row's own
+  // write_scope; a row that cannot be read (a bad work item or slice) is left to createHandoff's
+  // own refusal, with no recovery attempted.
+  let unlandedKeptClones: string[] = [];
+  const rowForRecovery = await readWorkItemSliceRow(targetDir, opts.work_item, sliceId.data);
+  if (rowForRecovery !== null) {
+    const recovered = await recoverKeptClonesBeforeDispatch({
+      repoRoot: targetDir,
+      workItem: opts.work_item,
+      sliceId: sliceId.data,
+      writeScope: rowForRecovery.write_scope,
+      wantFixupBlank: !fixupGiven,
+      staleMs: opts.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS,
+    });
+    if (!recovered.ok) return recovered;
+    unlandedKeptClones = recovered.data.unlanded;
+  }
+
   const created = await createHandoff({
     dir: opts.dir,
     work_item: opts.work_item,
@@ -826,5 +1163,10 @@ export async function dispatch(opts: DispatchCallOpts): Promise<DispatchResult<D
     return handleLaunchFailure(launched, created.data.handoffPath, created.data.handoffId);
   }
 
-  return ok({ ...launched.data, handoffRelativePath: created.data.handoffRelativePath, writeScope: created.data.writeScope });
+  return ok({
+    ...launched.data,
+    handoffRelativePath: created.data.handoffRelativePath,
+    writeScope: created.data.writeScope,
+    ...(unlandedKeptClones.length > 0 ? { unlandedKeptClones } : {}),
+  });
 }

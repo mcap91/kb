@@ -140,11 +140,11 @@ describe('capture.ts — writeResponseDoc resumedFrom', () => {
       runDir,
       handoff: { id: 'HO-0004', title: 'Resumed fixture', mode: 'implement' },
       delivery,
-      resumedFrom: 'salvage/HO-0004/RUN-0000',
+      resumedFrom: ['deadbeef0001', 'deadbeef0002'],
     });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.data.responseContent).toContain('resumed_from: salvage/HO-0004/RUN-0000');
+    expect(result.data.responseContent).toContain('resumed_from: ["deadbeef0001", "deadbeef0002"]');
   });
 
   it('omits resumed_from entirely when not set', async () => {

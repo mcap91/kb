@@ -45,7 +45,8 @@ import {
   type ResolvedModel,
   type ModelEntry,
 } from './model-registry.js';
-import { assemblePrompt } from './assemble.js';
+import { assemblePrompt, type ResumedWork } from './assemble.js';
+import { findWorkItemChainHead, peekUnfinishedTail } from './work-item-chain.js';
 import { buildInvocation, buildModelsJson, parsePiOutput } from './adapters/pi.js';
 import { buildInvocation as buildCodexInvocation, parseCodexOutput, mapCodexUsageToWorkerUsageDetail, CODEX_LOGIN_RULE } from './adapters/codex.js';
 import { buildInvocation as buildClaudeInvocation, parseClaudeOutput, CLAUDE_LOGIN_RULE } from './adapters/claude.js';
@@ -75,8 +76,7 @@ import {
 } from './secret-scrub.js';
 import { attachStreamErrorHandlers } from './stream-utils.js';
 import { buildWorkerEnv } from './env-policy.js';
-import { createClone, getClonePathForRun, removeClone, sweepOrphanClones, checkMaskPathsNotSymlinks } from './clone.js';
-import { isRunActive } from './dispatch-background.js';
+import { createClone, removeClone, sweepOrphanClones } from './clone.js';
 import { probeWikiSource } from './wiki-source.js';
 import {
   runStageScript,
@@ -284,12 +284,22 @@ export interface DispatchResult2 {
   /** Host validation of an implement delivery (absent for every other mode and outcome); `not_run` carries the cause. */
   hostValidation?: HostValidationSummary;
   /**
-   * The salvage attempted when the delivery outcome is `conflict` — a
-   * conflict's own commit never reaches the work item's branch, so
-   * the clone's tree is salvaged the same way a watchdog kill does. Set only
-   * on that outcome; `kept_clone` is set only when `status` is `failed`.
+   * The kept-work land attempted when the delivery outcome is `conflict` — a
+   * conflict's own commit never reaches the work item's branch, so the
+   * clone's tree is landed as a kept commit the same way a watchdog kill
+   * does. Set only on that outcome; `kept_clone` is set only when `status`
+   * is `failed`.
    */
-  salvage?: { status: SalvageStatus; branch: string | null; kept_clone?: string };
+  salvage?: { status: SalvageStatus; keptCommit: string | null; kept_clone?: string };
+  /**
+   * The kept commits (newest first) the work item's branch already carried
+   * when this run's clone was cut from it — set only for an implement
+   * handoff whose base already carries an unfinished tail of this slice and
+   * kind. Named on the result before the worker starts (the tail is read at
+   * step 6c, long before step 13's spawn) and mirrored onto the response doc
+   * as `resumed_from`.
+   */
+  resumedFrom?: string[];
 }
 
 /** Single-quote a value for safe embedding in generated bash (mirrors delivery.ts's private helper). */
@@ -341,19 +351,20 @@ async function writeQuarantineDiff(opts: {
 }
 
 /**
- * The six outcomes a watchdog-kill salvage attempt (`salvageClone` below) can
- * report — merged into a kill's `fail()` detail as `salvage_status`, and
- * named in the kill message's trailing salvage sentence. A
- * salvage branch is evidence and recovery material: it never merges
- * (merge-delivery.ts step 1; admission.ts's `base_ref` gate refuses anything
- * outside `dispatch/`).
+ * The six outcomes a run-end kept-work land (`landKeptWork` below) can
+ * report — merged into a failed run end's `fail()` detail as `salvage_status`,
+ * and named in that end's trailing sentence. A kept commit is evidence and
+ * recovery material: it lands on the work item's own branch, through the
+ * same stage/check/land protocol a delivery uses, but it is never a
+ * delivery itself — the next build of this slice resumes from it
+ * (work-item-chain.ts's unfinished tail), it is never merged on its own.
  */
 export type SalvageStatus = 'saved' | 'no_delta' | 'refused_out_of_scope' | 'secret_in_diff' | 'skipped_advisory' | 'failed';
 
-interface SalvageResult {
+export interface SalvageResult {
   status: SalvageStatus;
-  /** Set only when `status` is `saved`. */
-  branch: string | null;
+  /** The landed commit sha — set for every status except `skipped_advisory` and `failed`. */
+  commit: string | null;
   /** Set only when `status` is `failed`. */
   cause?: string;
 }
@@ -363,17 +374,18 @@ interface SalvageResult {
  * worker: `before` the spawn call runs, `running` once it has started,
  * `done` once it has returned without a watchdog timeout, and `salvaging`
  * when it returned with a watchdog timeout (or the kill helper below is
- * about to attempt a salvage) and a stop must not start a second one.
+ * about to land the kept work) and a stop must not start a second one.
  */
 export type CancelPhase = 'before' | 'running' | 'done' | 'salvaging';
 
-/** Set only when a salvage was attempted. */
+/** Set only when a kept-work land was attempted. */
 export interface CancelCleanupReport {
   salvage_status?: SalvageStatus;
-  salvage_branch?: string | null;
-  /** Set only when a salvage attempted on this path failed — names the clone `removeClone` was never called on. */
+  /** The landed commit sha, when `salvage_status` is set and is not `failed`/`skipped_advisory`; `null` otherwise. */
+  kept_commit?: string | null;
+  /** Set only when a kept-work land attempted on this path failed — names the clone `removeClone` was never called on. */
   kept_clone?: string;
-  /** Set only on a `teardownExhausted` end (no `salvageClone` call at all — the worker's exit was never confirmed). */
+  /** Set only on a `teardownExhausted` end (no land attempt at all — the worker's exit was never confirmed). */
   worker_exit_confirmed?: false;
 }
 
@@ -387,16 +399,23 @@ export interface CancelHandle {
 /**
  * Stage the clone's uncommitted working tree through the same stage ->
  * check -> land protocol delivery.ts's implement branch uses, and land it on
- * `salvage/<handoffId>/<runId>` instead of the work item's own branch —
- * never a branch anything merges. Called only from the watchdog kill helper below,
- * before the clone is torn down: the worker cannot commit (`.git` is
- * read-only in the jail), so this is the only way a killed run's unfinished
- * work survives past clone removal. The gate is all-or-nothing, like
- * delivery: a gitlink, an out-of-scope path, or a granted credential value
- * anywhere in the diff means no branch — the quarantine diff in the run dir
- * (scrubbed) still holds the changes. Never throws.
+ * `dispatch/<work item>` — the work item's own branch — with the subject
+ * `unfinished: <handoffId>`, one commit per call. Exported so
+ * `dispatch-background.ts`'s kept-clone recovery (run before admission, for
+ * an EARLIER run's own clone) can call the exact same land, parented on that
+ * clone's own base rather than this run's `admission.baseSha`. Called from
+ * the watchdog kill helper and every other run-end salvage below, before the
+ * clone is torn down: the worker cannot commit (`.git` is read-only in the
+ * jail), so this is the only way a stopped run's work survives past clone
+ * removal. When nothing can be kept (no change, a gitlink, an out-of-scope
+ * path, or a granted credential value anywhere in the diff), the commit
+ * carries its PARENT's own tree instead — an effectively empty commit — so
+ * every stopped run still lands on the branch; a refused tree (not a plain
+ * no-change) still writes its quarantine diff in the run dir (scrubbed). A
+ * land that finds the branch's tip has moved past `baseSha` lands nothing and
+ * reports `failed`, same as any other land failure. Never throws.
  */
-async function salvageClone(opts: {
+export async function landKeptWork(opts: {
   dir: string;
   clonePath: string;
   baseSha: string;
@@ -406,19 +425,22 @@ async function salvageClone(opts: {
   secretValues: ReadonlyArray<SecretValue>;
   runDir: string;
   handoffId: string;
+  workItem: string;
   runId: string;
   mode: string;
 }): Promise<SalvageResult> {
   const failed = (cause: string): SalvageResult => {
-    process.stderr.write(`[salvage] ${opts.handoffId} ${opts.runId}: failed: ${cause}\n`);
-    return { status: 'failed', branch: null, cause };
+    process.stderr.write(`[kept-work] ${opts.handoffId} ${opts.runId}: failed: ${cause}\n`);
+    return { status: 'failed', commit: null, cause };
   };
 
   // code_review/redteam/research grant no write authority at all (delivery.ts's
   // advisory branch, step 16 above) — there is never anything of this worker's
-  // own to salvage beyond what admission already refused it the ability to write.
+  // own to keep beyond what admission already refused it the ability to write,
+  // and a kept commit's handoff must be mode: implement (work-item-chain.ts's
+  // chain walk refuses otherwise).
   if (opts.mode !== 'implement') {
-    return { status: 'skipped_advisory', branch: null };
+    return { status: 'skipped_advisory', commit: null };
   }
 
   const stageRun = await runStageScript({
@@ -433,109 +455,109 @@ async function salvageClone(opts: {
   const { stage } = stageRun;
 
   const verdict = classifyStage(stage, opts.writeScope);
-  if (verdict.kind === 'no_delta') {
-    return { status: 'no_delta', branch: null };
-  }
-  if (verdict.kind === 'gitlink' || verdict.kind === 'out_of_scope') {
-    const quarantine = await writeQuarantineDiff({
-      secretValues: opts.secretValues,
-      runDir: opts.runDir,
-      clonePath: opts.clonePath,
-      baseSha: opts.baseSha,
-      attrSha: opts.attrSha,
-      tree: stage.tree,
-    });
-    if (!quarantine.ok) return failed(quarantine.message);
-    return { status: 'refused_out_of_scope', branch: null };
-  }
-  if (verdict.kind === 'secret_in_diff') {
-    const quarantine = await writeQuarantineDiff({
-      secretValues: opts.secretValues,
-      runDir: opts.runDir,
-      clonePath: opts.clonePath,
-      baseSha: opts.baseSha,
-      attrSha: opts.attrSha,
-      tree: stage.tree,
-    });
-    if (!quarantine.ok) return failed(quarantine.message);
-    return { status: 'secret_in_diff', branch: null };
+  let treeToLand = stage.tree;
+  let statusIfLanded: SalvageStatus = 'saved';
+  if (verdict.kind !== 'clean') {
+    if (verdict.kind !== 'no_delta') {
+      const quarantine = await writeQuarantineDiff({
+        secretValues: opts.secretValues,
+        runDir: opts.runDir,
+        clonePath: opts.clonePath,
+        baseSha: opts.baseSha,
+        attrSha: opts.attrSha,
+        tree: stage.tree,
+      });
+      if (!quarantine.ok) return failed(quarantine.message);
+    }
+    const baseTree = await spawnAndWait(
+      'git',
+      [...frozenGitArgs(), 'rev-parse', `${opts.baseSha}^{tree}`],
+      { cwd: opts.clonePath },
+    );
+    if (baseTree.code !== 0) return failed("could not resolve the kept work's base tree");
+    treeToLand = baseTree.stdout.trim();
+    statusIfLanded =
+      verdict.kind === 'no_delta'
+        ? 'no_delta'
+        : verdict.kind === 'gitlink' || verdict.kind === 'out_of_scope'
+          ? 'refused_out_of_scope'
+          : 'secret_in_diff';
   }
 
-  // clean: land on the salvage branch, never the work item's own branch.
-  const branch = `salvage/${opts.handoffId}/${opts.runId}`;
+  const workItemBranch = `dispatch/${opts.workItem}`;
   const landScript = buildLandScript({
     clonePath: opts.clonePath,
     motherRepoWsl: opts.dir,
     handoffId: opts.handoffId,
     baseSha: opts.baseSha,
     attrSha: opts.attrSha,
-    tree: stage.tree,
-    branch,
-    message: `salvage: ${opts.handoffId} ${opts.runId}`,
+    tree: treeToLand,
+    branch: workItemBranch,
+    message: `unfinished: ${opts.handoffId}`,
   });
-  const salvageLimitMs = DELIVERY_STEP_TIMEOUT_SECONDS * 1000;
-  const landExec = await execBash({ scriptContent: landScript.scriptContent, timeoutMs: salvageLimitMs });
-  if (!landExec.ok) return failed('salvage land script failed to run');
+  const landLimitMs = DELIVERY_STEP_TIMEOUT_SECONDS * 1000;
+  const landExec = await execBash({ scriptContent: landScript.scriptContent, timeoutMs: landLimitMs });
+  if (!landExec.ok) return failed('kept-work land script failed to run');
   if (landExec.data.exitCode !== 0) {
-    return failed(describeExecStepFailure('salvage land', salvageLimitMs, landExec.data, { period: false }));
+    return failed(describeExecStepFailure('Kept-work land', landLimitMs, landExec.data, { period: false }));
   }
   const land = parseLandOutput(landExec.data.stdout);
   if (!land.ok) return failed(land.message);
-  if (land.outcome.status === 'delivered') return { status: 'saved', branch };
-  if (land.outcome.status === 'idempotent') return failed('salvage land script reported IDEMPOTENT for a fresh salvage branch');
-  return failed(`salvage land script reported CONFLICT (existing tree ${land.outcome.existingTree})`);
+  if (land.outcome.status === 'delivered') return { status: statusIfLanded, commit: land.outcome.commitSha };
+  if (land.outcome.status === 'idempotent') return failed('kept-work land script reported IDEMPOTENT for a fresh unfinished commit');
+  return failed(`kept-work land script reported CONFLICT (existing tree ${land.outcome.existingTree})`);
 }
 
 /**
- * The trailing sentence a salvage outcome adds to a kill/failure message —
+ * The trailing sentence a kept-work outcome adds to a kill/failure message —
  * the one place the mapping from `SalvageResult` to English lives, shared by
- * `handleWatchdogKill` and every new run-end salvage below. `failed` names
- * where the clone was kept, since a failed salvage always keeps it —
+ * `handleWatchdogKill` and every new run-end kept-work land below. `failed`
+ * names where the clone was kept, since a failed land always keeps it —
  * `clonePath` is threaded through for exactly that case.
  */
 function salvageSentence(salvage: SalvageResult, mode: string, clonePath: string): string {
   switch (salvage.status) {
     case 'saved':
-      return ` Work so far is saved on branch ${salvage.branch}; it never merges.`;
+      return ` Work so far is kept on the work item's branch (commit ${salvage.commit}); the next build of this slice resumes from it.`;
     case 'no_delta':
-      return ' Nothing to save: the clone had no changes.';
+      return ` Nothing to keep: the clone had no changes; an empty commit (${salvage.commit}) marks the run on the work item's branch.`;
     case 'refused_out_of_scope':
     case 'secret_in_diff':
-      return ` Work not saved (${salvage.status}); see quarantine.diff in the run dir.`;
+      return ` Work not kept (${salvage.status}); see quarantine.diff in the run dir. An empty commit (${salvage.commit}) marks the run on the work item's branch.`;
     case 'skipped_advisory':
-      return ` Nothing to save for a ${mode} handoff.`;
+      return ` Nothing to keep for a ${mode} handoff.`;
     case 'failed':
-      return ` Work not saved: ${salvage.cause}; the clone is kept at ${clonePath}.`;
+      return ` Work not kept: ${salvage.cause}; the clone is kept at ${clonePath}.`;
   }
 }
 
 /**
- * The sentence for the `teardownExhausted` case (no `salvageClone` call at
+ * The sentence for the `teardownExhausted` case (no `landKeptWork` call at
  * all — the worker's own exit was never confirmed, only bwrap's, so staging
  * a clone a process may still be writing to is exactly what this stops).
  * Shared by the three paths that can hit it: `handleWatchdogKill`, the
  * cancel cleanup's own `teardownExhausted` check, and the new run-end
- * salvage below.
+ * kept-work land below.
  */
 function teardownExhaustedSentence(clonePath: string): string {
-  return ` Work not saved: worker exit not confirmed; the clone is kept at ${clonePath}.`;
+  return ` Work not kept: worker exit not confirmed; the clone is kept at ${clonePath}.`;
 }
 
 /**
- * One run-end salvage attempt's outcome: the trailing
+ * One run-end kept-work attempt's outcome: the trailing
  * sentence, and — unless a cancel latched `done` skipped the attempt
- * entirely (`status` then stays `undefined`) — the salvage status/branch and,
+ * entirely (`status` then stays `undefined`) — the salvage status/commit and,
  * for a `failed` or `teardownExhausted` outcome, the clone path kept.
  */
 interface SalvageEndResult {
   sentence: string;
   status?: SalvageStatus;
-  branch?: string | null;
+  commit?: string | null;
   keptClone?: string;
   workerExitConfirmedFalse?: boolean;
 }
 
-/** The bag every new run-end salvage call needs — the `salvageClone` args plus the cancel/keep-clone plumbing `handleWatchdogKill` already threads through `opts`. */
+/** The bag every new run-end kept-work call needs — the `landKeptWork` args plus the cancel/keep-clone plumbing `handleWatchdogKill` already threads through `opts`. */
 interface SalvageEndCtx {
   dir: string;
   clonePath: string;
@@ -555,14 +577,14 @@ interface SalvageEndCtx {
 }
 
 /**
- * Salvage attempt for one of the new (non-watchdog) run ends — mirrors
- * `handleWatchdogKill`'s own salvage/keep-clone contract. Checks the two
+ * Kept-work land for one of the new (non-watchdog) run ends — mirrors
+ * `handleWatchdogKill`'s own land/keep-clone contract. Checks the two
  * exclusions first: `spawnData.teardownExhausted` (the worker's exit was
- * never confirmed — never calls `salvageClone` at all) and a cancel already
+ * never confirmed — never calls `landKeptWork` at all) and a cancel already
  * latched `done` (the controller's 15s cleanup bound would cut off a fresh
- * salvage, so the clone is kept for the next dispatch to recover instead).
- * Otherwise runs the same
- * stage -> check -> land protocol `salvageClone` always has, after
+ * land, so the clone is kept for the next dispatch's own kept-clone recovery
+ * instead). Otherwise runs the same
+ * stage -> check -> land protocol `landKeptWork` always has, after
  * synchronously flipping the cancel phase to `salvaging` (no `await` between
  * the `isLatchedDone` check and this flip — a stop landing in the gap must
  * see one or the other, never neither). Never throws.
@@ -572,14 +594,14 @@ async function salvageAtRunEnd(ctx: SalvageEndCtx): Promise<SalvageEndResult> {
     ctx.markKeepClone();
     ctx.recordSalvageOutcome({
       salvage_status: 'failed',
-      salvage_branch: null,
+      kept_commit: null,
       kept_clone: ctx.clonePath,
       worker_exit_confirmed: false,
     });
     return {
       sentence: teardownExhaustedSentence(ctx.clonePath),
       status: 'failed',
-      branch: null,
+      commit: null,
       keptClone: ctx.clonePath,
       workerExitConfirmedFalse: true,
     };
@@ -589,7 +611,7 @@ async function salvageAtRunEnd(ctx: SalvageEndCtx): Promise<SalvageEndResult> {
     return { sentence: '', keptClone: ctx.clonePath };
   }
   ctx.setPhase('salvaging');
-  const salvage = await salvageClone({
+  const salvage = await landKeptWork({
     dir: ctx.dir,
     clonePath: ctx.clonePath,
     baseSha: ctx.baseSha,
@@ -599,6 +621,7 @@ async function salvageAtRunEnd(ctx: SalvageEndCtx): Promise<SalvageEndResult> {
     secretValues: ctx.secretValues,
     runDir: ctx.runDir,
     handoffId: ctx.handoff.id,
+    workItem: ctx.handoff.work_item!,
     runId: ctx.runId,
     mode: ctx.handoff.mode,
   });
@@ -606,13 +629,13 @@ async function salvageAtRunEnd(ctx: SalvageEndCtx): Promise<SalvageEndResult> {
   if (keptClone !== undefined) ctx.markKeepClone();
   ctx.recordSalvageOutcome({
     salvage_status: salvage.status,
-    salvage_branch: salvage.branch,
+    kept_commit: salvage.commit,
     ...(keptClone !== undefined ? { kept_clone: keptClone } : {}),
   });
   return {
     sentence: salvageSentence(salvage, ctx.handoff.mode, ctx.clonePath),
     status: salvage.status,
-    branch: salvage.branch,
+    commit: salvage.commit,
     ...(keptClone !== undefined ? { keptClone } : {}),
   };
 }
@@ -620,7 +643,7 @@ async function salvageAtRunEnd(ctx: SalvageEndCtx): Promise<SalvageEndResult> {
 /**
  * Merge a `salvageAtRunEnd` outcome into a `fail()` result: the code is
  * kept, the sentence is appended to the message,
- * and the detail either gains the salvage fields (a plain-object detail) or
+ * and the detail either gains the kept-work fields (a plain-object detail) or
  * is wrapped as `{ cause: <original>, ... }` (anything else — an `Error`, an
  * array, `undefined`). `result` is always the `ok: false` branch in
  * practice — every caller either already narrowed it (`!x.ok`) or built it
@@ -633,7 +656,7 @@ function mergeSalvageIntoFail<T>(result: DispatchResult<T>, salvage: SalvageEndR
   const extra: Record<string, unknown> = {};
   if (salvage.status !== undefined) {
     extra.salvage_status = salvage.status;
-    extra.salvage_branch = salvage.branch ?? null;
+    extra.kept_commit = salvage.commit ?? null;
   }
   if (salvage.keptClone !== undefined) extra.kept_clone = salvage.keptClone;
   if (salvage.workerExitConfirmedFalse) extra.worker_exit_confirmed = false;
@@ -643,7 +666,7 @@ function mergeSalvageIntoFail<T>(result: DispatchResult<T>, salvage: SalvageEndR
   return fail(result.error, `${result.message}${salvage.sentence}`, mergedDetail);
 }
 
-/** Salvage, then merge: every `fail()` end after the worker ran and before a delivery outcome was computed runs through this one call. */
+/** Land, then merge: every `fail()` end after the worker ran and before a delivery outcome was computed runs through this one call. */
 async function salvageFailedRunEnd<T>(result: DispatchResult<T>, ctx: SalvageEndCtx): Promise<DispatchResult<T>> {
   const salvage = await salvageAtRunEnd(ctx);
   return mergeSalvageIntoFail(result, salvage);
@@ -652,7 +675,7 @@ async function salvageFailedRunEnd<T>(result: DispatchResult<T>, ctx: SalvageEnd
 /**
  * The one place a watchdog kill becomes a `fail()` result: every
  * watchdog-timeout call site in pipeline.ts funnels through here, so
- * the message text, the salvage attempt, and the detail merge can never
+ * the message text, the kept-work land, and the detail merge can never
  * drift between the four sites (plus the pi agent_end/teardownExhausted
  * site). `noParseableOutput` is set only by the one pi site whose text reads
  * "no parseable output"; the other sites omit it. `markKeepClone` is the
@@ -663,10 +686,10 @@ async function salvageFailedRunEnd<T>(result: DispatchResult<T>, ctx: SalvageEnd
  * fallback fired with no `exit` event ever observed — bwrap itself may be
  * gone, but the worker's own exit was never confirmed, so staging a clone a
  * process might still be writing to is exactly the case `teardownExhausted`
- * exists to stop: `salvageClone` is not called at all, the clone is kept
+ * exists to stop: `landKeptWork` is not called at all, the clone is kept
  * (the caller never calls `removeClone` on it — the 24h orphan sweep removes
- * it later), and the kill message's salvage sentence is the fixed text below
- * rather than anything `salvageClone` could have reported.
+ * it later), and the kill message's trailing sentence is the fixed text below
+ * rather than anything `landKeptWork` could have reported.
  */
 async function handleWatchdogKill(opts: {
   siteDetail: Record<string, unknown>;
@@ -684,9 +707,9 @@ async function handleWatchdogKill(opts: {
   effectiveTimeoutSeconds: number;
   timeoutLimitSource: TimeoutLimitSource;
   markKeepClone: () => void;
-  /** Called with `'salvaging'` right before this helper calls `salvageClone`. */
+  /** Called with `'salvaging'` right before this helper calls `landKeptWork`. */
   setPhase: (phase: CancelPhase) => void;
-  /** Called with this helper's own salvage outcome before it returns — a cancel landing while this helper is in flight reads it back out through its `CancelHandle`'s `cleanup()` instead of starting a second salvage. Called in the `teardownExhausted` branch too (no `salvageClone` call there, but the outcome is still `failed`). */
+  /** Called with this helper's own land outcome before it returns — a cancel landing while this helper is in flight reads it back out through its `CancelHandle`'s `cleanup()` instead of starting a second land. Called in the `teardownExhausted` branch too (no `landKeptWork` call there, but the outcome is still `failed`). */
   recordSalvageOutcome: (report: CancelCleanupReport) => void;
 }): Promise<DispatchResult<never>> {
   const limitPhrase = TIMEOUT_LIMIT_SOURCE_PHRASE[opts.timeoutLimitSource];
@@ -703,7 +726,7 @@ async function handleWatchdogKill(opts: {
     opts.markKeepClone();
     extraDetail = {
       salvage_status: 'failed',
-      salvage_branch: null,
+      kept_commit: null,
       kept_clone: opts.clonePath,
       worker_exit_confirmed: false,
     };
@@ -711,7 +734,7 @@ async function handleWatchdogKill(opts: {
     salvageSentenceText = teardownExhaustedSentence(opts.clonePath);
   } else {
     opts.setPhase('salvaging');
-    const salvage = await salvageClone({
+    const salvage = await landKeptWork({
       dir: opts.dir,
       clonePath: opts.clonePath,
       baseSha: opts.baseSha,
@@ -721,10 +744,11 @@ async function handleWatchdogKill(opts: {
       secretValues: opts.secretValues,
       runDir: opts.runDir,
       handoffId: opts.handoff.id,
+      workItem: opts.handoff.work_item!,
       runId: opts.runId,
       mode: opts.handoff.mode,
     });
-    extraDetail = { salvage_status: salvage.status, salvage_branch: salvage.branch };
+    extraDetail = { salvage_status: salvage.status, kept_commit: salvage.commit };
     if (salvage.status === 'failed') {
       opts.markKeepClone();
       extraDetail.kept_clone = opts.clonePath;
@@ -1039,321 +1063,20 @@ export async function checkWriteScopeMountGuard(mounts: readonly string[], clone
 }
 
 /**
- * The match a same-base salvage resume selects, before the clone is
- * created: the branch name under `refs/heads/salvage/<handoff id>/` and the
- * commit it resolved to.
- */
-export interface SalvageMatch {
-  branch: string;
-  commit: string;
-}
-
-/**
- * One salvage branch not taken by a resume selection, and why: the reason
- * vocabulary is one of `parent <12 chars> is not the base <12 chars>`, `its
- * handoff has a delivery`, `its handoff's delivery was abandoned`, `its
- * changes fall outside the current write_scope`, in that priority order.
- */
-export interface SalvageSkip {
-  branch: string;
-  reason: string;
-}
-
-/**
- * shortcut: salvage and the start lock are keyed by work item and slice
- * through the handoff files, while runs and branches are still keyed by
- * handoff id; upgrade when one branch per work item is built, which removes
- * this lookup and the salvage branch family.
- *
- * First 12 characters of a full sha, for a `SalvageSkip` parent-mismatch
- * reason — never used to look anything up.
- */
-function shortSha(sha: string): string {
-  return sha.slice(0, 12);
-}
-
-/**
- * Select the newest salvage branch parented on the admission `baseSha`, in
- * the mother repo, before any clone exists. Lists `refs/heads/salvage/<handoff
- * id>/` with `git for-each-ref --sort=-refname --sort=-committerdate` (git
- * makes the LAST `--sort` flag the primary key, so this orders by committer
- * date, newest first, breaking a tie by refname, descending), then takes the
- * first branch in that order whose commit has exactly one parent equal to
- * `baseSha` (`git rev-list --parents -n 1 <commit>` prints exactly two
- * hashes, the second one the parent). A branch parented on a different base
- * (main moved, a fresh handoff was dispatched for the same slice, or it chains on a different
- * `base_ref`) is skipped, not refused, and recorded in `skipped` — a `null`
- * match means no matching salvage was found and the run
- * simply starts from its base, or falls through to the cross-handoff lookup
- * below when the handoff carries a `work_item`/`slice`. Only a failure to
- * run git itself fails the dispatch.
- * @internal pipeline.ts internal — exported only for direct unit testing.
- */
-export async function findLatestMatchingSalvage(opts: {
-  dir: string;
-  handoffId: string;
-  baseSha: string;
-}): Promise<DispatchResult<{ match: SalvageMatch | null; skipped: SalvageSkip[] }>> {
-  const prefix = `refs/heads/salvage/${opts.handoffId}/`;
-  const list = await spawnAndWait(
-    'git',
-    [...frozenGitArgs(), 'for-each-ref', '--sort=-refname', '--sort=-committerdate', '--format=%(refname)', prefix],
-    { cwd: opts.dir },
-  );
-  if (list.code !== 0) {
-    return fail('PIPELINE_FAILED', `Failed to list salvage branches for handoff ${opts.handoffId}.`, list);
-  }
-  const refs = list.stdout
-    .split('\n')
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0);
-
-  const skipped: SalvageSkip[] = [];
-  for (const ref of refs) {
-    const branch = ref.replace(/^refs\/heads\//, '');
-    const parents = await spawnAndWait(
-      'git',
-      [...frozenGitArgs(), 'rev-list', '--parents', '-n', '1', ref],
-      { cwd: opts.dir },
-    );
-    if (parents.code !== 0) continue;
-    const hashes = parents.stdout.trim().split(/\s+/).filter((hash) => hash.length > 0);
-    if (hashes.length === 2 && hashes[1] === opts.baseSha) {
-      return ok({ match: { branch, commit: hashes[0]! }, skipped });
-    }
-    const parentLabel = hashes[1] !== undefined ? shortSha(hashes[1]) : 'none';
-    skipped.push({ branch, reason: `parent ${parentLabel} is not the base ${shortSha(opts.baseSha)}` });
-  }
-  return ok({ match: null, skipped });
-}
-
-/**
- * The cross-handoff fallback salvage lookup: run only when
- * the handoff being run has no matching salvage of its own and carries a
- * `work_item`/`slice`. Lists `refs/heads/salvage/` once (same ordering as
- * `findLatestMatchingSalvage`), takes the handoff id from each ref's second
- * path segment (leaving out `excludeHandoffId`, the handoff being run, whose
- * own salvage was already checked), and parses each distinct handoff id at
- * most once (`wiki/handoffs/<id>.md`, read live from disk). A ref whose
- * handoff does not parse is counted in `unparsedCount`, not named. A parsed
- * handoff that is not `mode: implement`, does not name `workItem`/`slice`, or
- * whose `fixup_context` blankness differs from `wantFixupBlank` is left out
- * silently — never listed as a skip, since it is not a candidate for this
- * run at all. Of the remaining candidates, newest first, each is checked
- * against the parent, then write_scope, and the first with neither reason is
- * the match, ending the scan; every candidate checked before it is recorded
- * in `skipped` with the first reason that applied. Neither branch
- * `findHandoffDeliveryStatus` used to read (a per-handoff `dispatch/` branch,
- * an `abandoned/` branch) is made any more — one branch per work item means
- * the parent test is the only guard now, as it already is for a merged
- * handoff. A candidate's write_scope check runs against `writeScope` (the
- * handoff being run's CURRENT write_scope), the same rule
- * `checkSalvageAgainstWriteScope` applies to the handoff's own salvage — a
- * candidate that fails it is skipped, never refused, so a narrowed slice
- * scope never blocks a later dispatch.
- * shortcut: salvage and the start lock are keyed by work item and slice
- * through the handoff files, while runs and branches are still keyed by
- * handoff id; upgrade when one branch per work item is built, which removes
- * this lookup and the salvage branch family.
- * @internal pipeline.ts internal — exported only for direct unit testing.
- */
-export async function findCrossHandoffSalvageMatch(opts: {
-  dir: string;
-  excludeHandoffId: string;
-  workItem: string;
-  slice: string;
-  fixupContext: string | undefined;
-  baseSha: string;
-  writeScope: string[];
-}): Promise<DispatchResult<{ match: SalvageMatch | null; skipped: SalvageSkip[]; unparsedCount: number }>> {
-  const list = await spawnAndWait(
-    'git',
-    [...frozenGitArgs(), 'for-each-ref', '--sort=-refname', '--sort=-committerdate', '--format=%(refname)', 'refs/heads/salvage/'],
-    { cwd: opts.dir },
-  );
-  if (list.code !== 0) {
-    return fail('PIPELINE_FAILED', 'Failed to list salvage branches under refs/heads/salvage/.', list);
-  }
-  const refs = list.stdout
-    .split('\n')
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0);
-
-  const wantFixupBlank = (opts.fixupContext ?? '').trim() === '';
-  const parseCache = new Map<string, Handoff | null>();
-
-  const skipped: SalvageSkip[] = [];
-  let unparsedCount = 0;
-
-  for (const ref of refs) {
-    const branch = ref.replace(/^refs\/heads\//, '');
-    const segmentMatch = /^salvage\/([^/]+)\//.exec(branch);
-    if (!segmentMatch) continue;
-    const hoId = segmentMatch[1]!;
-    if (hoId === opts.excludeHandoffId) continue;
-
-    let parsed: Handoff | null;
-    if (parseCache.has(hoId)) {
-      parsed = parseCache.get(hoId)!;
-    } else {
-      const parseResult = await parseHandoff(join(opts.dir, 'wiki', 'handoffs', `${hoId}.md`));
-      parsed = parseResult.ok ? parseResult.data : null;
-      parseCache.set(hoId, parsed);
-    }
-    if (parsed === null) {
-      unparsedCount += 1;
-      continue;
-    }
-    if (parsed.mode !== 'implement') continue;
-    if (parsed.work_item !== opts.workItem) continue;
-    if (parsed.slice !== opts.slice) continue;
-    const isFixupBlank = (parsed.fixup_context ?? '').trim() === '';
-    if (isFixupBlank !== wantFixupBlank) continue;
-
-    const parents = await spawnAndWait(
-      'git',
-      [...frozenGitArgs(), 'rev-list', '--parents', '-n', '1', ref],
-      { cwd: opts.dir },
-    );
-    if (parents.code !== 0) continue;
-    const hashes = parents.stdout.trim().split(/\s+/).filter((hash) => hash.length > 0);
-    const commit = hashes[0];
-    const parent = hashes[1];
-    if (commit === undefined || parent === undefined || parent !== opts.baseSha) {
-      const parentLabel = parent !== undefined ? shortSha(parent) : 'none';
-      skipped.push({ branch, reason: `parent ${parentLabel} is not the base ${shortSha(opts.baseSha)}` });
-      continue;
-    }
-
-    const scopeCheck = await checkSalvageAgainstWriteScope({
-      dir: opts.dir,
-      baseSha: opts.baseSha,
-      commit,
-      writeScope: opts.writeScope,
-    });
-    if (!scopeCheck.ok) return scopeCheck;
-    if (scopeCheck.data.length > 0) {
-      skipped.push({ branch, reason: 'its changes fall outside the current write_scope' });
-      continue;
-    }
-
-    return ok({ match: { branch, commit }, skipped, unparsedCount });
-  }
-
-  return ok({ match: null, skipped, unparsedCount });
-}
-
-/**
- * Diff a salvage commit against the admission `baseSha`, in the mother
- * repo, and check the changed paths against the handoff's CURRENT
- * `write_scope` — run before any clone exists, so a salvage whose scope was
- * narrowed since the kill refuses the run before it costs a clone. Returns
- * the offending paths (empty array = in scope).
- * @internal pipeline.ts internal — exported only for direct unit testing.
- */
-export async function checkSalvageAgainstWriteScope(opts: {
-  dir: string;
-  baseSha: string;
-  commit: string;
-  writeScope: string[];
-}): Promise<DispatchResult<string[]>> {
-  const diff = await spawnAndWait(
-    'git',
-    [...frozenGitArgs(), 'diff', '--name-only', '--no-renames', '-z', opts.baseSha, opts.commit],
-    { cwd: opts.dir },
-  );
-  if (diff.code !== 0) {
-    return fail('PIPELINE_FAILED', `Failed to diff salvage commit ${opts.commit} against base ${opts.baseSha}.`, diff);
-  }
-  const changedFiles = diff.stdout.split('\0').filter((path) => path.length > 0);
-  const scopeCheck = checkWriteScope(changedFiles, opts.writeScope);
-  return ok(scopeCheck.ok ? [] : scopeCheck.offendingPaths);
-}
-
-// ---------------------------------------------------------------------------
-// Recovery of a handoff's earlier runs' kept clones, run once per
-// dispatch right before step 6c picks a salvage branch to resume from, so a
-// recovered branch on the same base is resumed exactly like any other salvage
-// branch. Implement handoffs only: an advisory mode grants no write
-// authority (salvageClone's own `skipped_advisory` short-circuit), so there
-// is never a kept clone from one to recover.
-// ---------------------------------------------------------------------------
-
-/** One earlier run of this handoff whose kept clone (`getClonePathForRun`, clone.ts) still exists on disk. */
-interface RecoveryCandidate {
-  runId: string;
-  runDir: string;
-  statePath: string;
-  clonePath: string;
-  /** `NaN` when `state.json`'s `started_at` is missing, unparseable, or the file itself could not be read — sorted last. */
-  startedAtMs: number;
-}
-
-/**
- * List every OTHER run directory under `.agent-runs/runs/<handoffId>/` whose
- * kept clone directory still exists, sorted ascending by `state.json`'s
- * `started_at` (a run with no readable `started_at` last) — the recovery's
- * candidate list. A missing `.agent-runs/runs/<handoffId>/` (no earlier run
- * ever happened) is zero candidates, not a failure.
- * @internal pipeline.ts internal — exported only for direct unit testing.
- */
-export async function listKeptCloneCandidates(
-  dir: string,
-  handoffId: string,
-  thisRunId: string,
-): Promise<RecoveryCandidate[]> {
-  const handoffRunsDir = join(dir, '.agent-runs', 'runs', handoffId);
-  let entries: string[];
-  try {
-    entries = await readdir(handoffRunsDir);
-  } catch {
-    return [];
-  }
-
-  const candidates: RecoveryCandidate[] = [];
-  for (const entry of entries) {
-    if (entry === thisRunId) continue;
-    const clonePath = getClonePathForRun(entry);
-    if (!existsSync(clonePath)) continue;
-
-    const runDir = join(handoffRunsDir, entry);
-    const statePath = join(runDir, 'state.json');
-    let startedAtMs = NaN;
-    try {
-      const raw = JSON.parse(await readFile(statePath, 'utf8')) as Record<string, unknown>;
-      const parsed = typeof raw.started_at === 'string' ? Date.parse(raw.started_at) : NaN;
-      if (Number.isFinite(parsed)) startedAtMs = parsed;
-    } catch {
-      // Missing or unparseable state.json — sorts last; whether this
-      // candidate is recoverable at all is decided later, when it is read
-      // again (recoverOneKeptClone skips it the same way).
-    }
-    candidates.push({ runId: entry, runDir, statePath, clonePath, startedAtMs });
-  }
-
-  candidates.sort((a, b) => {
-    const aNaN = Number.isNaN(a.startedAtMs);
-    const bNaN = Number.isNaN(b.startedAtMs);
-    if (aNaN && bNaN) return 0;
-    if (aNaN) return 1;
-    if (bNaN) return -1;
-    return a.startedAtMs - b.startedAtMs;
-  });
-  return candidates;
-}
-
-/**
  * The recovery's own scan list: built once per dispatch, only when a
- * candidate exists, never from this run's own `ctx.secretValues` — an
+ * candidate exists, never from a live run's own `ctx.secretValues` — an
  * earlier run may have carried other grants, another backend key, or another
  * family. `loadKnownSecretValues` (secret-scrub.ts)
  * already filters/dedupes through `buildSecretValueList`; its output is fed
  * back in as plain pairs alongside the snapshot of every family login file
  * that exists on the host, read here through this function's own call —
  * never through step 3d's loop above, and never with the literal expression
- * that loop's own check greps for (see step 3d-ii's comment).
+ * that loop's own check greps for (see step 3d-ii's comment). Exported so
+ * `dispatch-background.ts`'s kept-clone recovery (run before admission, for
+ * an earlier run's own clone) builds the exact same scan list this module's
+ * own run-end lands already use.
  */
-async function buildRecoveryScanList(dir: string): Promise<DispatchResult<SecretValue[]>> {
+export async function buildRecoveryScanList(dir: string): Promise<DispatchResult<SecretValue[]>> {
   const known = await loadKnownSecretValues(dir);
   if (!known.ok) return known;
 
@@ -1378,13 +1101,15 @@ async function buildRecoveryScanList(dir: string): Promise<DispatchResult<Secret
 }
 
 /**
- * The recovery's own skeleton-path list for one recovered clone: write_scope
- * file entries that exist in the clone but are absent from its own HEAD tree
- * (the files the earlier run's own step 9b created) — mirrors what
- * `precreateWriteScopeSkeleton` itself returned for that run, without
- * re-running that step.
+ * A kept clone's own skeleton-path list: write_scope file entries that exist
+ * in the clone but are absent from its own HEAD tree (the files that clone's
+ * own run created at its step 9b) — mirrors what `precreateWriteScopeSkeleton`
+ * itself returned for that run, without re-running that step. Exported for
+ * `dispatch-background.ts`'s kept-clone recovery, which has no `ctx` of its
+ * own `createdSkeletonPaths` to read (the run that created the clone is long
+ * over).
  */
-async function computeRecoverySkeletonPaths(clonePath: string, headSha: string, writeScope: string[]): Promise<string[]> {
+export async function computeKeptWorkSkeletonPaths(clonePath: string, headSha: string, writeScope: string[]): Promise<string[]> {
   const skeletonPaths: string[] = [];
   for (const rel of writeScope) {
     if (classifyEntry(rel) !== 'file') continue;
@@ -1400,181 +1125,6 @@ async function computeRecoverySkeletonPaths(clonePath: string, headSha: string, 
   return skeletonPaths;
 }
 
-/**
- * Merge a recovery outcome onto an earlier run's own `state.json`:
- * `salvage_status`/`salvage_branch`/`recovered_by_run` always; `kept_clone`
- * set to the clone path when it was kept, removed from the object when it
- * was not. A `status: running` record (its own
- * controller died without ever writing a terminal result) also gets
- * `status: failed`, a fresh `completed_at`, and the fixed error text naming
- * this run as the one that recovered it.
- */
-async function writeRecoveredRunState(
-  statePath: string,
-  state: Record<string, unknown>,
-  thisRunId: string,
-  outcome: { status: string; branch: string | null; keptClonePath?: string },
-): Promise<void> {
-  const next: Record<string, unknown> = { ...state };
-  next.salvage_status = outcome.status;
-  next.salvage_branch = outcome.branch;
-  next.recovered_by_run = thisRunId;
-  if (outcome.keptClonePath !== undefined) {
-    next.kept_clone = outcome.keptClonePath;
-  } else {
-    delete next.kept_clone;
-  }
-  if (state.status === 'running') {
-    next.status = 'failed';
-    next.completed_at = new Date().toISOString();
-    next.error =
-      `PIPELINE_FAILED: The run's controller ended without writing a result; run ${thisRunId} recovered its clone.`;
-  }
-  await writeJsonAtomic(statePath, next);
-}
-
-/**
- * Recover one kept clone. Never throws, and never
- * fails the run calling it: an unreadable/unparseable `state.json` skips the
- * candidate outright (none of the skip rules below can be read for it, so it
- * is left exactly as it is — the 24h orphan sweep is its only path forward);
- * any other failure (a `git` failure, a failed scan-list build, a failed
- * `salvageClone`) is written to the CANDIDATE's own `state.json` as
- * `salvage_status: 'failed'` with `kept_clone`, and logged verbose-only —
- * never surfaced on this run's own result.
- */
-async function recoverOneKeptClone(opts: {
-  dir: string;
-  handoffId: string;
-  workItem: string;
-  thisRunId: string;
-  attrSha: string;
-  writeScope: string[];
-  verbose: boolean | undefined;
-  candidate: RecoveryCandidate;
-  scanListResult: DispatchResult<SecretValue[]>;
-}): Promise<void> {
-  const { dir, handoffId, workItem, thisRunId, attrSha, writeScope, verbose, candidate, scanListResult } = opts;
-
-  let state: Record<string, unknown>;
-  try {
-    state = JSON.parse(await readFile(candidate.statePath, 'utf8')) as Record<string, unknown>;
-  } catch {
-    return;
-  }
-
-  const recordFailure = async (cause: string): Promise<void> => {
-    logVerbose(verbose, `warning: recovery of ${handoffId} ${candidate.runId}'s kept clone failed: ${cause}`);
-    try {
-      await writeRecoveredRunState(candidate.statePath, state, thisRunId, {
-        status: 'failed',
-        branch: null,
-        keptClonePath: candidate.clonePath,
-      });
-    } catch (err) {
-      logVerbose(verbose, `warning: recovery of ${handoffId} ${candidate.runId} could not write its state.json: ${err}`);
-    }
-  };
-
-  try {
-    if (isRunActive(state)) return;
-    if (state.worker_exit_confirmed === false) return;
-    if (state.status === 'delivered') return;
-
-    const head = await spawnAndWait('git', [...frozenGitArgs(), 'rev-parse', 'HEAD'], { cwd: candidate.clonePath });
-    if (head.code !== 0) {
-      await recordFailure(`could not resolve the kept clone's HEAD (git exited ${head.code}).`);
-      return;
-    }
-    const cloneHead = head.stdout.trim();
-
-    const dispatchParent = await spawnAndWait(
-      'git',
-      [...frozenGitArgs(), 'rev-parse', '--verify', `refs/heads/dispatch/${workItem}^`],
-      { cwd: dir },
-    );
-    if (dispatchParent.code === 0 && dispatchParent.stdout.trim() === cloneHead) {
-      // A delivery already landed on this exact base — it supersedes this clone.
-      return;
-    }
-
-    const branch = `salvage/${handoffId}/${candidate.runId}`;
-    const existingBranch = await spawnAndWait(
-      'git',
-      [...frozenGitArgs(), 'rev-parse', '--verify', `refs/heads/${branch}`],
-      { cwd: dir },
-    );
-    if (existingBranch.code === 0) {
-      await removeClone(candidate.clonePath).catch(() => undefined);
-      await writeRecoveredRunState(candidate.statePath, state, thisRunId, { status: 'saved', branch });
-      return;
-    }
-
-    if (!scanListResult.ok) {
-      await recordFailure(`could not build the recovery scan list (${scanListResult.message}).`);
-      return;
-    }
-
-    const skeletonPaths = await computeRecoverySkeletonPaths(candidate.clonePath, cloneHead, writeScope);
-    const salvage = await salvageClone({
-      dir,
-      clonePath: candidate.clonePath,
-      baseSha: cloneHead,
-      attrSha,
-      writeScope,
-      skeletonPaths,
-      secretValues: scanListResult.data,
-      runDir: candidate.runDir,
-      handoffId,
-      runId: candidate.runId,
-      mode: 'implement',
-    });
-
-    if (salvage.status === 'failed') {
-      await writeRecoveredRunState(candidate.statePath, state, thisRunId, {
-        status: salvage.status,
-        branch: salvage.branch,
-        keptClonePath: candidate.clonePath,
-      });
-      return;
-    }
-    await removeClone(candidate.clonePath).catch(() => undefined);
-    await writeRecoveredRunState(candidate.statePath, state, thisRunId, { status: salvage.status, branch: salvage.branch });
-  } catch (err) {
-    await recordFailure(err instanceof Error ? err.message : String(err));
-  }
-}
-
-/**
- * Recover every kept clone of this handoff's OTHER runs before the
- * salvage-resume selection at step 6c below.
- * Implement only; never fails this run — see `recoverOneKeptClone`'s own
- * doc.
- *
- * shortcut: a value that changed between an earlier run's launch and this
- * recovery (a rotated login, a re-issued profile value), or that the repo's
- * tables no longer name, is not in the scan list this builds — a rotated
- * login's old token is revoked by the rotation, so this is not a live leak.
- * Upgrade when a recovered salvage branch is found to hold a credential
- * value, or when a granted credential stays valid after it is replaced.
- */
-async function recoverKeptClones(opts: {
-  dir: string;
-  handoffId: string;
-  workItem: string;
-  thisRunId: string;
-  attrSha: string;
-  writeScope: string[];
-  verbose: boolean | undefined;
-}): Promise<void> {
-  const candidates = await listKeptCloneCandidates(opts.dir, opts.handoffId, opts.thisRunId);
-  if (candidates.length === 0) return;
-
-  const scanListResult = await buildRecoveryScanList(opts.dir);
-  for (const candidate of candidates) {
-    await recoverOneKeptClone({ ...opts, candidate, scanListResult });
-  }
-}
 
 /**
  * Build the Claude settings.json content injected at
@@ -2441,80 +1991,27 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
   const stagedEvidence = await stageReviewEvidence({ dir, handoff, runDir });
   if (!stagedEvidence.ok) return stagedEvidence;
 
-  // 6b-ii. Recover each kept clone of this handoff's earlier runs — before
-  // 6c picks a salvage branch to resume from, so a clone a
-  // failed salvage, an unconfirmed worker exit, a cut-short stop, or a dead
-  // controller left behind gets one more chance to reach a salvage branch
-  // (or be removed outright) instead of only waiting out the 24h orphan
-  // sweep. Implement only; never fails this run (see `recoverKeptClones`'s
-  // own doc).
-  if (handoff.mode === 'implement') {
-    await recoverKeptClones({
-      dir,
-      handoffId: handoff.id,
-      workItem: handoff.work_item!,
-      thisRunId: runId,
-      attrSha: admission.data.attrSha,
-      writeScope: handoff.write_scope,
-      verbose,
-    });
-  }
-
-  // 6c. Salvage resume selection (implement only, same base_sha only) — runs
-  // in the mother repo, before step 7 (so a matched resume's prompt carries
-  // the paragraph below) and before the clone at step 9 (so an out-of-scope
-  // salvage refuses before it costs a clone). The actual working-tree
-  // restore happens later, after step 12e's pre-jail npm ci. When the
-  // handoff's own salvage is absent, and it carries a `work_item`/`slice`,
-  // `findCrossHandoffSalvageMatch` looks for a matching
-  // salvage of an earlier handoff of the same work item and slice; the 6c
-  // refusal below stays scoped to the handoff's own out-of-scope salvage
-  // only — a cross-handoff candidate that fails the scope check is skipped
-  // inside that lookup, never refused here.
-  let resumedSalvage: SalvageMatch | null = null;
-  const skippedSalvage: { entries: SalvageSkip[]; unparsedCount: number } = { entries: [], unparsedCount: 0 };
-  if (handoff.mode === 'implement') {
-    const ownSalvage = await findLatestMatchingSalvage({
-      dir,
-      handoffId: handoff.id,
-      baseSha: admission.data.baseSha,
-    });
-    if (!ownSalvage.ok) return ownSalvage;
-    skippedSalvage.entries.push(...ownSalvage.data.skipped);
-
-    if (ownSalvage.data.match !== null) {
-      const scopeCheck = await checkSalvageAgainstWriteScope({
-        dir,
-        baseSha: admission.data.baseSha,
-        commit: ownSalvage.data.match.commit,
-        writeScope: handoff.write_scope,
-      });
-      if (!scopeCheck.ok) return scopeCheck;
-      if (scopeCheck.data.length > 0) {
-        return fail(
-          'PIPELINE_FAILED',
-          `Salvage branch ${ownSalvage.data.match.branch} changes path(s) outside the current write_scope: ` +
-            `${scopeCheck.data.join(', ')}. Start fresh (git branch -D ${ownSalvage.data.match.branch}, then ` +
-            'dispatch again) or restore the write_scope the salvage was made under.',
-          { branch: ownSalvage.data.match.branch, offendingPaths: scopeCheck.data, skippedSalvage },
-        );
-      }
-      resumedSalvage = ownSalvage.data.match;
-    } else if (handoff.work_item && handoff.slice) {
-      const crossSalvage = await findCrossHandoffSalvageMatch({
-        dir,
-        excludeHandoffId: handoff.id,
-        workItem: handoff.work_item,
-        slice: handoff.slice,
-        fixupContext: handoff.fixup_context,
-        baseSha: admission.data.baseSha,
-        writeScope: handoff.write_scope,
-      });
-      if (!crossSalvage.ok) return crossSalvage;
-      skippedSalvage.entries.push(...crossSalvage.data.skipped);
-      skippedSalvage.unparsedCount = crossSalvage.data.unparsedCount;
-      if (crossSalvage.data.match !== null) {
-        resumedSalvage = crossSalvage.data.match;
+  // 6c. Resumed-work read: the work item's branch may already end in an
+  // unfinished tail (kept commits from runs of this slice and kind that
+  // stopped) — admission's own NOT_ON_CHAIN_END gate already proved
+  // `admission.data.baseSha` is the chain's current tip, so the clone at
+  // step 9 below is cut from that tip either way; this read is only for the
+  // prompt (so a resumed run is told about it) and for naming the kept
+  // commits on the dispatch result and the response doc. Never a gate here —
+  // `checkWorkItemChain` (admission.ts) already re-applied the unfinished-
+  // work gate. Implement only.
+  let resumedFrom: ResumedWork | null = null;
+  if (handoff.mode === 'implement' && handoff.work_item) {
+    const chainHeadPeek = await findWorkItemChainHead(dir, handoff.work_item);
+    if (!chainHeadPeek.ok) return chainHeadPeek;
+    if (chainHeadPeek.data !== null) {
+      const tailPeek = await peekUnfinishedTail(dir, chainHeadPeek.data.branch);
+      if (!tailPeek.ok) return tailPeek;
+      if (tailPeek.data.tail.length > 0) {
+        resumedFrom = {
+          commits: tailPeek.data.tail.map((entry) => entry.commitSha),
+          diffBase: tailPeek.data.keptWorkBaseSha!,
+        };
       }
     }
   }
@@ -2529,7 +2026,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
     {
     family: model.family,
     ...(stagedEvidence.data !== null ? { reviewEvidence: stagedEvidence.data } : {}),
-    ...(resumedSalvage !== null ? { resumedFrom: resumedSalvage.branch } : {}),
+    ...(resumedFrom !== null ? { resumedFrom } : {}),
   });
   if (!assembled.ok) return assembled;
 
@@ -2642,7 +2139,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
   // it returns WITH one (so a stop landing in the window before the watchdog
   // kill helper actually runs cannot latch `done` and lose the salvage).
   // `createdSkeletonPaths` moves here (from a `const` inside the `try` below)
-  // so the cancel handle's cleanup can pass it to `salvageClone`; `clonePath`
+  // so the cancel handle's cleanup can pass it to `landKeptWork`; `clonePath`
   // is already in scope at this point. `lastSpawnResult` mirrors whatever the
   // worker spawn call last resolved, for the cleanup's own `teardownExhausted`
   // check. `watchdogSalvageReport` is set by `handleWatchdogKill` (via
@@ -2700,11 +2197,11 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
     if (lastSpawnResult?.teardownExhausted) {
       keepClone = true;
       process.stderr.write(
-        `[salvage] ${handoff.id} ${runId}: failed: worker exit not confirmed; the clone was kept.\n`,
+        `[kept-work] ${handoff.id} ${runId}: failed: worker exit not confirmed; the clone was kept.\n`,
       );
-      return { salvage_status: 'failed', salvage_branch: null, kept_clone: clonePath, worker_exit_confirmed: false };
+      return { salvage_status: 'failed', kept_commit: null, kept_clone: clonePath, worker_exit_confirmed: false };
     }
-    const salvage = await salvageClone({
+    const salvage = await landKeptWork({
       dir,
       clonePath,
       baseSha: admission.data.baseSha,
@@ -2714,17 +2211,18 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       secretValues: ctx.secretValues,
       runDir,
       handoffId: handoff.id,
+      workItem: handoff.work_item!,
       runId,
       mode: handoff.mode,
     });
     if (salvage.status === 'failed') {
-      // A failed salvage keeps the clone — never call `removeClone`
+      // A failed land keeps the clone — never call `removeClone`
       // on it; the outer `finally`'s own `keepClone` check mirrors this.
       keepClone = true;
-      return { salvage_status: salvage.status, salvage_branch: salvage.branch, kept_clone: clonePath };
+      return { salvage_status: salvage.status, kept_commit: salvage.commit, kept_clone: clonePath };
     }
     await removeClone(clonePath).catch(() => undefined);
-    return { salvage_status: salvage.status, salvage_branch: salvage.branch };
+    return { salvage_status: salvage.status, kept_commit: salvage.commit };
   };
 
   let capturedCancelPhase: CancelPhase | null = null;
@@ -3260,73 +2758,6 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       if (npmCi.code !== 0) {
         logVerbose(verbose, `warning: npm ci --ignore-scripts exited ${npmCi.code}: ${npmCi.stderr}`);
       }
-    }
-
-    // 12e-r. Restore the matched salvage's working tree onto the clone —
-    // AFTER every host-side setup step that reads the clone (the pre-jail
-    // npm ci just above) has already run against the trusted base tree, and
-    // BEFORE the worker ever starts. `--attr-source` pins attributes to the
-    // mother HEAD, never to a restored `.gitattributes`. The clone's index
-    // and HEAD stay at the base; only the worktree changes.
-    if (resumedSalvage !== null) {
-      // classifyEntry decides by the entry's own trailing slash alone, never
-      // by disk state (jail.ts), so this runs the same regardless of where
-      // it falls relative to the restore below.
-      const directoryEntries: string[] = [];
-      for (const rel of handoff.write_scope) {
-        const trimmed = rel.replace(/^\/+/, '').replace(/\/+$/, '');
-        if (!trimmed) continue;
-        const entryPath = join(clonePath, trimmed);
-        if (classifyEntry(rel) !== 'file') {
-          directoryEntries.push(entryPath);
-        }
-      }
-
-      logVerbose(verbose, `restoring salvage branch ${resumedSalvage.branch} into the clone`);
-      const restore = await spawnAndWait(
-        'git',
-        [...frozenGitArgs(admission.data.attrSha), 'restore', `--source=${resumedSalvage.commit}`, '--worktree', '--', '.'],
-        { cwd: clonePath },
-      );
-      if (restore.code !== 0) {
-        return fail(
-          'PIPELINE_FAILED',
-          `Failed to restore salvage branch ${resumedSalvage.branch} into the clone.`,
-          restore,
-        );
-      }
-
-      // `git restore` removes a directory once the salvage deleted its last
-      // tracked file under it — re-create every write_scope entry classified
-      // as a directory above (never a file entry: a deleted exact-file
-      // entry must still refuse below) so the mount guard has something to
-      // resolve.
-      for (const entryPath of directoryEntries) {
-        try {
-          await mkdir(entryPath, { recursive: true });
-        } catch (err) {
-          return fail(
-            'PIPELINE_FAILED',
-            `Failed to re-create write_scope directory after salvage restore: ${entryPath}`,
-            err,
-          );
-        }
-      }
-
-      // Re-run both clone-time guards over the restored tree: the mount
-      // guard (step 9d ran it on the base tree only; bwrap resolves its
-      // binds at spawn) and the secret-mask symlink check (createClone ran
-      // it on the base tree only).
-      const resumeMountGuard = await checkWriteScopeMountGuard(scopedWriteScope, clonePath);
-      if (!resumeMountGuard.ok) {
-        return fail(
-          'STALE_WRITE_SCOPE',
-          `${resumeMountGuard.message} (restored from salvage branch ${resumedSalvage.branch}.)`,
-          resumeMountGuard.detail,
-        );
-      }
-      const resumeMaskCheck = await checkMaskPathsNotSymlinks(clonePath);
-      if (!resumeMaskCheck.ok) return resumeMaskCheck;
     }
 
     // 12f. Pre-jail: start the host-side tunnel forwarder (T26/D21) — the
@@ -3932,13 +3363,14 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
           delivery = { status: 'no_changes' };
         } else {
           // A conflict's own commit never reaches the work item's branch
-          // (the land script refused it), so the clone's tree salvages the
-          // same way a watchdog kill's does, before it is removed below.
+          // (the land script refused it), so the clone's tree lands as a
+          // kept commit the same way a watchdog kill's does, before it is
+          // removed below.
           const conflictEndResult = await salvageAtRunEnd(salvageEndCtx);
           if (conflictEndResult.status !== undefined) {
             conflictSalvage = {
               status: conflictEndResult.status,
-              branch: conflictEndResult.branch ?? null,
+              keptCommit: conflictEndResult.commit ?? null,
               ...(conflictEndResult.keptClone !== undefined ? { kept_clone: conflictEndResult.keptClone } : {}),
             };
           }
@@ -4052,8 +3484,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       mountWrites,
       deniedDestinations,
       hostValidation,
-      ...(resumedSalvage !== null ? { resumedFrom: resumedSalvage.branch } : {}),
-      skippedSalvage,
+      ...(resumedFrom !== null ? { resumedFrom: resumedFrom.commits } : {}),
     });
     if (!captureResult.ok) return captureResult;
 
@@ -4131,6 +3562,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       outcome: captureResult.data.outcome,
       ...(captureResult.data.reason !== undefined ? { reason: captureResult.data.reason } : {}),
       ...(conflictSalvage !== undefined ? { salvage: conflictSalvage } : {}),
+      ...(resumedFrom !== null ? { resumedFrom: resumedFrom.commits } : {}),
     });
   } finally {
     // Settle the cancel/settle phase before the cleanup runs: a run that

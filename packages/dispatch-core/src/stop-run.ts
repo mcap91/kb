@@ -25,10 +25,10 @@ export interface StopRunResult {
   previousStatus: string;
   /** Set when the recorded process was already dead, the run was already terminal, or the cancel cleanup is still running when the wait bound elapses. */
   note?: string;
-  /** The watchdog/cancel salvage outcome, copied from the run's final `state.json` when present (v2 runs only). */
+  /** The watchdog/cancel kept-work outcome, copied from the run's final `state.json` when present (v2 runs only). */
   salvageStatus?: string;
-  /** The salvage branch, copied from the run's final `state.json` when present (v2 runs only). */
-  salvageBranch?: string | null;
+  /** The landed kept commit sha, copied from the run's final `state.json` when present (v2 runs only). */
+  keptCommit?: string | null;
 }
 
 /** Bound on how long `stopRun` waits for a signaled process to actually exit (or the run's own `state.json` to reach a terminal status) before giving up and reporting "still running". An optional third `{ waitMs }` argument overrides it, for tests. */
@@ -64,13 +64,13 @@ async function tryReadJsonRecord(path: string): Promise<Record<string, unknown> 
   }
 }
 
-/** Copy `salvage_status`/`salvage_branch` off a (possibly null) state record, when present. */
-function extractSalvageFields(record: Record<string, unknown> | null): { salvageStatus?: string; salvageBranch?: string | null } {
+/** Copy `salvage_status`/`kept_commit` off a (possibly null) state record, when present. */
+function extractSalvageFields(record: Record<string, unknown> | null): { salvageStatus?: string; keptCommit?: string | null } {
   if (!record) return {};
-  const fields: { salvageStatus?: string; salvageBranch?: string | null } = {};
+  const fields: { salvageStatus?: string; keptCommit?: string | null } = {};
   if (typeof record.salvage_status === 'string') fields.salvageStatus = record.salvage_status;
-  if ('salvage_branch' in record && (record.salvage_branch === null || typeof record.salvage_branch === 'string')) {
-    fields.salvageBranch = record.salvage_branch as string | null;
+  if ('kept_commit' in record && (record.kept_commit === null || typeof record.kept_commit === 'string')) {
+    fields.keptCommit = record.kept_commit as string | null;
   }
   return fields;
 }
@@ -94,9 +94,9 @@ function extractSalvageFields(record: Record<string, unknown> | null): { salvage
  *
  * For a v2 run, the signal target is the recorded `pid` only, never `-pgid`: the controller
  * (dispatch-controller-entry.ts) owns teardown of its own non-detached children (the forwarder,
- * any setup child, and a salvage's own bash/git children — all spawned without `detached`, so
+ * any setup child, and a kept-work land's own bash/git children — all spawned without `detached`, so
  * they share the controller's group). Signaling the group directly, as a repeated `stopRun`
- * call would, could kill a salvage mid-flight. v1 runs have no such controller and keep the
+ * call would, could kill a kept-work land mid-flight. v1 runs have no such controller and keep the
  * group signal.
  *
  * After a live process is signaled, `stopRun` no longer writes `cancelled` at once — it waits
@@ -194,7 +194,7 @@ export async function stopRun(dir: string, runId: string, opts?: { waitMs?: numb
         handoffId,
         alreadyTerminal: false,
         previousStatus,
-        note: `Run ${resolvedRunId}'s cancel cleanup may still be running; see ${statePath} for the final state (including any salvage fields) once it ends.`,
+        note: `Run ${resolvedRunId}'s cancel cleanup may still be running; see ${statePath} for the final state (including any kept-work fields) once it ends.`,
       });
     }
 

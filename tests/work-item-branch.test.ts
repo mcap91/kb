@@ -43,7 +43,7 @@ function branchSha(repoRoot: string, branch: string): string | null {
   }
 }
 
-/** Every `dispatch/`/`abandoned/`/`salvage/` branch -- the ones a run can create. */
+/** Every `dispatch/`/`abandoned/`/`salvage/` branch -- a stray `salvage/` branch would mean a kept-work regression (no code path creates one any more). */
 function dispatchBranches(repoRoot: string): string[] {
   return git(repoRoot, 'branch', '--list', 'dispatch/*', 'abandoned/*', 'salvage/*')
     .split('\n')
@@ -51,7 +51,7 @@ function dispatchBranches(repoRoot: string): string[] {
     .filter((line) => line.length > 0);
 }
 
-/** Every `dispatch/` branch only -- excludes a legitimate `salvage/` branch left by an earlier conflict. */
+/** Every `dispatch/` branch only. */
 function workItemBranches(repoRoot: string): string[] {
   return git(repoRoot, 'branch', '--list', 'dispatch/*')
     .split('\n')
@@ -419,7 +419,8 @@ describe('one branch per work item (fake-tier pipeline)', () => {
     if (!r2.ok) return;
     expect(r2.data.delivery.status).toBe('delivered');
     // Exactly one dispatch/ branch -- the stale one was replaced, not kept alongside a new one.
-    // (A salvage/ branch from the earlier conflict legitimately persists -- out of this slice's scope.)
+    // (r1's own conflict landed no kept-work commit either -- its base had already moved past
+    // the racing delivery, so the land itself conflicted too; its clone was only kept on disk.)
     expect(workItemBranches(repoRoot)).toEqual([`dispatch/${WK_ID}`]);
     expect(git(repoRoot, 'log', '-1', '--format=%s', `dispatch/${WK_ID}`)).toBe(`dispatch: ${s2.data.handoffId}`);
   });

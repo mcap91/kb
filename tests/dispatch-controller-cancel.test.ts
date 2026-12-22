@@ -115,7 +115,7 @@ describe('installCancelHandler', () => {
   });
 
   it('phase running: runs the deps in step order, exits 143, and writeCancelled receives the cleanup report', async () => {
-    const report: CancelCleanupReport = { salvage_status: 'saved', salvage_branch: 'salvage/HO-CANCEL/RUN-x' };
+    const report: CancelCleanupReport = { salvage_status: 'saved', kept_commit: 'deadbeef0201' };
     const { deps, record } = recordingDeps({ phase: 'running', cleanup: async () => report });
     await installCancelHandler(deps)();
     expect(record.order).toEqual([
@@ -229,7 +229,7 @@ describe('installCancelHandler', () => {
     expect(record.order).not.toContain('latch');
     expect(record.order).toContain('pipelineSettled');
 
-    const lateReport: CancelCleanupReport = { salvage_status: 'saved', salvage_branch: 'salvage/HO-CANCEL/RUN-late' };
+    const lateReport: CancelCleanupReport = { salvage_status: 'saved', kept_commit: 'deadbeef0202' };
     slot.register(makeRecordingHandle(record, { phase: 'running', cleanup: async () => lateReport }));
     expect(record.order).toContain('latch');
 

@@ -775,11 +775,13 @@ export interface CaptureOpts {
    */
   secretValues?: ReadonlyArray<SecretValue>;
   /**
-   * The salvage branch this run's clone was resumed from (pipeline.ts's own
-   * same-base selection before the clone was created), when one matched.
-   * Rendered as `resumed_from` in the frontmatter; omitted when absent.
+   * The kept commits (newest first) the work item's branch already carried
+   * when this run's clone was cut from it (pipeline.ts reads the branch's
+   * unfinished tail before the clone is created), when the tail is
+   * non-empty. Rendered as `resumed_from` in the frontmatter; omitted when
+   * absent.
    */
-  resumedFrom?: string;
+  resumedFrom?: string[];
   /**
    * The distinct models the claude CLI's own result line reports it ran
    * (`parseClaudeOutput`'s `canonicalModels`) -- threaded only for the
@@ -797,15 +799,6 @@ export interface CaptureOpts {
    * `agent_file_sha256` in the frontmatter below.
    */
   agentFile?: { path: string; sha256: string };
-  /**
-   * Every salvage branch step 6c's resume selection looked at but did not
-   * take (pipeline.ts's own `SalvageSkip[]`, structurally mirrored here
-   * rather than imported, to avoid a capture.ts -> pipeline.ts import), plus
-   * the count of salvage branches whose handoff could not be parsed.
-   * Rendered under `## Skipped Salvage`, one line each; omitted when both
-   * are empty.
-   */
-  skippedSalvage?: { entries: { branch: string; reason: string }[]; unparsedCount: number };
 }
 
 export interface CaptureResult {
@@ -1264,30 +1257,6 @@ function formatDeniedDestinationsSection(deniedDestinations: CaptureOpts['denied
 }
 
 /**
- * Render the `## Skipped Salvage` section: one line per
- * entry the resume selection passed over (`<branch>: <reason>`), then, when
- * one or more salvage branches belonged to a handoff that did not parse,
- * one summary line (never named individually, since an unparsed handoff's
- * own work item/slice can't be confirmed). Returns an empty array when
- * there is nothing to show.
- */
-function formatSkippedSalvageSection(skippedSalvage: CaptureOpts['skippedSalvage']): string[] {
-  if (!skippedSalvage) return [];
-  const { entries, unparsedCount } = skippedSalvage;
-  if (entries.length === 0 && unparsedCount === 0) return [];
-
-  const lines: string[] = ['## Skipped Salvage', ''];
-  for (const entry of entries) {
-    lines.push(`- ${entry.branch}: ${entry.reason}`);
-  }
-  if (unparsedCount > 0) {
-    lines.push(`${unparsedCount} salvage branches of handoffs that do not parse`);
-  }
-  lines.push('');
-  return lines;
-}
-
-/**
  * Serialize a `BackendFingerprint` for the `backend_fingerprint` provenance
  * field. host/model are written even when `serverVersion` is null (no
  * version endpoint for this backend kind, or the probe failed) — losing
@@ -1374,7 +1343,9 @@ export async function writeResponseDoc(opts: CaptureOpts): Promise<DispatchResul
   if (opts.backendFingerprint) frontmatterLines.push(`backend_fingerprint: ${formatBackendFingerprint(opts.backendFingerprint)}`);
   if (opts.wikiCommit) frontmatterLines.push(`wiki_commit: ${opts.wikiCommit}`);
   if (opts.inferenceProvider) frontmatterLines.push(`inference_provider: ${opts.inferenceProvider}`);
-  if (opts.resumedFrom) frontmatterLines.push(`resumed_from: ${opts.resumedFrom}`);
+  if (opts.resumedFrom && opts.resumedFrom.length > 0) {
+    frontmatterLines.push(`resumed_from: [${opts.resumedFrom.map((sha) => JSON.stringify(sha)).join(', ')}]`);
+  }
   // WK-0166: stamp the recovery evidence merge-delivery needs so it can read
   // frontmatter instead of re-parsing the rendered `## Worker Report` markdown
   // (the regex it used to run stopped at the FIRST `\n## `, which is the
@@ -1435,7 +1406,6 @@ export async function writeResponseDoc(opts: CaptureOpts): Promise<DispatchResul
     bodyLines.push(...formatMountWritesSection(opts.mountWrites));
   }
   bodyLines.push(...formatDeniedDestinationsSection(opts.deniedDestinations));
-  bodyLines.push(...formatSkippedSalvageSection(opts.skippedSalvage));
   if (opts.recoveryEvidence) {
     bodyLines.push(...formatRecoveryBlockSection(opts.recoveryEvidence));
   }

@@ -108,9 +108,9 @@ function shQuote(value: string): string {
 /**
  * The `spawn` argv for a frozen git invocation: `git`'s flags, attribute pin
  * first when given. Exported so pipeline.ts's own mother-repo and clone-side
- * git calls (the salvage-resume selection, scope check and restore) use the
- * exact same frozen config this module's own scripts carry, rather than a
- * second copy that could drift.
+ * git calls (the chain-head/ancestor checks a kept-clone recovery runs before
+ * it lands) use the exact same frozen config this module's own scripts carry,
+ * rather than a second copy that could drift.
  */
 export function frozenGitArgs(attrSha?: string): string[] {
   return [
@@ -787,9 +787,9 @@ export interface LandScriptOpts {
   attrSha: string;
   /** The checked TREE from `parseStageOutput` (already validated 40/64-hex). */
   tree: string;
-  /** Branch under `refs/heads/` to land on (the caller's choice — an implement land passes `dispatch/<work item>`; a salvage land passes `salvage/<handoffId>/<runId>` instead). */
+  /** Branch under `refs/heads/` to land on — always `dispatch/<work item>`, whether this call lands a delivery or a kept-work commit. */
   branch: string;
-  /** Commit message; default `dispatch: <handoffId>`. */
+  /** Commit message; default `dispatch: <handoffId>` (a kept-work land passes `unfinished: <handoffId>` instead). */
   message?: string;
 }
 
@@ -802,9 +802,10 @@ export type LandParseResult = { ok: true; outcome: LandOutcome } | { ok: false; 
 
 /**
  * Land script: `commit-tree TREE -p BASE_SHA` with the pinned identity, then
- * a CAS push onto `refs/heads/<branch>` (the caller's choice — an implement
- * land passes `dispatch/<work item>`; a salvage land passes
- * `salvage/<handoffId>/<runId>` instead). The push is allowed — by lease,
+ * a CAS push onto `refs/heads/<branch>` — always `dispatch/<work item>`,
+ * whether this call lands a delivery or a kept-work commit (the message and
+ * the tree are the only things that differ between the two). The push is
+ * allowed — by lease,
  * never a bare force — in three cases: the branch does not exist yet; its
  * tip is exactly `BASE_SHA` (the ordinary advance, one slice or fix-up
  * commit after another); or its tip is already an ancestor of the mother's

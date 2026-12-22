@@ -13,14 +13,16 @@
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 import { execFileSync } from 'node:child_process';
 
 import {
   controllerWasSpawned,
+  dispatch,
   launchDispatchBackground,
   pollDispatchStartGate,
+  type DispatchCallOpts,
 } from '../packages/dispatch-core/src/dispatch-background.js';
 import {
   buildRunningState,
@@ -31,6 +33,9 @@ import { ok, fail, type DispatchResult } from '../packages/dispatch-core/src/err
 import type { DeliveryOutcome } from '../packages/dispatch-core/src/delivery.js';
 import type { DispatchResult2 } from '../packages/dispatch-core/src/pipeline.js';
 import { writeJsonAtomic } from '../packages/dispatch-core/src/run-state.js';
+import { getClonePathForRun } from '../packages/dispatch-core/src/clone.js';
+import { acquireLock } from '../packages/dispatch-core/src/file-lock.js';
+import { bootstrap } from '@kb/wiki-core';
 import { writeHostConfig } from './helpers/host-config-fixture.js';
 
 // The "forced order" test below needs the controller spawn
@@ -502,10 +507,10 @@ describe('deriveTerminalFields', () => {
     });
   });
 
-  it('a watchdog-kill detail carrying salvage_status/salvage_branch returns both alongside the three AC4 fields', () => {
+  it('a watchdog-kill detail carrying salvage_status/kept_commit returns both alongside the three AC4 fields', () => {
     const result: DispatchResult<DispatchResult2> = fail(
       'PIPELINE_FAILED',
-      'Worker timed out after 3600s (watchdog fired). Work so far is saved on branch salvage/HO-0001/RUN-abc; it never merges.',
+      "Worker timed out after 3600s (watchdog fired). Work so far is kept on the work item's branch (commit deadbeef0301); the next build of this slice resumes from it.",
       {
         stdout: '',
         stderr: '',
@@ -516,7 +521,7 @@ describe('deriveTerminalFields', () => {
         streamDrainTimedOut: false,
         configured_limit_seconds: 3600,
         salvage_status: 'saved',
-        salvage_branch: 'salvage/HO-0001/RUN-abc',
+        kept_commit: 'deadbeef0301',
       },
     );
     const terminal = deriveTerminalFields(result, null, {
@@ -525,10 +530,10 @@ describe('deriveTerminalFields', () => {
       now: '2026-11-12T01:00:00.000Z',
     });
     expect(terminal.salvage_status).toBe('saved');
-    expect(terminal.salvage_branch).toBe('salvage/HO-0001/RUN-abc');
+    expect(terminal.kept_commit).toBe('deadbeef0301');
   });
 
-  it('a non-timeout failure carries none of the three AC4 fields nor the two salvage fields, even when timing is supplied', () => {
+  it('a non-timeout failure carries none of the three AC4 fields nor the two kept-work fields, even when timing is supplied', () => {
     const result: DispatchResult<DispatchResult2> = fail('PREFLIGHT_FAILED', 'bwrap userns unavailable');
     const terminal = deriveTerminalFields(result, null, {
       startedAt: '2026-11-12T00:00:00.000Z',
@@ -539,32 +544,32 @@ describe('deriveTerminalFields', () => {
     expect(terminal).not.toHaveProperty('elapsed_seconds');
     expect(terminal).not.toHaveProperty('heartbeat_age_seconds');
     expect(terminal).not.toHaveProperty('salvage_status');
-    expect(terminal).not.toHaveProperty('salvage_branch');
+    expect(terminal).not.toHaveProperty('kept_commit');
   });
 
-  // salvage_status/salvage_branch/kept_clone are written by EVERY run end
-  // that salvaged, not only a watchdog kill — decoupled from the three
-  // watchdog kill fields, which stay watchdog-only.
-  it('a non-timeout failure whose detail carries salvage_status, salvage_branch and kept_clone writes all three and none of the three kill fields', () => {
+  // salvage_status/kept_commit/kept_clone are written by EVERY run end
+  // that lands kept work, not only a watchdog kill — decoupled from the
+  // three watchdog kill fields, which stay watchdog-only.
+  it('a non-timeout failure whose detail carries salvage_status, kept_commit and kept_clone writes all three and none of the three kill fields', () => {
     const result: DispatchResult<DispatchResult2> = fail(
       'DELIVERY_FAILED',
-      'Stage script exited with code 1. Work not saved: stage always fails; the clone is kept at /tmp/kb-dispatch-clone-abc.',
+      'Stage script exited with code 1. Work not kept: stage always fails; the clone is kept at /tmp/kb-dispatch-clone-abc.',
       {
         salvage_status: 'failed',
-        salvage_branch: null,
+        kept_commit: null,
         kept_clone: '/tmp/kb-dispatch-clone-abc',
       },
     );
     const terminal = deriveTerminalFields(result, null);
     expect(terminal.salvage_status).toBe('failed');
-    expect(terminal.salvage_branch).toBeNull();
+    expect(terminal.kept_commit).toBeNull();
     expect(terminal.kept_clone).toBe('/tmp/kb-dispatch-clone-abc');
     expect(terminal).not.toHaveProperty('configured_limit_seconds');
     expect(terminal).not.toHaveProperty('elapsed_seconds');
     expect(terminal).not.toHaveProperty('heartbeat_age_seconds');
   });
 
-  it('a conflict delivery result with salvage set writes salvage_status/salvage_branch/kept_clone from it', () => {
+  it('a conflict delivery result with salvage set writes salvage_status/kept_commit/kept_clone from it', () => {
     const result: DispatchResult<DispatchResult2> = ok({
       runId: 'RUN-conflict',
       handoffId: 'HO-0001',
@@ -574,11 +579,11 @@ describe('deriveTerminalFields', () => {
       runDir: '/tmp/run-dir',
       outcome: 'failed',
       reason: 'delivery_conflict',
-      salvage: { status: 'saved', branch: 'salvage/HO-0001/RUN-conflict', kept_clone: undefined },
+      salvage: { status: 'saved', keptCommit: 'deadbeef0302', kept_clone: undefined },
     });
     const terminal = deriveTerminalFields(result, null);
     expect(terminal.salvage_status).toBe('saved');
-    expect(terminal.salvage_branch).toBe('salvage/HO-0001/RUN-conflict');
+    expect(terminal.kept_commit).toBe('deadbeef0302');
     expect(terminal).not.toHaveProperty('kept_clone');
     expect(terminal.reason).toBe('delivery_conflict');
   });
@@ -939,5 +944,265 @@ Placeholder.
     expect(launch1.ok).toBe(false); // the fake controller never writes state.json, so launch1 itself times out.
 
     expect(await lockExists(root, 'WK-9496')).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// dispatch() — kept-clone recovery before admission (recoverKeptClonesBeforeDispatch,
+// dispatch-background.ts). Full real git + run-state fixtures; `launch` is
+// stubbed (mockLaunch) so no controller is ever spawned — recovery itself is
+// pure git + fs work, independent of the pipeline.
+// ---------------------------------------------------------------------------
+
+describe('dispatch — kept-clone recovery before admission', () => {
+  let roots: string[] = [];
+  let cloneRunIds: string[] = [];
+
+  afterEach(async () => {
+    // clone.ts's CANONICAL_CLONE_ROOT freezes os.homedir() at module import,
+    // before any test's HOME override could apply -- every kept clone this
+    // suite makes lands under the real operator HOME. Removed by run id here,
+    // never left for the 24h orphan sweep.
+    await Promise.all(cloneRunIds.map((runId) => rm(getClonePathForRun(runId), { recursive: true, force: true })));
+    cloneRunIds = [];
+    await Promise.all(roots.map((root) => rm(root, { recursive: true, force: true })));
+    roots = [];
+  });
+
+  /** A git repo with a two-row `## Slices` table (`s1`, `s2`), each scoped to its own `src/<id>.ts`. */
+  async function setupRecoveryRepo(workItem: string): Promise<string> {
+    const root = await mkdtemp(join(tmpdir(), 'kb-dispatch-recovery-'));
+    roots.push(root);
+    await mkdir(join(root, 'wiki', '.dispatch'), { recursive: true });
+    const boot = await bootstrap({ dir: root, repo: 'test/repo' });
+    if (!boot.ok) throw new Error(boot.message);
+    execFileSync('git', ['init'], { cwd: root });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: root });
+    execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: root });
+
+    await mkdir(join(root, 'src'), { recursive: true });
+    await writeFile(join(root, 'src', 's1.ts'), 'export const s1 = 1;\n', 'utf8');
+    await writeFile(join(root, 'src', 's2.ts'), 'export const s2 = 1;\n', 'utf8');
+    await mkdir(join(root, 'wiki', 'issues'), { recursive: true });
+    await writeFile(
+      join(root, 'wiki', 'issues', `${workItem}.md`),
+      `---\nid: "${workItem}"\ntitle: "Fixture WK"\nstatus: todo\ninitiative: IN-9000\n---\n\n# ${workItem}: Fixture\n\n` +
+        '## Objective\n\nFixture work item.\n\n' +
+        '## Slices\n\n| id | title | write_scope | depends_on | validation | status |\n' +
+        '|----|-------|-------------|------------|------------|--------|\n' +
+        '| s1 | Slice one | src/s1.ts | | npm test | todo |\n' +
+        '| s2 | Slice two | src/s2.ts | | npm test | todo |\n' +
+        '\n### Slice s1\n\nBuild s1.\n\n#### Acceptance\n\n- [ ] s1 works\n' +
+        '\n### Slice s2\n\nBuild s2.\n\n#### Acceptance\n\n- [ ] s2 works\n',
+      'utf8',
+    );
+    await mkdir(join(root, 'wiki', 'handoffs'), { recursive: true });
+    await mkdir(join(root, 'wiki', '.dispatch'), { recursive: true });
+    await writeFile(
+      join(root, 'wiki', '.dispatch', 'backends.json'),
+      JSON.stringify({ 'claude-saas': { family: 'claude', base_url: null, api_key_env: null } }, null, 2),
+      'utf8',
+    );
+    await writeFile(
+      join(root, 'wiki', '.dispatch', 'models.json'),
+      JSON.stringify({ 'claude-sonnet-5': { available_on: ['claude-saas'], model_id: 'claude-sonnet-5' } }, null, 2),
+      'utf8',
+    );
+    await writeFile(join(root, 'wiki', '.dispatch', 'profiles.json'), JSON.stringify({ schema_version: 1 }), 'utf8');
+    await writeHostConfig({ backends: { 'claude-saas': null } });
+
+    execFileSync('git', ['add', '-A'], { cwd: root });
+    execFileSync('git', ['commit', '-m', 'initial commit'], { cwd: root });
+    return root;
+  }
+
+  /** A candidate run's own handoff file — work-item-chain.ts/listKeptCloneCandidates read it live off disk for its fixup/slice kind. */
+  async function writeCandidateHandoff(
+    root: string,
+    hoId: string,
+    opts: { workItem: string; slice: string; fixupContext?: string },
+  ): Promise<void> {
+    const fixupLine = opts.fixupContext !== undefined ? `\nfixup_context: ${JSON.stringify(opts.fixupContext)}` : '';
+    await writeFile(
+      join(root, 'wiki', 'handoffs', `${hoId}.md`),
+      [
+        '---',
+        `id: ${hoId}`,
+        'title: Candidate fixture',
+        'mode: implement',
+        `write_scope: ["src/${opts.slice}.ts"]`,
+        'base_ref: null',
+        'web: false',
+        'credentials: []',
+        'data_mounts: []',
+        'read_first: []',
+        `work_item: ${opts.workItem}`,
+        `slice: ${opts.slice}${fixupLine}`,
+        'acceptance:',
+        '  - "AC-1: placeholder"',
+        'validation: ["npm test"]',
+        'status: draft',
+        '---',
+        '',
+        '## Task',
+        'Candidate fixture; never dispatched directly.',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+  }
+
+  /** A real `git clone` at `getClonePathForRun`'s own path, checked out at `baseSha`, with `files` written uncommitted. */
+  async function makeKeptClone(runId: string, root: string, baseSha: string, files: Record<string, string>): Promise<string> {
+    const clonePath = getClonePathForRun(runId);
+    cloneRunIds.push(runId);
+    await rm(clonePath, { recursive: true, force: true });
+    await mkdir(dirname(clonePath), { recursive: true });
+    execFileSync('git', ['clone', root, clonePath], { stdio: 'ignore' });
+    execFileSync('git', ['checkout', baseSha], { cwd: clonePath, stdio: 'ignore' });
+    for (const [relPath, content] of Object.entries(files)) {
+      await writeFile(join(clonePath, relPath), content, 'utf8');
+    }
+    return clonePath;
+  }
+
+  async function writeCandidateState(root: string, hoId: string, runId: string, state: Record<string, unknown>): Promise<string> {
+    const runDir = join(root, '.agent-runs', 'runs', hoId, runId);
+    await mkdir(runDir, { recursive: true });
+    await writeFile(join(runDir, 'state.json'), `${JSON.stringify(state, null, 2)}\n`, 'utf8');
+    return runDir;
+  }
+
+  async function readCandidateState(root: string, hoId: string, runId: string): Promise<Record<string, unknown>> {
+    const raw = await readFile(join(root, '.agent-runs', 'runs', hoId, runId, 'state.json'), 'utf8');
+    return JSON.parse(raw) as Record<string, unknown>;
+  }
+
+  function mockLaunch(): { launch: DispatchCallOpts['launch']; calls: unknown[] } {
+    const calls: unknown[] = [];
+    const launch = (async (opts: unknown) => {
+      calls.push(opts);
+      return ok({
+        runId: 'RUN-mock',
+        handoffId: 'HO-mock',
+        model: 'claude-sonnet-5',
+        status: 'running' as const,
+        runDir: '/mock/run-dir',
+        statePath: '/mock/run-dir/state.json',
+        logPath: '/mock/run-dir/worker-output.log',
+        responsePath: '/mock/HO-mock.response.md',
+        pid: 4242,
+        watch: 'npx tsx mock-watch --run-id RUN-mock',
+      });
+    }) as DispatchCallOpts['launch'];
+    return { launch, calls };
+  }
+
+  it('lands a matching candidate before createHandoff/admission, removes its clone, and leaves a different-slice candidate in place, named in the result', async () => {
+    const root = await setupRecoveryRepo('WK-9600');
+    const baseSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root }).toString().trim();
+
+    await writeCandidateHandoff(root, 'HO-9603', { workItem: 'WK-9600', slice: 's1' });
+    const clone1 = await makeKeptClone('RUN-00000000-0000-4000-8000-000000009601', root, baseSha, { 'src/s1.ts': 'export const s1 = 2;\n' });
+    await writeCandidateState(root, 'HO-9603', 'RUN-00000000-0000-4000-8000-000000009601', {
+      schema_version: 2, run_id: 'RUN-00000000-0000-4000-8000-000000009601', handoff_id: 'HO-9603', work_item: 'WK-9600', slice: 's1', mode: 'implement',
+      model: 'claude-sonnet-5', status: 'failed', pid: 999999999, pgid: 999999999,
+      started_at: '2026-01-01T00:00:00.000Z', heartbeat_at: '2026-01-01T00:00:05.000Z', completed_at: '2026-01-01T00:00:05.000Z',
+      outcome: 'failed', delivery_status: null, branch: null, error: 'PIPELINE_FAILED: stage always fails; the clone is kept.',
+    });
+
+    await writeCandidateHandoff(root, 'HO-9604', { workItem: 'WK-9600', slice: 's2' });
+    const clone2 = await makeKeptClone('RUN-00000000-0000-4000-8000-000000009602', root, baseSha, { 'src/s2.ts': 'export const s2 = 2;\n' });
+    await writeCandidateState(root, 'HO-9604', 'RUN-00000000-0000-4000-8000-000000009602', {
+      schema_version: 2, run_id: 'RUN-00000000-0000-4000-8000-000000009602', handoff_id: 'HO-9604', work_item: 'WK-9600', slice: 's2', mode: 'implement',
+      model: 'claude-sonnet-5', status: 'failed', pid: 999999999, pgid: 999999999,
+      started_at: '2026-01-01T00:01:00.000Z', heartbeat_at: '2026-01-01T00:01:05.000Z', completed_at: '2026-01-01T00:01:05.000Z',
+      outcome: 'failed', delivery_status: null, branch: null, error: 'PIPELINE_FAILED: stage always fails; the clone is kept.',
+    });
+
+    const { launch, calls } = mockLaunch();
+    const result = await dispatch({ dir: root, work_item: 'WK-9600', slice: 's1', launch });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(calls).toHaveLength(1);
+    expect(result.data.unlandedKeptClones).toEqual(['RUN-00000000-0000-4000-8000-000000009602']);
+
+    const branchSha = execFileSync('git', ['rev-parse', 'dispatch/WK-9600'], { cwd: root }).toString().trim();
+    expect(execFileSync('git', ['log', '-1', '--format=%s', branchSha], { cwd: root }).toString().trim()).toBe('unfinished: HO-9603');
+    expect(execFileSync('git', ['show', `${branchSha}:src/s1.ts`], { cwd: root }).toString()).toBe('export const s1 = 2;\n');
+    expect(execFileSync('git', ['rev-parse', `${branchSha}^`], { cwd: root }).toString().trim()).toBe(baseSha);
+
+    const state1 = await readCandidateState(root, 'HO-9603', 'RUN-00000000-0000-4000-8000-000000009601');
+    expect(state1.salvage_status).toBe('saved');
+    expect(state1.kept_commit).toBe(branchSha);
+    expect(state1.recovered_at).toEqual(expect.any(String));
+    expect(await readdirSafe(dirname(clone1))).not.toContain(basename(clone1));
+
+    const state2 = await readCandidateState(root, 'HO-9604', 'RUN-00000000-0000-4000-8000-000000009602');
+    expect(state2.salvage_status).toBeUndefined();
+    await readFile(join(clone2, 'src', 's2.ts'), 'utf8');
+  });
+
+  it('while an implement run of the work item is active, lands no kept clone, and the branch tip is unchanged', async () => {
+    const root = await setupRecoveryRepo('WK-9601');
+    const baseSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root }).toString().trim();
+
+    await writeCandidateHandoff(root, 'HO-9605', { workItem: 'WK-9601', slice: 's1' });
+    await makeKeptClone('RUN-00000000-0000-4000-8000-000000009610', root, baseSha, { 'src/s1.ts': 'export const s1 = 2;\n' });
+    await writeCandidateState(root, 'HO-9605', 'RUN-00000000-0000-4000-8000-000000009610', {
+      schema_version: 2, run_id: 'RUN-00000000-0000-4000-8000-000000009610', handoff_id: 'HO-9605', work_item: 'WK-9601', slice: 's1', mode: 'implement',
+      model: 'claude-sonnet-5', status: 'failed', pid: 999999999, pgid: 999999999,
+      started_at: '2026-01-01T00:00:00.000Z', heartbeat_at: '2026-01-01T00:00:05.000Z', completed_at: '2026-01-01T00:00:05.000Z',
+      outcome: 'failed', delivery_status: null, branch: null, error: 'kept.',
+    });
+
+    // A second, ACTIVE run of the same work item (this test process's own pid, so isRunActive is true).
+    await writeCandidateHandoff(root, 'HO-9606', { workItem: 'WK-9601', slice: 's1' });
+    await writeCandidateState(root, 'HO-9606', 'RUN-00000000-0000-4000-8000-000000009611', {
+      schema_version: 2, run_id: 'RUN-00000000-0000-4000-8000-000000009611', handoff_id: 'HO-9606', work_item: 'WK-9601', slice: 's1', mode: 'implement',
+      model: 'claude-sonnet-5', status: 'running', pid: process.pid, pgid: process.pid,
+      started_at: '2026-01-01T00:02:00.000Z', heartbeat_at: new Date().toISOString(), completed_at: null,
+      outcome: null, delivery_status: null, branch: null, error: null,
+    });
+
+    const { launch } = mockLaunch();
+    const result = await dispatch({ dir: root, work_item: 'WK-9601', slice: 's1', launch });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data.unlandedKeptClones).toEqual(['RUN-00000000-0000-4000-8000-000000009610']);
+
+    // No branch was ever created -- the tip the active run was cut from never moved.
+    expect(() => execFileSync('git', ['rev-parse', '--verify', 'refs/heads/dispatch/WK-9601'], { cwd: root, stdio: 'ignore' })).toThrow();
+    const state1 = await readCandidateState(root, 'HO-9605', 'RUN-00000000-0000-4000-8000-000000009610');
+    expect(state1.salvage_status).toBeUndefined();
+  });
+
+  it('a recovery that finds the start lock held refuses ACTIVE_RUN_EXISTS, naming the holder, and writes no handoff file', async () => {
+    const root = await setupRecoveryRepo('WK-9602');
+    const baseSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root }).toString().trim();
+
+    await writeCandidateHandoff(root, 'HO-9607', { workItem: 'WK-9602', slice: 's1' });
+    await makeKeptClone('RUN-00000000-0000-4000-8000-000000009620', root, baseSha, { 'src/s1.ts': 'export const s1 = 2;\n' });
+    await writeCandidateState(root, 'HO-9607', 'RUN-00000000-0000-4000-8000-000000009620', {
+      schema_version: 2, run_id: 'RUN-00000000-0000-4000-8000-000000009620', handoff_id: 'HO-9607', work_item: 'WK-9602', slice: 's1', mode: 'implement',
+      model: 'claude-sonnet-5', status: 'failed', pid: 999999999, pgid: 999999999,
+      started_at: '2026-01-01T00:00:00.000Z', heartbeat_at: '2026-01-01T00:00:05.000Z', completed_at: '2026-01-01T00:00:05.000Z',
+      outcome: 'failed', delivery_status: null, branch: null, error: 'kept.',
+    });
+
+    await mkdir(join(root, '.agent-runs', 'locks'), { recursive: true });
+    const lockResult = await acquireLock(join(root, '.agent-runs', 'locks', 'start-WK-9602.lock'), 30_000, 'HO-OTHER');
+    expect(lockResult.acquired).toBe(true);
+
+    const before = (await readdirSafe(join(root, 'wiki', 'handoffs'))).sort();
+    const { launch, calls } = mockLaunch();
+    const result = await dispatch({ dir: root, work_item: 'WK-9602', slice: 's1', launch });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('ACTIVE_RUN_EXISTS');
+    expect(result.message).toContain('HO-OTHER');
+    expect(calls).toHaveLength(0);
+    const after = (await readdirSafe(join(root, 'wiki', 'handoffs'))).sort();
+    expect(after).toEqual(before);
   });
 });

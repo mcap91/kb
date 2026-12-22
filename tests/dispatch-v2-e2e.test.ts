@@ -1622,24 +1622,28 @@ describe('dispatch v2 e2e (fake-tier) — export_mount value scan (mocked spawnI
     }
   }, 120_000);
 
-  it('the same leak plus an in-scope write salvages the in-scope file before removing the clone, naming nothing from the mount', async () => {
+  it('the same leak plus an in-scope write keeps the in-scope file on the work item branch before removing the clone, naming nothing from the mount', async () => {
     const { repoRoot, mountDir, secretsDir, result } = await runWithMountWrite({ cleanClone: true, exitCode: 0 });
     try {
       expect(result.ok).toBe(false);
       if (result.ok) return;
       expect(result.error).toBe('DELIVERY_FAILED');
       expect(result.message).toContain('HF_TOKEN');
-      const branchMatch = /salvage\/HO-S3TEST\/[^\s;]+/.exec(result.message);
-      expect(branchMatch).not.toBeNull();
-      const branch = branchMatch![0];
-      expect(result.detail).toMatchObject({ salvage_status: 'saved', salvage_branch: branch });
-      const tracked = execFileSync('git', ['ls-tree', '-r', '--name-only', branch], { cwd: repoRoot })
+      const commitMatch = /\(commit ([0-9a-f]+)\)/.exec(result.message);
+      expect(commitMatch).not.toBeNull();
+      const commit = commitMatch![1];
+      expect(result.detail).toMatchObject({ salvage_status: 'saved', kept_commit: commit });
+      expect(execFileSync('git', ['log', '-1', '--format=%s', commit!], { cwd: repoRoot }).toString().trim()).toBe(
+        'unfinished: HO-S3TEST',
+      );
+      expect(execFileSync('git', ['rev-parse', 'dispatch/WK-9003'], { cwd: repoRoot }).toString().trim()).toBe(commit);
+      const tracked = execFileSync('git', ['ls-tree', '-r', '--name-only', commit!], { cwd: repoRoot })
         .toString()
         .trim()
         .split('\n');
       expect(tracked).toContain('src/greet.mjs');
       expect(tracked.some((path) => path.includes('leaked'))).toBe(false);
-      const shown = execFileSync('git', ['show', `${branch}:src/greet.mjs`], { cwd: repoRoot }).toString();
+      const shown = execFileSync('git', ['show', `${commit}:src/greet.mjs`], { cwd: repoRoot }).toString();
       expect(shown).toBe('export const x = 1;\n');
     } finally {
       await rm(repoRoot, { recursive: true, force: true });

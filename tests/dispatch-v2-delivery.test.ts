@@ -1509,8 +1509,8 @@ describe('delivery.ts — stage -> check -> land over one tree', () => {
 
   it('with branch and message set, lands on that ref with that commit subject instead of dispatch/<id>', async () => {
     const fixture = await makeGitFixture();
-    const handoffId = 'HO-S2A-SALVAGE';
-    const salvageBranch = `salvage/${handoffId}/RUN-abc`;
+    const handoffId = 'HO-S2A-KEPTWORK';
+    const workItemBranch = 'dispatch/WK-9002';
     try {
       await mkdir(join(fixture.cloneRepo, 'src'), { recursive: true });
       await writeFile(join(fixture.cloneRepo, 'src', 'partial.ts'), 'partial\n', 'utf8');
@@ -1526,8 +1526,8 @@ describe('delivery.ts — stage -> check -> land over one tree', () => {
         baseSha: fixture.baseSha,
         attrSha: fixture.baseSha,
         tree: run.stage.tree,
-        branch: salvageBranch,
-        message: `salvage: ${handoffId} RUN-abc`,
+        branch: workItemBranch,
+        message: `unfinished: ${handoffId}`,
       });
       const exec = await execBash({ scriptContent: landScript.scriptContent, timeoutMs: 120_000 });
       expect(exec.ok).toBe(true);
@@ -1537,10 +1537,10 @@ describe('delivery.ts — stage -> check -> land over one tree', () => {
       expect(landed.ok).toBe(true);
       if (!landed.ok || landed.outcome.status !== 'delivered') return;
 
-      // Lands on the salvage ref, not dispatch/<id>, and with the salvage subject.
-      expect(gitOut(fixture.motherRepo, ['rev-parse', `refs/heads/${salvageBranch}`]).trim()).toBe(landed.outcome.commitSha);
-      expect(gitOut(fixture.motherRepo, ['log', '-1', '--format=%s', `refs/heads/${salvageBranch}`]).trim()).toBe(
-        `salvage: ${handoffId} RUN-abc`,
+      // Lands on the given ref, not dispatch/<handoff id>, and with the given subject.
+      expect(gitOut(fixture.motherRepo, ['rev-parse', `refs/heads/${workItemBranch}`]).trim()).toBe(landed.outcome.commitSha);
+      expect(gitOut(fixture.motherRepo, ['log', '-1', '--format=%s', `refs/heads/${workItemBranch}`]).trim()).toBe(
+        `unfinished: ${handoffId}`,
       );
       expect(() => gitOut(fixture.motherRepo, ['rev-parse', `refs/heads/dispatch/${handoffId}`])).toThrow();
     } finally {
@@ -1564,11 +1564,11 @@ describe('delivery.ts — describeExecStepFailure builds every delivery-step mes
       'Land script exited with code 3.',
     );
     expect(
-      describeExecStepFailure('salvage land', 900_000, { timedOut: false, exitCode: 2 }, { period: false }),
-    ).toBe('salvage land script exited with code 2');
+      describeExecStepFailure('Kept-work land', 900_000, { timedOut: false, exitCode: 2 }, { period: false }),
+    ).toBe('Kept-work land script exited with code 2');
     expect(
-      describeExecStepFailure('salvage land', 50, { timedOut: true, exitCode: 15 }, { period: false }),
-    ).toBe('salvage land step timed out after 0.05 s');
+      describeExecStepFailure('Kept-work land', 50, { timedOut: true, exitCode: 15 }, { period: false }),
+    ).toBe('Kept-work land step timed out after 0.05 s');
   });
 });
 

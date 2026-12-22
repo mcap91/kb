@@ -293,15 +293,15 @@ export interface V2RunState {
   error_detail?: string | null;
   /** WK-0244/WK-0260: watchdog-kill diagnostics (record AC4) — the effective per-HO timeout in effect at the kill, in seconds. Present only on a watchdog-timeout terminal write; absent for every other outcome. */
   configured_limit_seconds?: number;
-  /** Elapsed seconds between `started_at` and this terminal write, not between `started_at` and the watchdog firing — a salvage attempt (below) runs between the two, so on a killed run this includes the salvage time. Present only alongside `configured_limit_seconds`. */
+  /** Elapsed seconds between `started_at` and this terminal write, not between `started_at` and the watchdog firing — a kept-work land (below) runs between the two, so on a killed run this includes the land time. Present only alongside `configured_limit_seconds`. */
   elapsed_seconds?: number;
   /** WK-0244/WK-0260: age in seconds of the last `heartbeat_at` at the moment of the kill, before this terminal write's own `heartbeat_at` touch-up. Present only alongside `configured_limit_seconds`. */
   heartbeat_age_seconds?: number;
-  /** The salvage outcome (pipeline.ts's `SalvageStatus`) — present whenever a salvage was attempted, not only on a watchdog kill. */
+  /** The kept-work outcome (pipeline.ts's `SalvageStatus`) — present whenever a land was attempted, not only on a watchdog kill. */
   salvage_status?: string;
-  /** The salvage branch (`salvage/<handoff id>/<run id>`) when `salvage_status` is `saved`; `null` otherwise. Present alongside `salvage_status`. */
-  salvage_branch?: string | null;
-  /** The clone path a *failed* salvage (or a `teardownExhausted` end) kept instead of removing. Present whenever a clone was kept. */
+  /** The landed commit sha, present alongside `salvage_status` when it is not `failed`/`skipped_advisory`; `null` otherwise. */
+  kept_commit?: string | null;
+  /** The clone path a *failed* land (or a `teardownExhausted` end) kept instead of removing. Present whenever a clone was kept. */
   kept_clone?: string;
   /** Set only on a `teardownExhausted` end — the worker's own exit was never confirmed, only bwrap's, so no salvage was attempted at all. */
   worker_exit_confirmed?: false;
@@ -427,9 +427,9 @@ export interface TerminalFields {
   configured_limit_seconds?: number;
   elapsed_seconds?: number;
   heartbeat_age_seconds?: number;
-  /** The salvage outcome and branch — see `V2RunState`'s doc (present whenever a salvage was attempted, not only on a watchdog kill). */
+  /** The kept-work outcome and commit — see `V2RunState`'s doc (present whenever a land was attempted, not only on a watchdog kill). */
   salvage_status?: string;
-  salvage_branch?: string | null;
+  kept_commit?: string | null;
   /** The clone path a failed salvage (or a `teardownExhausted` end) kept — see `V2RunState`'s doc. */
   kept_clone?: string;
   /** Set only on a `teardownExhausted` end — see `V2RunState`'s doc. */
@@ -484,17 +484,17 @@ function extractConfiguredLimitSeconds(detail: unknown): number | null {
 }
 
 /**
- * Extract the salvage outcome from a `fail()` call's `detail` payload —
- * pipeline.ts merges `salvage_status`/`salvage_branch` onto every run end
- * that salvages, not only a watchdog kill, so this is no longer gated
+ * Extract the kept-work outcome from a `fail()` call's `detail` payload —
+ * pipeline.ts merges `salvage_status`/`kept_commit` onto every run end
+ * that lands kept work, not only a watchdog kill, so this is no longer gated
  * behind `extractConfiguredLimitSeconds`. A missing/malformed value degrades to
  * both fields staying absent rather than throwing.
  */
-function extractSalvageFields(detail: unknown): { status: string; branch: string | null } | null {
+function extractSalvageFields(detail: unknown): { status: string; commit: string | null } | null {
   if (typeof detail !== 'object' || detail === null || !('salvage_status' in detail)) return null;
-  const { salvage_status, salvage_branch } = detail as { salvage_status: unknown; salvage_branch: unknown };
+  const { salvage_status, kept_commit } = detail as { salvage_status: unknown; kept_commit: unknown };
   if (typeof salvage_status !== 'string') return null;
-  return { status: salvage_status, branch: typeof salvage_branch === 'string' ? salvage_branch : null };
+  return { status: salvage_status, commit: typeof kept_commit === 'string' ? kept_commit : null };
 }
 
 /** Extract the clone path a failed salvage (or a `teardownExhausted` end) kept — pipeline.ts merges `kept_clone` onto the `fail()` detail whenever a clone was kept. */
@@ -596,13 +596,13 @@ export function deriveTerminalFields(
       terminal.elapsed_seconds = secondsBetween(timing.startedAt, timing.now);
       terminal.heartbeat_age_seconds = secondsBetween(timing.heartbeatAt, timing.now);
     }
-    // salvage_status/salvage_branch/kept_clone are written by EVERY run
-    // end that salvaged, not only a watchdog kill — decoupled from
+    // salvage_status/kept_commit/kept_clone are written by EVERY run
+    // end that landed kept work, not only a watchdog kill — decoupled from
     // configured_limit_seconds/timing above, which stay watchdog-only.
     const salvage = extractSalvageFields(result.detail);
     if (salvage !== null) {
       terminal.salvage_status = salvage.status;
-      terminal.salvage_branch = salvage.branch;
+      terminal.kept_commit = salvage.commit;
     }
     const keptClone = extractKeptClone(result.detail);
     if (keptClone !== null) terminal.kept_clone = keptClone;
@@ -649,7 +649,7 @@ export function deriveTerminalFields(
       const salvage = result.data.salvage;
       if (salvage) {
         terminal.salvage_status = salvage.status;
-        terminal.salvage_branch = salvage.branch;
+        terminal.kept_commit = salvage.keptCommit;
         if (salvage.kept_clone !== undefined) terminal.kept_clone = salvage.kept_clone;
       }
       return terminal;
@@ -734,7 +734,7 @@ async function main(): Promise<void> {
       heartbeat_at: now,
       completed_at: now,
       ...(report?.salvage_status !== undefined ? { salvage_status: report.salvage_status } : {}),
-      ...(report?.salvage_branch !== undefined ? { salvage_branch: report.salvage_branch } : {}),
+      ...(report?.kept_commit !== undefined ? { kept_commit: report.kept_commit } : {}),
       ...(keptClone !== undefined ? { kept_clone: keptClone } : {}),
       ...(report?.worker_exit_confirmed !== undefined ? { worker_exit_confirmed: report.worker_exit_confirmed } : {}),
     };
@@ -840,7 +840,7 @@ async function main(): Promise<void> {
         elapsed_seconds: terminal.elapsed_seconds,
         heartbeat_age_seconds: terminal.heartbeat_age_seconds,
         salvage_status: terminal.salvage_status,
-        salvage_branch: terminal.salvage_branch,
+        kept_commit: terminal.kept_commit,
         kept_clone: terminal.kept_clone,
         worker_exit_confirmed: terminal.worker_exit_confirmed,
       });
