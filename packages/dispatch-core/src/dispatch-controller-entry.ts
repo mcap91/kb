@@ -280,11 +280,11 @@ export interface V2RunState {
   /** WK-0136: captured stderr tail (spawn-isolated.ts's `SpawnResult.stderr`) from a worker-exit failure. Optional — absent on `running` state and on older run bundles predating this field. */
   error_detail?: string | null;
   /** WK-0244/WK-0260: watchdog-kill diagnostics (record AC4) — the effective per-HO timeout in effect at the kill, in seconds. Present only on a watchdog-timeout terminal write; absent for every other outcome. */
-  configured_limit_secs?: number;
-  /** Elapsed seconds between `started_at` and this terminal write, not between `started_at` and the watchdog firing — a salvage attempt (below) runs between the two, so on a killed run this includes the salvage time. Present only alongside `configured_limit_secs`. */
-  elapsed_secs?: number;
-  /** WK-0244/WK-0260: age in seconds of the last `heartbeat_at` at the moment of the kill, before this terminal write's own `heartbeat_at` touch-up. Present only alongside `configured_limit_secs`. */
-  heartbeat_age_secs?: number;
+  configured_limit_seconds?: number;
+  /** Elapsed seconds between `started_at` and this terminal write, not between `started_at` and the watchdog firing — a salvage attempt (below) runs between the two, so on a killed run this includes the salvage time. Present only alongside `configured_limit_seconds`. */
+  elapsed_seconds?: number;
+  /** WK-0244/WK-0260: age in seconds of the last `heartbeat_at` at the moment of the kill, before this terminal write's own `heartbeat_at` touch-up. Present only alongside `configured_limit_seconds`. */
+  heartbeat_age_seconds?: number;
   /** The salvage outcome (pipeline.ts's `SalvageStatus`) — present whenever a salvage was attempted, not only on a watchdog kill. */
   salvage_status?: string;
   /** The salvage branch (`salvage/<handoff id>/<run id>`) when `salvage_status` is `saved`; `null` otherwise. Present alongside `salvage_status`. */
@@ -298,14 +298,14 @@ export interface V2RunState {
    * `runDispatchCore`'s `onWorkerLimitResolved` callback and spread onto
    * every subsequent write (running, heartbeat, terminal, cancelled) —
    * `wait-for-run`'s watcher derives its own default timeout from this,
-   * falling back to `DEFAULT_WORKER_TIMEOUT_SECS` + `WATCH_HEADROOM_SECS`
+   * falling back to `DEFAULT_WORKER_TIMEOUT_SECONDS` + `WATCH_HEADROOM_SECONDS`
    * (3,960s; wait.ts) when absent. Absent in the brief window between the
    * initial write and the callback firing, and absent for good on a run
    * refused before that callback ever runs (a bad handoff, or a failed
    * admission check) — not every run reaches the point where the bound
    * resolves.
    */
-  worker_limit_secs?: number;
+  worker_limit_seconds?: number;
 }
 
 export interface ControllerArgv {
@@ -401,9 +401,9 @@ export interface TerminalFields {
   /** WK-0136: captured stderr tail, extracted from a `fail()` detail payload shaped like `SpawnResult`. Omitted (rather than null) when no such detail was captured, so existing exact-shape assertions of the pre-WK-0136 fields stay unaffected. */
   error_detail?: string | null;
   /** WK-0244/WK-0260: record AC4's kill diagnostics — see `TerminalTiming`'s doc below. Omitted, like `error_detail`, when not applicable. */
-  configured_limit_secs?: number;
-  elapsed_secs?: number;
-  heartbeat_age_secs?: number;
+  configured_limit_seconds?: number;
+  elapsed_seconds?: number;
+  heartbeat_age_seconds?: number;
   /** The salvage outcome and branch — see `V2RunState`'s doc (present whenever a salvage was attempted, not only on a watchdog kill). */
   salvage_status?: string;
   salvage_branch?: string | null;
@@ -420,7 +420,7 @@ export interface TerminalFields {
  * WK-0244's response explains why). Optional on `deriveTerminalFields`
  * itself so every pre-existing 2-arg call site/test keeps working unchanged
  * (rule 25) — timing is only needed on the watchdog-kill path, detected via
- * `extractConfiguredLimitSecs` below.
+ * `extractConfiguredLimitSeconds` below.
  */
 export interface TerminalTiming {
   startedAt: string;
@@ -448,23 +448,23 @@ function extractStderrTail(detail: unknown): string | null {
 /**
  * Extract the effective watchdog limit (seconds) from a `fail()` call's
  * `detail` payload (WK-0244/WK-0260). Every watchdog-timeout `fail(
- * 'PIPELINE_FAILED', ...)` in pipeline.ts attaches `configured_limit_secs`
+ * 'PIPELINE_FAILED', ...)` in pipeline.ts attaches `configured_limit_seconds`
  * onto its detail object; no other failure does. Duck-typed like
  * `extractStderrTail` above, for the same reason — `detail` is `unknown`.
  * A non-null return is this function's way of telling `deriveTerminalFields`
  * "this is a watchdog kill", not just "there happens to be a number here".
  */
-function extractConfiguredLimitSecs(detail: unknown): number | null {
-  if (typeof detail !== 'object' || detail === null || !('configured_limit_secs' in detail)) return null;
-  const { configured_limit_secs } = detail as { configured_limit_secs: unknown };
-  return typeof configured_limit_secs === 'number' ? configured_limit_secs : null;
+function extractConfiguredLimitSeconds(detail: unknown): number | null {
+  if (typeof detail !== 'object' || detail === null || !('configured_limit_seconds' in detail)) return null;
+  const { configured_limit_seconds } = detail as { configured_limit_seconds: unknown };
+  return typeof configured_limit_seconds === 'number' ? configured_limit_seconds : null;
 }
 
 /**
  * Extract the salvage outcome from a `fail()` call's `detail` payload —
  * pipeline.ts merges `salvage_status`/`salvage_branch` onto every run end
  * that salvages, not only a watchdog kill, so this is no longer gated
- * behind `extractConfiguredLimitSecs`. A missing/malformed value degrades to
+ * behind `extractConfiguredLimitSeconds`. A missing/malformed value degrades to
  * both fields staying absent rather than throwing.
  */
 function extractSalvageFields(detail: unknown): { status: string; branch: string | null } | null {
@@ -534,7 +534,7 @@ export function resolveCancelledKeptClone(
  *
  * `timing` (WK-0244/WK-0260, record AC4) supplies the wall-clock inputs for
  * the kill diagnostics; it is only consulted on the watchdog-timeout path
- * (`extractConfiguredLimitSecs(result.detail)` non-null) and is otherwise
+ * (`extractConfiguredLimitSeconds(result.detail)` non-null) and is otherwise
  * ignored, so omitting it is correct for every other outcome.
  */
 export function deriveTerminalFields(
@@ -567,15 +567,15 @@ export function deriveTerminalFields(
     };
     const stderrTail = extractStderrTail(result.detail);
     if (stderrTail !== null) terminal.error_detail = stderrTail;
-    const configuredLimitSecs = extractConfiguredLimitSecs(result.detail);
-    if (configuredLimitSecs !== null && timing) {
-      terminal.configured_limit_secs = configuredLimitSecs;
-      terminal.elapsed_secs = secondsBetween(timing.startedAt, timing.now);
-      terminal.heartbeat_age_secs = secondsBetween(timing.heartbeatAt, timing.now);
+    const configuredLimitSeconds = extractConfiguredLimitSeconds(result.detail);
+    if (configuredLimitSeconds !== null && timing) {
+      terminal.configured_limit_seconds = configuredLimitSeconds;
+      terminal.elapsed_seconds = secondsBetween(timing.startedAt, timing.now);
+      terminal.heartbeat_age_seconds = secondsBetween(timing.heartbeatAt, timing.now);
     }
     // salvage_status/salvage_branch/kept_clone are written by EVERY run
     // end that salvaged, not only a watchdog kill — decoupled from
-    // configured_limit_secs/timing above, which stay watchdog-only.
+    // configured_limit_seconds/timing above, which stay watchdog-only.
     const salvage = extractSalvageFields(result.detail);
     if (salvage !== null) {
       terminal.salvage_status = salvage.status;
@@ -772,8 +772,8 @@ async function main(): Promise<void> {
       preflight,
       verbose: false,
       registerCancelCleanup: (handle) => handleSlot.register(handle),
-      onWorkerLimitResolved: (secs) => {
-        writeState({ ...state, worker_limit_secs: secs });
+      onWorkerLimitResolved: (seconds) => {
+        writeState({ ...state, worker_limit_seconds: seconds });
       },
     });
   } catch (err) {
@@ -787,7 +787,7 @@ async function main(): Promise<void> {
 
       const now = new Date().toISOString();
       // Capture the last heartbeat BEFORE this terminal write's own heartbeat_at
-      // touch-up below overwrites it — WK-0244/WK-0260's heartbeat_age_secs is
+      // touch-up below overwrites it — WK-0244/WK-0260's heartbeat_age_seconds is
       // the age of that last heartbeat at the moment of the kill, not of the
       // terminal write itself.
       const lastHeartbeatAt = state.heartbeat_at;
@@ -803,9 +803,9 @@ async function main(): Promise<void> {
         branch: terminal.branch,
         error: terminal.error,
         error_detail: terminal.error_detail,
-        configured_limit_secs: terminal.configured_limit_secs,
-        elapsed_secs: terminal.elapsed_secs,
-        heartbeat_age_secs: terminal.heartbeat_age_secs,
+        configured_limit_seconds: terminal.configured_limit_seconds,
+        elapsed_seconds: terminal.elapsed_seconds,
+        heartbeat_age_seconds: terminal.heartbeat_age_seconds,
         salvage_status: terminal.salvage_status,
         salvage_branch: terminal.salvage_branch,
         kept_clone: terminal.kept_clone,

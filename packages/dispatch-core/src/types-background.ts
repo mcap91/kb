@@ -45,8 +45,8 @@ export interface WaitForRunResult {
   completedAt: string | null;
   pid: number | null;
   pgid: number | null;
-  /** The run's resolved worker watchdog bound (seconds), from a v2 run's `state.json` `worker_limit_secs` (`null` when absent). Unset on every v1 branch — v1 runs record no worker limit. */
-  workerLimitSecs?: number | null;
+  /** The run's resolved worker watchdog bound (seconds), from a v2 run's `state.json` `worker_limit_seconds` (`null` when absent). Unset on every v1 branch — v1 runs record no worker limit. */
+  workerLimitSeconds?: number | null;
 }
 
 export interface RunArtifactResult {
@@ -108,17 +108,17 @@ export interface BackgroundLaunchOpts {
 }
 
 /**
- * One progress tick during a `waitForRun` watch. `elapsedSecs` /
- * `heartbeatAgeSecs` are whole seconds since the state's `started_at` /
- * `heartbeat_at`; `workerLimitSecs` mirrors `WaitForRunResult.workerLimitSecs`
+ * One progress tick during a `waitForRun` watch. `elapsedSeconds` /
+ * `heartbeatAgeSeconds` are whole seconds since the state's `started_at` /
+ * `heartbeat_at`; `workerLimitSeconds` mirrors `WaitForRunResult.workerLimitSeconds`
  * (`null` when the run records none, e.g. a v1 run).
  */
 export interface WaitProgress {
   runId: string;
   status: RunStatus | 'unknown';
-  elapsedSecs: number;
-  heartbeatAgeSecs: number;
-  workerLimitSecs: number | null;
+  elapsedSeconds: number;
+  heartbeatAgeSeconds: number;
+  workerLimitSeconds: number | null;
 }
 
 export interface WaitForRunOpts {
@@ -129,7 +129,7 @@ export interface WaitForRunOpts {
   pollIntervalMs?: number;
   /** Called once per `progressIntervalMs` while a v2 run is not terminal, first firing one interval after the watch starts. */
   onProgress?: (progress: WaitProgress) => void;
-  /** Cadence for `onProgress`, in ms. Default `WATCH_PROGRESS_INTERVAL_SECS * 1000` (wait.ts); `0` turns progress off. */
+  /** Cadence for `onProgress`, in ms. Default `WATCH_PROGRESS_INTERVAL_SECONDS * 1000` (wait.ts); `0` turns progress off. */
   progressIntervalMs?: number;
 }
 

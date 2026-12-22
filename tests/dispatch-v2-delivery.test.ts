@@ -27,7 +27,7 @@ import {
   parseLandOutput,
   buildQuarantineScript,
   describeExecStepFailure,
-  DELIVERY_STEP_TIMEOUT_SECS,
+  DELIVERY_STEP_TIMEOUT_SECONDS,
   STAGE_TEMP_PREFIX,
   STAGE_RAW_LISTING_FILENAME,
   STAGE_IGNORED_FILENAME,
@@ -1570,12 +1570,12 @@ describe('delivery.ts — describeExecStepFailure builds every delivery-step mes
   });
 });
 
-describe('delivery.ts — runStageScript carries the delivery-step wall-clock limit (DELIVERY_STEP_TIMEOUT_SECS)', () => {
+describe('delivery.ts — runStageScript carries the delivery-step wall-clock limit (DELIVERY_STEP_TIMEOUT_SECONDS)', () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
-  it('runs the stage script under DELIVERY_STEP_TIMEOUT_SECS (900) by default', async () => {
+  it('runs the stage script under DELIVERY_STEP_TIMEOUT_SECONDS (900) by default', async () => {
     const fixture = await makeGitFixture();
     try {
       await mkdir(join(fixture.cloneRepo, 'src'), { recursive: true });
@@ -1589,7 +1589,7 @@ describe('delivery.ts — runStageScript carries the delivery-step wall-clock li
 
       const run = await runStage(fixture, { writeScope: ['src/'] });
       expect(run.ok).toBe(true);
-      expect(seenTimeoutMs).toEqual([DELIVERY_STEP_TIMEOUT_SECS * 1000]);
+      expect(seenTimeoutMs).toEqual([DELIVERY_STEP_TIMEOUT_SECONDS * 1000]);
     } finally {
       await cleanGitFixture(fixture);
     }

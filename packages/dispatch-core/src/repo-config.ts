@@ -558,37 +558,37 @@ export async function loadProfilesConfig(dir: string): Promise<DispatchResult<Pr
 
 /**
  * Built-in worker watchdog bound (seconds), used when a handoff declares no
- * `timeout_secs` and `limits.json` sets no `default_worker_timeout_secs`.
+ * `worker_timeout_seconds` and `limits.json` sets no `default_worker_timeout_seconds`.
  */
-export const DEFAULT_WORKER_TIMEOUT_SECS = 3600;
+export const DEFAULT_WORKER_TIMEOUT_SECONDS = 3600;
 
 /**
- * Operator cap on a handoff's declared `timeout_secs`. With no `limits.json`
+ * Operator cap on a handoff's declared `worker_timeout_seconds`. With no `limits.json`
  * the cap equals the built-in default, so a handoff may always declare the
  * default.
  */
-export const DEFAULT_MAX_WORKER_TIMEOUT_SECS = DEFAULT_WORKER_TIMEOUT_SECS;
+export const DEFAULT_MAX_WORKER_TIMEOUT_SECONDS = DEFAULT_WORKER_TIMEOUT_SECONDS;
 
 export interface LimitsConfig {
-  maxWorkerTimeoutSecs: number;
+  maxWorkerTimeoutSeconds: number;
   /**
    * Repo-owned default worker watchdog bound (seconds), applied by the
-   * pipeline when a handoff declares no `timeout_secs` of its own. Absent
+   * pipeline when a handoff declares no `worker_timeout_seconds` of its own. Absent
    * when `limits.json` is absent or the key is absent — the pipeline then
    * falls back to its own built-in default.
    */
-  defaultWorkerTimeoutSecs?: number;
+  defaultWorkerTimeoutSeconds?: number;
 }
 
 const LIMITS_FILE = 'limits.json';
-const LIMITS_KNOWN_KEYS = new Set(['schema_version', 'max_worker_timeout_secs', 'default_worker_timeout_secs']);
+const LIMITS_KNOWN_KEYS = new Set(['schema_version', 'max_worker_timeout_seconds', 'default_worker_timeout_seconds']);
 
 /**
  * Load `wiki/.dispatch/limits.json`: the sole operator-owned cap on a
- * handoff's `timeout_secs` (`max_worker_timeout_secs`), plus an optional
- * repo default (`default_worker_timeout_secs`) the pipeline applies when a
- * handoff declares no `timeout_secs` of its own. Absent file = valid,
- * defaulting to `DEFAULT_MAX_WORKER_TIMEOUT_SECS` (equal to the built-in
+ * handoff's `worker_timeout_seconds` (`max_worker_timeout_seconds`), plus an optional
+ * repo default (`default_worker_timeout_seconds`) the pipeline applies when a
+ * handoff declares no `worker_timeout_seconds` of its own. Absent file = valid,
+ * defaulting to `DEFAULT_MAX_WORKER_TIMEOUT_SECONDS` (equal to the built-in
  * default, so a handoff may always declare the default) with no repo
  * default. Validated like its
  * models.json/backends.json siblings: malformed JSON or a bad value refuses
@@ -599,7 +599,7 @@ const LIMITS_KNOWN_KEYS = new Set(['schema_version', 'max_worker_timeout_secs', 
 export async function loadLimitsConfig(dir: string): Promise<DispatchResult<LimitsConfig>> {
   const loaded = await loadJsonFile(dispatchConfigPath(dir, LIMITS_FILE), LIMITS_FILE);
   if (!loaded.ok) return loaded;
-  if (loaded.data === undefined) return ok({ maxWorkerTimeoutSecs: DEFAULT_MAX_WORKER_TIMEOUT_SECS });
+  if (loaded.data === undefined) return ok({ maxWorkerTimeoutSeconds: DEFAULT_MAX_WORKER_TIMEOUT_SECONDS });
 
   if (!isPlainObject(loaded.data)) {
     return fail('BAD_RECORD', `${LIMITS_FILE} must be a JSON object.`);
@@ -614,26 +614,26 @@ export async function loadLimitsConfig(dir: string): Promise<DispatchResult<Limi
     return fail('BAD_RECORD', `${LIMITS_FILE} "schema_version" must be 1; got: ${JSON.stringify(loaded.data.schema_version)}`);
   }
 
-  const raw = loaded.data.max_worker_timeout_secs;
+  const raw = loaded.data.max_worker_timeout_seconds;
   if (typeof raw !== 'number' || !Number.isInteger(raw) || raw <= 0) {
-    return fail('BAD_RECORD', `${LIMITS_FILE}: "max_worker_timeout_secs" must be a positive integer.`);
+    return fail('BAD_RECORD', `${LIMITS_FILE}: "max_worker_timeout_seconds" must be a positive integer.`);
   }
 
-  const rawDefault = loaded.data.default_worker_timeout_secs;
+  const rawDefault = loaded.data.default_worker_timeout_seconds;
   if (rawDefault === undefined) {
-    return ok({ maxWorkerTimeoutSecs: raw });
+    return ok({ maxWorkerTimeoutSeconds: raw });
   }
   if (typeof rawDefault !== 'number' || !Number.isInteger(rawDefault) || rawDefault <= 0) {
-    return fail('BAD_RECORD', `${LIMITS_FILE}: "default_worker_timeout_secs" must be a positive integer.`);
+    return fail('BAD_RECORD', `${LIMITS_FILE}: "default_worker_timeout_seconds" must be a positive integer.`);
   }
   if (rawDefault > raw) {
     return fail(
       'BAD_RECORD',
-      `${LIMITS_FILE}: "default_worker_timeout_secs" (${rawDefault}) must not exceed "max_worker_timeout_secs" (${raw}).`,
+      `${LIMITS_FILE}: "default_worker_timeout_seconds" (${rawDefault}) must not exceed "max_worker_timeout_seconds" (${raw}).`,
     );
   }
 
-  return ok({ maxWorkerTimeoutSecs: raw, defaultWorkerTimeoutSecs: rawDefault });
+  return ok({ maxWorkerTimeoutSeconds: raw, defaultWorkerTimeoutSeconds: rawDefault });
 }
 
 // ---------------------------------------------------------------------------

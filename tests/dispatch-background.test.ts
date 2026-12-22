@@ -220,7 +220,7 @@ describe('pollDispatchStartGate (controller-exit error recovery)', () => {
     const handoffId = 'HO-0310';
     const runId = 'RUN-11111111-1111-4111-8111-111111111111';
     const recorded =
-      'WORKER_TIMEOUT_EXCEEDS_CAP: Handoff HO-0310 declares timeout_secs 3600, exceeding the operator cap of 1800s.';
+      'WORKER_TIMEOUT_EXCEEDS_CAP: Handoff HO-0310 declares worker_timeout_seconds 3600, exceeding the operator cap of 1800s.';
     const statePath = join(repoRoot, '.agent-runs', 'runs', handoffId, runId, 'state.json');
     await writeState(handoffId, runId, {
       schema_version: 2,
@@ -235,7 +235,7 @@ describe('pollDispatchStartGate (controller-exit error recovery)', () => {
     if (!result.ok) {
       expect(result.error).toBe('WORKER_TIMEOUT_EXCEEDS_CAP');
       expect(result.message).toBe(
-        'Handoff HO-0310 declares timeout_secs 3600, exceeding the operator cap of 1800s.',
+        'Handoff HO-0310 declares worker_timeout_seconds 3600, exceeding the operator cap of 1800s.',
       );
       expect(result.detail).toMatchObject({ runId, controllerPid: DEAD_PID });
     }
@@ -536,13 +536,13 @@ describe('deriveTerminalFields', () => {
   });
 
   // WK-0244/WK-0260 (record AC4): a watchdog kill's terminal state.json must
-  // carry configured_limit_secs / elapsed_secs / heartbeat_age_secs, computed
+  // carry configured_limit_seconds / elapsed_seconds / heartbeat_age_seconds, computed
   // from fixed/injected timestamps — never a real 30-minute wait.
-  it('a watchdog-timeout failure carries configured_limit_secs, elapsed_secs and heartbeat_age_secs, computed from injected timing', () => {
+  it('a watchdog-timeout failure carries configured_limit_seconds, elapsed_seconds and heartbeat_age_seconds, computed from injected timing', () => {
     const result: DispatchResult<DispatchResult2> = fail(
       'PIPELINE_FAILED',
       'Worker timed out after 3600s (watchdog fired).',
-      { stdout: '', stderr: '', exitCode: null, signal: 'SIGTERM', truncated: false, timedOut: true, streamDrainTimedOut: false, configured_limit_secs: 3600 },
+      { stdout: '', stderr: '', exitCode: null, signal: 'SIGTERM', truncated: false, timedOut: true, streamDrainTimedOut: false, configured_limit_seconds: 3600 },
     );
     const terminal = deriveTerminalFields(result, null, {
       startedAt: '2026-11-12T00:00:00.000Z',
@@ -555,9 +555,9 @@ describe('deriveTerminalFields', () => {
       delivery_status: null,
       branch: null,
       error: 'PIPELINE_FAILED: Worker timed out after 3600s (watchdog fired).',
-      configured_limit_secs: 3600,
-      elapsed_secs: 3600,
-      heartbeat_age_secs: 120,
+      configured_limit_seconds: 3600,
+      elapsed_seconds: 3600,
+      heartbeat_age_seconds: 120,
     });
   });
 
@@ -573,7 +573,7 @@ describe('deriveTerminalFields', () => {
         truncated: false,
         timedOut: true,
         streamDrainTimedOut: false,
-        configured_limit_secs: 3600,
+        configured_limit_seconds: 3600,
         salvage_status: 'saved',
         salvage_branch: 'salvage/HO-0001/RUN-abc',
       },
@@ -594,9 +594,9 @@ describe('deriveTerminalFields', () => {
       heartbeatAt: '2026-11-12T00:58:00.000Z',
       now: '2026-11-12T01:00:00.000Z',
     });
-    expect(terminal).not.toHaveProperty('configured_limit_secs');
-    expect(terminal).not.toHaveProperty('elapsed_secs');
-    expect(terminal).not.toHaveProperty('heartbeat_age_secs');
+    expect(terminal).not.toHaveProperty('configured_limit_seconds');
+    expect(terminal).not.toHaveProperty('elapsed_seconds');
+    expect(terminal).not.toHaveProperty('heartbeat_age_seconds');
     expect(terminal).not.toHaveProperty('salvage_status');
     expect(terminal).not.toHaveProperty('salvage_branch');
   });
@@ -618,9 +618,9 @@ describe('deriveTerminalFields', () => {
     expect(terminal.salvage_status).toBe('failed');
     expect(terminal.salvage_branch).toBeNull();
     expect(terminal.kept_clone).toBe('/tmp/kb-dispatch-clone-abc');
-    expect(terminal).not.toHaveProperty('configured_limit_secs');
-    expect(terminal).not.toHaveProperty('elapsed_secs');
-    expect(terminal).not.toHaveProperty('heartbeat_age_secs');
+    expect(terminal).not.toHaveProperty('configured_limit_seconds');
+    expect(terminal).not.toHaveProperty('elapsed_seconds');
+    expect(terminal).not.toHaveProperty('heartbeat_age_seconds');
   });
 
   it('a conflict delivery result with salvage set writes salvage_status/salvage_branch/kept_clone from it', () => {
@@ -701,7 +701,7 @@ describe('controller terminal state.json write (AC4 kill diagnostics)', () => {
     const timeoutResult: DispatchResult<DispatchResult2> = fail(
       'PIPELINE_FAILED',
       'Worker timed out after 3600s (watchdog fired).',
-      { stdout: '', stderr: '', exitCode: null, signal: 'SIGTERM', truncated: false, timedOut: true, streamDrainTimedOut: false, configured_limit_secs: 3600 },
+      { stdout: '', stderr: '', exitCode: null, signal: 'SIGTERM', truncated: false, timedOut: true, streamDrainTimedOut: false, configured_limit_seconds: 3600 },
     );
     const terminal = deriveTerminalFields(timeoutResult, null, { startedAt, heartbeatAt: lastHeartbeatAt, now });
 
@@ -715,16 +715,16 @@ describe('controller terminal state.json write (AC4 kill diagnostics)', () => {
       branch: terminal.branch,
       error: terminal.error,
       error_detail: terminal.error_detail,
-      configured_limit_secs: terminal.configured_limit_secs,
-      elapsed_secs: terminal.elapsed_secs,
-      heartbeat_age_secs: terminal.heartbeat_age_secs,
+      configured_limit_seconds: terminal.configured_limit_seconds,
+      elapsed_seconds: terminal.elapsed_seconds,
+      heartbeat_age_seconds: terminal.heartbeat_age_seconds,
     };
     await writeJsonAtomic(statePath, terminalState);
 
     const written = JSON.parse(await readFile(statePath, 'utf-8'));
-    expect(written.configured_limit_secs).toBe(3600);
-    expect(written.elapsed_secs).toBe(3600);
-    expect(written.heartbeat_age_secs).toBe(120);
+    expect(written.configured_limit_seconds).toBe(3600);
+    expect(written.elapsed_seconds).toBe(3600);
+    expect(written.heartbeat_age_seconds).toBe(120);
   });
 
   it('a non-timeout terminal state has none of the three AC4 fields', async () => {
@@ -763,16 +763,16 @@ describe('controller terminal state.json write (AC4 kill diagnostics)', () => {
       branch: terminal.branch,
       error: terminal.error,
       error_detail: terminal.error_detail,
-      configured_limit_secs: terminal.configured_limit_secs,
-      elapsed_secs: terminal.elapsed_secs,
-      heartbeat_age_secs: terminal.heartbeat_age_secs,
+      configured_limit_seconds: terminal.configured_limit_seconds,
+      elapsed_seconds: terminal.elapsed_seconds,
+      heartbeat_age_seconds: terminal.heartbeat_age_seconds,
     };
     await writeJsonAtomic(statePath, terminalState);
 
     const written = JSON.parse(await readFile(statePath, 'utf-8'));
-    expect(written).not.toHaveProperty('configured_limit_secs');
-    expect(written).not.toHaveProperty('elapsed_secs');
-    expect(written).not.toHaveProperty('heartbeat_age_secs');
+    expect(written).not.toHaveProperty('configured_limit_seconds');
+    expect(written).not.toHaveProperty('elapsed_seconds');
+    expect(written).not.toHaveProperty('heartbeat_age_seconds');
   });
 });
 

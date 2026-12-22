@@ -409,7 +409,7 @@ interface RenewDecision {
 
 /**
  * Decide whether to start a renewal for `file` on this tick. All of: the
- * last good host read has a usable end; that end is within `renew.leadSecs`
+ * last good host read has a usable end; that end is within `renew.leadSeconds`
  * (an end already past counts); no renewal for this file is already
  * running; fewer than `renewMaxAttempts` were started for this exact `end`;
  * none was started in the last `renewRetryMs`; `noNewRenewals` is not
@@ -423,7 +423,7 @@ async function decideRenewal(file: LoginKeeperFile, state: FileTickState, opts: 
   if (state.lastGoodParsed === undefined) return { start: false, end: null };
   const end = file.rule.endMs(state.lastGoodParsed);
   if (end === null) return { start: false, end: null };
-  if (end - Date.now() > file.rule.renew.leadSecs * 1000) return { start: false, end };
+  if (end - Date.now() > file.rule.renew.leadSeconds * 1000) return { start: false, end };
   if (state.renewalRunning) return { start: false, end };
 
   const renewMaxAttempts = opts.renewMaxAttempts ?? DEFAULT_RENEW_MAX_ATTEMPTS;
@@ -518,7 +518,7 @@ async function fireRenewal(
   const stillEligible =
     recheckOk &&
     recheckEnd !== null &&
-    recheckEnd - Date.now() <= file.rule.renew.leadSecs * 1000 &&
+    recheckEnd - Date.now() <= file.rule.renew.leadSeconds * 1000 &&
     recheckStat !== undefined &&
     Date.now() - recheckStat.mtimeMs >= renewQuietMs;
 
@@ -683,7 +683,7 @@ async function runFirstTick(file: LoginKeeperFile, state: FileTickState, opts: S
     }
 
     const end = state.lastGoodParsed !== undefined ? file.rule.endMs(state.lastGoodParsed) : null;
-    const withinLead = end !== null && end - Date.now() <= file.rule.renew.leadSecs * 1000;
+    const withinLead = end !== null && end - Date.now() <= file.rule.renew.leadSeconds * 1000;
     if (!withinLead) break;
     if (ownRenewalSettled) break;
     if (opts.noNewRenewals?.aborted === true) break;

@@ -7,7 +7,7 @@
  * `/mcp reconnect <server>` into that pane, checks that the pane shows the reconnect, and types
  * one wake line.
  *
- * Usage: npm run reconnect-watch -- [--pane <tmux target>] [--server <name>] [--grace <secs>] [--now]
+ * Usage: npm run reconnect-watch -- [--pane <tmux target>] [--server <name>] [--grace <seconds>] [--now]
  *   --pane    the tmux target of the Claude Code session (default: the one pane that runs `claude`)
  *   --server  the MCP server to reconnect (default: kb-dispatch)
  *   --grace   seconds the trees must stay unchanged before the reconnect (default: 90)
@@ -30,12 +30,12 @@ export interface Watch {
 }
 
 /** One poll. `due` is true when the trees differ from the server's and stayed unchanged for the grace time. */
-export function step(watch: Watch, fingerprint: string, nowSecs: number, graceSecs: number): { watch: Watch; due: boolean } {
+export function step(watch: Watch, fingerprint: string, nowSeconds: number, graceSeconds: number): { watch: Watch; due: boolean } {
   if (fingerprint === watch.baseline) return { watch: { baseline: watch.baseline, seen: fingerprint, changedAt: null }, due: false };
   if (fingerprint !== watch.seen || watch.changedAt === null) {
-    return { watch: { baseline: watch.baseline, seen: fingerprint, changedAt: nowSecs }, due: false };
+    return { watch: { baseline: watch.baseline, seen: fingerprint, changedAt: nowSeconds }, due: false };
   }
-  return { watch, due: nowSecs - watch.changedAt >= graceSecs };
+  return { watch, due: nowSeconds - watch.changedAt >= graceSeconds };
 }
 
 /** After a reconnect the server runs the code last seen. */
@@ -67,7 +67,7 @@ export function pickPane(panes: PaneRow[], askedId: string | null): { id: string
 }
 
 const POLL_MS = 10_000;
-const CONFIRM_SECS = 60;
+const CONFIRM_SECONDS = 60;
 const MAX_ATTEMPTS = 3;
 // shortcut: a text match on the line Claude Code shows while it works; upgrade when a capture of a busy pane differs.
 // 2.1.290 shows a spinner line, one glyph and one word that ends in "…", then a timer:
@@ -134,7 +134,7 @@ async function reconnect(pane: string, server: string, say: (line: string) => vo
     }
     say(`typing /mcp reconnect ${server} (attempt ${attempt})`);
     typeLine(pane, `/mcp reconnect ${server}`);
-    const deadline = Date.now() / 1000 + CONFIRM_SECS;
+    const deadline = Date.now() / 1000 + CONFIRM_SECONDS;
     while (Date.now() / 1000 < deadline) {
       await sleep(2000);
       if ((paneText(pane) ?? '').toLowerCase().includes(`reconnected to ${server}`.toLowerCase())) {
@@ -144,7 +144,7 @@ async function reconnect(pane: string, server: string, say: (line: string) => vo
         return true;
       }
     }
-    say(`no reconnect line in the pane after ${CONFIRM_SECS} s`);
+    say(`no reconnect line in the pane after ${CONFIRM_SECONDS} s`);
   }
   return false;
 }
@@ -153,12 +153,12 @@ async function main(argv: string[]): Promise<number> {
   const valueOf = (flag: string, fallback: string): string => (argv.includes(flag) ? argv[argv.indexOf(flag) + 1] ?? '' : fallback);
   const asked = argv.includes('--pane') ? valueOf('--pane', '') : null;
   const server = valueOf('--server', 'kb-dispatch');
-  const graceSecs = Number(valueOf('--grace', '90'));
+  const graceSeconds = Number(valueOf('--grace', '90'));
   // `capture-pane` rejects a missing target; `display-message` falls back to another pane.
   const askedId = asked === null ? null : paneText(asked) === null ? '' : tmux('display-message', '-p', '-t', asked, '#{pane_id}').out.trim();
   const picked = pickPane(listPanes(), askedId);
-  if ('error' in picked || !/^[\w-]+$/.test(server) || !(graceSecs >= 0)) {
-    console.error('Usage: npm run reconnect-watch -- [--pane <tmux target>] [--server <name>] [--grace <secs>] [--now]');
+  if ('error' in picked || !/^[\w-]+$/.test(server) || !(graceSeconds >= 0)) {
+    console.error('Usage: npm run reconnect-watch -- [--pane <tmux target>] [--server <name>] [--grace <seconds>] [--now]');
     if ('error' in picked) console.error(`Not armed: ${picked.error}.`);
     return 2;
   }
@@ -173,7 +173,7 @@ async function main(argv: string[]): Promise<number> {
 
   const first = fingerprintSources().fingerprint;
   let watch: Watch = { baseline: first, seen: first, changedAt: null };
-  say(`armed: pane ${pane}, server ${server}, grace ${graceSecs} s, sources ${first.slice(0, 12)}`);
+  say(`armed: pane ${pane}, server ${server}, grace ${graceSeconds} s, sources ${first.slice(0, 12)}`);
   let due = argv.includes('--now');
   for (;;) {
     if (due) {
@@ -188,7 +188,7 @@ async function main(argv: string[]): Promise<number> {
       continue;
     }
     const wasFresh = watch.changedAt === null;
-    ({ watch, due } = step(watch, fingerprint, Date.now() / 1000, graceSecs));
+    ({ watch, due } = step(watch, fingerprint, Date.now() / 1000, graceSeconds));
     if (wasFresh && watch.changedAt !== null) say(`the server is stale: sources changed to ${fingerprint.slice(0, 12)}`);
   }
 }

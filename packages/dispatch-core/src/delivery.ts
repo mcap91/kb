@@ -191,14 +191,14 @@ export const DELIVERY_SCAN_CAP_BYTES = 256 * 1024 * 1024;
  * shortcut: fixed 900 s limit, no retry; upgrade when the limit becomes a
  * wiki/.dispatch/limits.json setting and a timed-out step runs once more
  */
-export const DELIVERY_STEP_TIMEOUT_SECS = 900;
+export const DELIVERY_STEP_TIMEOUT_SECONDS = 900;
 
 /**
  * Render a step's wall-clock limit (ms) as the seconds figure every timeout
  * message names: whole for the real limit (`900`), a decimal for a
  * sub-second test override (`50` -> `0.05`).
  */
-function formatLimitSecs(limitMs: number): string {
+function formatLimitSeconds(limitMs: number): string {
   return String(limitMs / 1000);
 }
 
@@ -226,7 +226,7 @@ export function describeExecStepFailure(
   const tail = period ? '.' : '';
   if (exec.timedOut) {
     const suffixPart = opts.suffix ? ` ${opts.suffix}` : '';
-    return `${label} step timed out after ${formatLimitSecs(limitMs)} s${suffixPart}${tail}`;
+    return `${label} step timed out after ${formatLimitSeconds(limitMs)} s${suffixPart}${tail}`;
   }
   return `${label} script exited with code ${exec.exitCode}${tail}`;
 }
@@ -533,7 +533,7 @@ export type StageRunResult = { ok: true; stage: StageResult } | { ok: false; mes
  * paths, and no value list.
  */
 export async function runStageScript(opts: StageRunOpts): Promise<StageRunResult> {
-  const limitMs = opts.stepTimeoutMs ?? DELIVERY_STEP_TIMEOUT_SECS * 1000;
+  const limitMs = opts.stepTimeoutMs ?? DELIVERY_STEP_TIMEOUT_SECONDS * 1000;
   const scanTimeoutMessage = (): string =>
     describeExecStepFailure('Stage', limitMs, { timedOut: true, exitCode: 0 }, { suffix: 'in the staged-tree scan' });
 

@@ -452,7 +452,7 @@ const JOB_ONLY_FIELDS = [
  */
 const REVIEW_FORM_FORBIDDEN_FIELDS = [
   'slice', 'fixup_context', 'vars', 'credentials', 'web',
-  'runtime_envs', 'data_mounts', 'export_mounts', 'timeout_secs',
+  'runtime_envs', 'data_mounts', 'export_mounts', 'worker_timeout_seconds',
   ...JOB_ONLY_FIELDS,
 ] as const;
 
@@ -511,7 +511,7 @@ export interface DispatchCallOpts {
   runtime_envs?: string[];
   data_mounts?: string[];
   export_mounts?: string[];
-  timeout_secs?: number;
+  worker_timeout_seconds?: number;
   /** With work_item, a fix-up of work_item, or a job mode: vars written into the handoff (a fix-up copies it from the handoff it repairs when omitted). Refused together with `mode: code_review`, whose envelope is set from the implement handoff. */
   vars?: string[];
   /** Test seam: replaces the real background launcher. Defaults to `launchDispatchBackground`. */
@@ -694,7 +694,7 @@ async function dispatchJob(opts: DispatchCallOpts & { mode: JobMode }): Promise<
     runtime_envs: opts.runtime_envs,
     data_mounts: opts.data_mounts,
     export_mounts: opts.export_mounts,
-    timeout_secs: opts.timeout_secs,
+    worker_timeout_seconds: opts.worker_timeout_seconds,
   });
   if (!created.ok) return created;
 
@@ -803,7 +803,7 @@ export async function dispatch(opts: DispatchCallOpts): Promise<DispatchResult<D
     runtime_envs: opts.runtime_envs,
     data_mounts: opts.data_mounts,
     export_mounts: opts.export_mounts,
-    timeout_secs: opts.timeout_secs,
+    worker_timeout_seconds: opts.worker_timeout_seconds,
     vars: opts.vars,
   });
   if (!created.ok) return created;

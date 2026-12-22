@@ -166,7 +166,7 @@ async function listActiveRunTokens(repoRoot: string): Promise<ActiveLaunchInfo[]
 // layout a given run used.
 // ---------------------------------------------------------------------------
 
-const STALE_HEARTBEAT_THRESHOLD_SECS = 300;
+const STALE_HEARTBEAT_THRESHOLD_SECONDS = 300;
 const LOG_TAIL_LINES = 10;
 const MAX_TERMINAL_RUNS = 10;
 
@@ -254,31 +254,31 @@ async function buildRunInfo(
     ? (typeof state.completed_at === 'string' ? state.completed_at : null)
     : (terminal ? heartbeatAt : null);
 
-  let runtimeSecs: number | null = null;
+  let runtimeSeconds: number | null = null;
   const startedMs = startedAt ? Date.parse(startedAt) : NaN;
   if (Number.isFinite(startedMs)) {
     if (terminal) {
       const completedMs = completedAtRaw ? Date.parse(completedAtRaw) : NaN;
       if (Number.isFinite(completedMs)) {
-        runtimeSecs = Math.max(0, (completedMs - startedMs) / 1000);
+        runtimeSeconds = Math.max(0, (completedMs - startedMs) / 1000);
       }
     } else {
-      runtimeSecs = Math.max(0, (now - startedMs) / 1000);
+      runtimeSeconds = Math.max(0, (now - startedMs) / 1000);
     }
   }
 
-  let heartbeatAgeSecs: number | null = null;
+  let heartbeatAgeSeconds: number | null = null;
   if (!terminal && heartbeatAt) {
     const heartbeatMs = Date.parse(heartbeatAt);
     if (Number.isFinite(heartbeatMs)) {
-      heartbeatAgeSecs = Math.max(0, (now - heartbeatMs) / 1000);
+      heartbeatAgeSeconds = Math.max(0, (now - heartbeatMs) / 1000);
     }
   }
 
   const processAlive = pid !== null && isRecordedProcessAlive(pid, pgid ?? pid);
-  // ruling 6: stale = heartbeatAgeSecs > 300 && !processAlive. Naturally false
-  // for terminal runs since heartbeatAgeSecs is null above.
-  const stale = heartbeatAgeSecs !== null && heartbeatAgeSecs > STALE_HEARTBEAT_THRESHOLD_SECS && !processAlive;
+  // ruling 6: stale = heartbeatAgeSeconds > 300 && !processAlive. Naturally false
+  // for terminal runs since heartbeatAgeSeconds is null above.
+  const stale = heartbeatAgeSeconds !== null && heartbeatAgeSeconds > STALE_HEARTBEAT_THRESHOLD_SECONDS && !processAlive;
 
   // Log tail: active v2 runs only (ruling 6) — terminal runs have a response
   // doc to read instead, and v1 runs never grew a worker-output.log.
@@ -304,9 +304,9 @@ async function buildRunInfo(
     model: isV2 && typeof state.model === 'string' ? state.model : null,
     status: runStatus,
     startedAt,
-    runtimeSecs,
+    runtimeSeconds,
     heartbeatAt,
-    heartbeatAgeSecs,
+    heartbeatAgeSeconds,
     stale,
     deliveryStatus: isV2 && typeof state.delivery_status === 'string' ? state.delivery_status : null,
     branch: isV2 && typeof state.branch === 'string' ? state.branch : null,

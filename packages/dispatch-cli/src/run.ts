@@ -28,12 +28,12 @@ import type {
 function formatWaitProgressLine(
   runId: string,
   status: string,
-  elapsedSecs: number,
-  heartbeatAgeSecs: number,
-  workerLimitSecs: number | null,
+  elapsedSeconds: number,
+  heartbeatAgeSeconds: number,
+  workerLimitSeconds: number | null,
 ): string {
-  const limitText = workerLimitSecs === null ? 'unknown' : `${workerLimitSecs}s`;
-  return `wait-for-run: ${runId} ${status}; elapsed ${elapsedSecs}s of a ${limitText} worker limit; heartbeat ${heartbeatAgeSecs}s ago`;
+  const limitText = workerLimitSeconds === null ? 'unknown' : `${workerLimitSeconds}s`;
+  return `wait-for-run: ${runId} ${status}; elapsed ${elapsedSeconds}s of a ${limitText} worker limit; heartbeat ${heartbeatAgeSeconds}s ago`;
 }
 
 function getFlag(args: string[], flag: string): boolean {
@@ -178,7 +178,7 @@ Command Options:
     --runtime-envs <csv>     With --work-item or a job mode: runtime env root paths granted to the written handoff, comma-separated (empty when omitted; a fix-up copies it from the handoff it repairs instead). Refused together with --mode code_review
     --data-mounts <csv>      With --work-item or a job mode: data mount paths granted to the written handoff, comma-separated (empty when omitted; a fix-up copies it from the handoff it repairs instead). Refused together with --mode code_review
     --export-mounts <csv>    With --work-item or a job mode: export mount paths granted to the written handoff, comma-separated (empty when omitted; a fix-up copies it from the handoff it repairs instead). Refused together with --mode code_review
-    --timeout-secs <n>       With --work-item or a job mode: worker watchdog override in seconds for the written handoff (a fix-up copies it from the handoff it repairs instead). Refused together with --mode code_review
+    --worker-timeout-seconds <n>  With --work-item or a job mode: worker watchdog override in seconds for the written handoff (a fix-up copies it from the handoff it repairs instead). Refused together with --mode code_review
     --vars <csv>             With --work-item, a fix-up of --work-item, or a job mode: KEY=value vars, comma-separated, written into the handoff (a fix-up copies it from the handoff it repairs when omitted). Refused together with --mode code_review
 
   wait-for-run
@@ -410,8 +410,8 @@ async function cmdStatus(args: string[]): Promise<number> {
   if (data.runs && data.runs.length > 0) {
     console.log(`\nRuns (${data.runs.length}):`);
     for (const run of data.runs) {
-      const runtime = run.runtimeSecs !== null ? `${Math.round(run.runtimeSecs)}s` : '-';
-      const hbAge = run.heartbeatAgeSecs !== null ? `${Math.round(run.heartbeatAgeSecs)}s` : '-';
+      const runtime = run.runtimeSeconds !== null ? `${Math.round(run.runtimeSeconds)}s` : '-';
+      const hbAge = run.heartbeatAgeSeconds !== null ? `${Math.round(run.heartbeatAgeSeconds)}s` : '-';
       const stale = run.stale ? ' STALE' : '';
       const delivery = run.deliveryStatus ? ` delivery=${run.deliveryStatus}` : '';
       const branch = run.branch ? ` branch=${run.branch}` : '';
@@ -450,7 +450,7 @@ async function cmdDispatch(args: string[]): Promise<number> {
   const verbose = getFlag(args, '--verbose');
   const json = getFlag(args, '--json');
   const wait = getFlag(args, '--wait');
-  const timeoutSecs = getFlagValue(args, '--timeout-secs');
+  const workerTimeoutSeconds = getFlagValue(args, '--worker-timeout-seconds');
 
   if (!dir) {
     console.error('Error: --dir is required');
@@ -479,7 +479,7 @@ async function cmdDispatch(args: string[]): Promise<number> {
     runtime_envs: parseCsvFlag(args, '--runtime-envs'),
     data_mounts: parseCsvFlag(args, '--data-mounts'),
     export_mounts: parseCsvFlag(args, '--export-mounts'),
-    timeout_secs: timeoutSecs === undefined ? undefined : Number(timeoutSecs),
+    worker_timeout_seconds: workerTimeoutSeconds === undefined ? undefined : Number(workerTimeoutSeconds),
     vars: job.vars,
   });
   if (!result.ok) {
@@ -510,7 +510,7 @@ async function cmdDispatch(args: string[]): Promise<number> {
     const waitResult = await waitForRun({
       dir, runId: result.data.runId,
       onProgress: (progress) => {
-        console.error(formatWaitProgressLine(progress.runId, progress.status, progress.elapsedSecs, progress.heartbeatAgeSecs, progress.workerLimitSecs));
+        console.error(formatWaitProgressLine(progress.runId, progress.status, progress.elapsedSeconds, progress.heartbeatAgeSeconds, progress.workerLimitSeconds));
       },
     });
     if (!waitResult.ok) {
@@ -568,7 +568,7 @@ async function cmdWaitForRun(args: string[]): Promise<number> {
     timeoutSeconds: timeoutSecondsRaw !== undefined ? Number(timeoutSecondsRaw) : undefined,
     pollIntervalMs: pollIntervalMsRaw !== undefined ? Number(pollIntervalMsRaw) : undefined,
     onProgress: (progress) => {
-      console.error(formatWaitProgressLine(progress.runId, progress.status, progress.elapsedSecs, progress.heartbeatAgeSecs, progress.workerLimitSecs));
+      console.error(formatWaitProgressLine(progress.runId, progress.status, progress.elapsedSeconds, progress.heartbeatAgeSeconds, progress.workerLimitSeconds));
     },
     ...(progressSecondsRaw !== undefined ? { progressIntervalMs: Number(progressSecondsRaw) * 1000 } : {}),
   });

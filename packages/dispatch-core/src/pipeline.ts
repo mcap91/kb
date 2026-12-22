@@ -87,7 +87,7 @@ import {
   checkWriteScope,
   frozenGitArgs,
   DELIVERY_SCAN_CAP_BYTES,
-  DELIVERY_STEP_TIMEOUT_SECS,
+  DELIVERY_STEP_TIMEOUT_SECONDS,
   describeExecStepFailure,
   type DeliveryOutcome,
 } from './delivery.js';
@@ -98,7 +98,7 @@ import { runPreflight, gateGitVersion } from './preflight.js';
 import { getRunDir, isRunId } from './paths.js';
 import { writeJsonAtomic } from './run-state.js';
 import { getHostConfigPath, loadHostConfig } from './host-config.js';
-import { loadProfilesConfig, loadBackendsTable, loadLimitsConfig, DEFAULT_WORKER_TIMEOUT_SECS, type BackendFamily, type EffortMapping } from './repo-config.js';
+import { loadProfilesConfig, loadBackendsTable, loadLimitsConfig, DEFAULT_WORKER_TIMEOUT_SECONDS, type BackendFamily, type EffortMapping } from './repo-config.js';
 import {
   resolveCredentials,
   checkCredentialPolicy,
@@ -169,8 +169,8 @@ type TimeoutLimitSource = 'handoff' | 'repo_default' | 'built_in';
 
 /** The source phrase a watchdog kill message names, keyed by `TimeoutLimitSource`. */
 const TIMEOUT_LIMIT_SOURCE_PHRASE: Record<TimeoutLimitSource, string> = {
-  handoff: 'handoff timeout_secs',
-  repo_default: 'limits.json default_worker_timeout_secs',
+  handoff: 'handoff worker_timeout_seconds',
+  repo_default: 'limits.json default_worker_timeout_seconds',
   built_in: 'built-in default',
 };
 
@@ -196,14 +196,14 @@ export const FORWARDER_EXIT_TIMEOUT_MS = 5_000;
 /**
  * Bound on a cancel's own salvage attempt (the before/running/salvaging
  * cleanup branches below), on top of `CANCEL_CLEANUP_TIMEOUT_MS`
- * (dispatch-controller-entry.ts). Derived from `DELIVERY_STEP_TIMEOUT_SECS`
+ * (dispatch-controller-entry.ts). Derived from `DELIVERY_STEP_TIMEOUT_SECONDS`
  * (900s): the worker teardown (two `WORKER_KILL_GRACE_MS` waits, 10s), two
  * delivery steps at the limit (the stage step, then the land script or the
  * quarantine diff — `runStageScript` folds the staged-tree scan into the
  * stage step's own limit, never a separate wait), and the same 50s margin as
  * today for `removeClone`: 1,860s.
  */
-export const SALVAGE_BUDGET_MS = 2 * WORKER_KILL_GRACE_MS + 2 * DELIVERY_STEP_TIMEOUT_SECS * 1000 + 50_000;
+export const SALVAGE_BUDGET_MS = 2 * WORKER_KILL_GRACE_MS + 2 * DELIVERY_STEP_TIMEOUT_SECONDS * 1000 + 50_000;
 
 /**
  * WK-0125/DEC-0037: kb-owned location of the `kb-dispatch-recovery.v1` JSON
@@ -249,11 +249,11 @@ export interface DispatchOpts {
   /**
    * Called once, right after the effective worker watchdog bound resolves
    * (before model resolution), with that bound in seconds. dispatch-
-   * controller-entry.ts's `main()` uses it to record `worker_limit_secs` on
+   * controller-entry.ts's `main()` uses it to record `worker_limit_seconds` on
    * `state.json`, so `wait-for-run`'s watcher can derive its own timeout from
    * the run's actual limit instead of a fixed constant.
    */
-  onWorkerLimitResolved?: (secs: number) => void;
+  onWorkerLimitResolved?: (seconds: number) => void;
 }
 
 export interface DispatchResult2 {
@@ -323,7 +323,7 @@ async function writeQuarantineDiff(opts: {
     attrSha: opts.attrSha,
     tree: opts.tree,
   });
-  const limitMs = DELIVERY_STEP_TIMEOUT_SECS * 1000;
+  const limitMs = DELIVERY_STEP_TIMEOUT_SECONDS * 1000;
   const exec = await execBash({ scriptContent: script.scriptContent, timeoutMs: limitMs });
   if (!exec.ok) return fail('DELIVERY_FAILED', 'Failed to run the quarantine diff script.');
   if (exec.data.exitCode !== 0) {
@@ -473,7 +473,7 @@ async function salvageClone(opts: {
     branch,
     message: `salvage: ${opts.handoffId} ${opts.runId}`,
   });
-  const salvageLimitMs = DELIVERY_STEP_TIMEOUT_SECS * 1000;
+  const salvageLimitMs = DELIVERY_STEP_TIMEOUT_SECONDS * 1000;
   const landExec = await execBash({ scriptContent: landScript.scriptContent, timeoutMs: salvageLimitMs });
   if (!landExec.ok) return failed('salvage land script failed to run');
   if (landExec.data.exitCode !== 0) {
@@ -681,7 +681,7 @@ async function handleWatchdogKill(opts: {
   secretValues: ReadonlyArray<SecretValue>;
   runDir: string;
   runId: string;
-  effectiveTimeoutSecs: number;
+  effectiveTimeoutSeconds: number;
   timeoutLimitSource: TimeoutLimitSource;
   markKeepClone: () => void;
   /** Called with `'salvaging'` right before this helper calls `salvageClone`. */
@@ -694,8 +694,8 @@ async function handleWatchdogKill(opts: {
     ? `watchdog fired; no parseable output; limit from ${limitPhrase}`
     : `watchdog fired; limit from ${limitPhrase}`;
   const baseMessage =
-    `Worker timed out after ${opts.effectiveTimeoutSecs}s (${watchdogClause}). ` +
-    `Raise it with timeout_secs on the handoff; the operator cap is max_worker_timeout_secs in wiki/.dispatch/limits.json.`;
+    `Worker timed out after ${opts.effectiveTimeoutSeconds}s (${watchdogClause}). ` +
+    `Raise it with worker_timeout_seconds on the handoff; the operator cap is max_worker_timeout_seconds in wiki/.dispatch/limits.json.`;
 
   let salvageSentenceText: string;
   let extraDetail: Record<string, unknown>;
@@ -735,7 +735,7 @@ async function handleWatchdogKill(opts: {
 
   return fail('PIPELINE_FAILED', `${baseMessage}${salvageSentenceText}`, {
     ...opts.siteDetail,
-    configured_limit_secs: opts.effectiveTimeoutSecs,
+    configured_limit_seconds: opts.effectiveTimeoutSeconds,
     limit_source: opts.timeoutLimitSource,
     ...extraDetail,
   });
@@ -2242,22 +2242,22 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
 
   // Per-HO watchdog override, admission-capped (WORKER_TIMEOUT_EXCEEDS_CAP)
   // against wiki/.dispatch/limits.json before this point — so a declared
-  // `timeout_secs` reaching here is already within the operator's cap. The
+  // `worker_timeout_seconds` reaching here is already within the operator's cap. The
   // effective bound resolves in three steps, in order: (1) the handoff's own
-  // `timeout_secs`; (2) the repo's `limits.json` `default_worker_timeout_secs`;
-  // (3) the built-in `DEFAULT_WORKER_TIMEOUT_SECS` constant. `limitsForDefault` is
-  // loaded on every run (not only when the handoff declares `timeout_secs`),
+  // `worker_timeout_seconds`; (2) the repo's `limits.json` `default_worker_timeout_seconds`;
+  // (3) the built-in `DEFAULT_WORKER_TIMEOUT_SECONDS` constant. `limitsForDefault` is
+  // loaded on every run (not only when the handoff declares `worker_timeout_seconds`),
   // so a malformed limits.json refuses every dispatch.
   const limitsForDefault = await loadLimitsConfig(dir);
   if (!limitsForDefault.ok) return limitsForDefault;
-  const [effectiveTimeoutSecs, timeoutLimitSource]: [number, TimeoutLimitSource] =
-    handoff.timeout_secs !== undefined
-      ? [handoff.timeout_secs, 'handoff']
-      : limitsForDefault.data.defaultWorkerTimeoutSecs !== undefined
-        ? [limitsForDefault.data.defaultWorkerTimeoutSecs, 'repo_default']
-        : [DEFAULT_WORKER_TIMEOUT_SECS, 'built_in'];
-  const effectiveTimeoutMs = effectiveTimeoutSecs * 1000;
-  opts.onWorkerLimitResolved?.(effectiveTimeoutSecs);
+  const [effectiveTimeoutSeconds, timeoutLimitSource]: [number, TimeoutLimitSource] =
+    handoff.worker_timeout_seconds !== undefined
+      ? [handoff.worker_timeout_seconds, 'handoff']
+      : limitsForDefault.data.defaultWorkerTimeoutSeconds !== undefined
+        ? [limitsForDefault.data.defaultWorkerTimeoutSeconds, 'repo_default']
+        : [DEFAULT_WORKER_TIMEOUT_SECONDS, 'built_in'];
+  const effectiveTimeoutMs = effectiveTimeoutSeconds * 1000;
+  opts.onWorkerLimitResolved?.(effectiveTimeoutSeconds);
 
   // 3. Resolve model (repo-local two-table config — S3 ruling 1; supersedes the S0 seed registry)
   logVerbose(verbose, `resolving model "${opts.model}" on backend "${opts.backend}"`);
@@ -2710,7 +2710,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
   // run's own cancel signal (immediately, and on every later abort), and by
   // a timer set right before the worker spawn call, `effectiveTimeoutMs`
   // later (the bound the worker's watchdog uses). Reason: the watcher's
-  // headroom after the worker limit (`WATCH_HEADROOM_SECS`, wait.ts) budgets
+  // headroom after the worker limit (`WATCH_HEADROOM_SECONDS`, wait.ts) budgets
   // salvage, not a renewal, and a `stop-run` waits `STOP_RUN_WAIT_MS` (60s,
   // stop-run.ts) from its own signal; a renewal still running at the
   // worker's end can push either bound by up to ~55s, and the watch then
@@ -3658,7 +3658,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
     // parser consulted below differs.
     //
     // WK-0260: every watchdog-timeout `fail()` below attaches
-    // `configured_limit_secs: effectiveTimeoutSecs` onto its `detail` payload
+    // `configured_limit_seconds: effectiveTimeoutSeconds` onto its `detail` payload
     // — dispatch-controller-entry.ts's `deriveTerminalFields` duck-types that
     // field back out (mirroring `error_detail`/`extractStderrTail`) to tell a
     // watchdog kill apart from any other failure and to compute the
@@ -3691,7 +3691,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       secretValues: ctx.secretValues,
       runDir,
       runId,
-      effectiveTimeoutSecs,
+      effectiveTimeoutSeconds,
       timeoutLimitSource,
       markKeepClone,
       setPhase: setCancelPhase,
@@ -3944,7 +3944,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
           attrSha: admission.data.attrSha,
           tree: stage.tree,
         });
-        const landLimitMs = DELIVERY_STEP_TIMEOUT_SECS * 1000;
+        const landLimitMs = DELIVERY_STEP_TIMEOUT_SECONDS * 1000;
         const landExec = await execBash({
           scriptContent: landScript.scriptContent,
           timeoutMs: landLimitMs,

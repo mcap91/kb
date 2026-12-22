@@ -106,7 +106,7 @@ export function buildTools(opts: BuildToolsOpts = {}): ToolDef[] {
       runtime_envs: z.array(z.string()).optional().describe('With work_item or a job mode: runtime env root paths granted to the written handoff; empty when omitted (a fix-up copies it from the handoff it repairs instead). Refused together with mode: code_review'),
       data_mounts: z.array(z.string()).optional().describe('With work_item or a job mode: data mount paths granted to the written handoff; empty when omitted (a fix-up copies it from the handoff it repairs instead). Refused together with mode: code_review'),
       export_mounts: z.array(z.string()).optional().describe('With work_item or a job mode: export mount paths granted to the written handoff; empty when omitted (a fix-up copies it from the handoff it repairs instead). Refused together with mode: code_review'),
-      timeout_secs: z.number().optional().describe('With work_item or a job mode: worker watchdog override in seconds for the written handoff; refused above the operator cap at dispatch (a fix-up copies it from the handoff it repairs instead). Refused together with mode: code_review'),
+      worker_timeout_seconds: z.number().optional().describe('With work_item or a job mode: worker watchdog override in seconds for the written handoff; refused above the operator cap at dispatch (a fix-up copies it from the handoff it repairs instead). Refused together with mode: code_review'),
       vars: z.array(z.string()).optional().describe('With work_item, a fix-up of work_item, or a job mode: KEY=value vars written into the handoff (a fix-up copies it from the handoff it repairs when omitted). Refused together with mode: code_review'),
     }),
     handler: async (input) => runDispatch({
@@ -133,7 +133,7 @@ export function buildTools(opts: BuildToolsOpts = {}): ToolDef[] {
       runtime_envs: input.runtime_envs as string[] | undefined,
       data_mounts: input.data_mounts as string[] | undefined,
       export_mounts: input.export_mounts as string[] | undefined,
-      timeout_secs: input.timeout_secs as number | undefined,
+      worker_timeout_seconds: input.worker_timeout_seconds as number | undefined,
       vars: input.vars as string[] | undefined,
       ...(launch ? { launch } : {}),
     }),

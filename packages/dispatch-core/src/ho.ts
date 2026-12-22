@@ -47,7 +47,7 @@ export interface Handoff {
   data_mounts: string[];
   export_mounts: string[];
   runtime_envs: string[]; // WK-0201: operator-declared runtime env roots, ro-bound + PATH-injected — implement-mode only
-  timeout_secs?: number; // Per-HO worker watchdog override (seconds); absent = the repo's limits.json default_worker_timeout_secs, else the pipeline's built-in 3600s default. Admission refuses a value above the operator cap (wiki/.dispatch/limits.json).
+  worker_timeout_seconds?: number; // Per-HO worker watchdog override (seconds); absent = the repo's limits.json default_worker_timeout_seconds, else the pipeline's built-in 3600s default. Admission refuses a value above the operator cap (wiki/.dispatch/limits.json).
   read_first: string[];
   vars: string[]; // Array of "KEY=value" strings; non-secret literal env for the worker
   fixup_context?: string; // Prior review findings injected verbatim as coordination context (s6-rulings.md ruling 3)
@@ -297,12 +297,12 @@ export function parseHandoffContent(content: string, filename: string): Dispatch
     }
   }
 
-  // timeout_secs is optional; when present it must be a positive integer. Absent
-  // means the repo's limits.json default_worker_timeout_secs, else the pipeline's
+  // worker_timeout_seconds is optional; when present it must be a positive integer. Absent
+  // means the repo's limits.json default_worker_timeout_seconds, else the pipeline's
   // built-in 3600s default — every existing handoff is unaffected.
-  if (raw.timeout_secs !== undefined && raw.timeout_secs !== null) {
-    if (typeof raw.timeout_secs !== 'number' || !Number.isInteger(raw.timeout_secs) || raw.timeout_secs <= 0) {
-      return fail(`Handoff timeout_secs must be a positive integer; got: ${String(raw.timeout_secs)}`);
+  if (raw.worker_timeout_seconds !== undefined && raw.worker_timeout_seconds !== null) {
+    if (typeof raw.worker_timeout_seconds !== 'number' || !Number.isInteger(raw.worker_timeout_seconds) || raw.worker_timeout_seconds <= 0) {
+      return fail(`Handoff worker_timeout_seconds must be a positive integer; got: ${String(raw.worker_timeout_seconds)}`);
     }
   }
 
@@ -329,7 +329,7 @@ export function parseHandoffContent(content: string, filename: string): Dispatch
   if (typeof raw.initiative === 'string' && raw.initiative !== '') handoff.initiative = raw.initiative;
   if (typeof raw.work_item === 'string') handoff.work_item = raw.work_item;
   if (typeof raw.slice === 'string' && raw.slice !== '') handoff.slice = raw.slice;
-  if (typeof raw.timeout_secs === 'number') handoff.timeout_secs = raw.timeout_secs;
+  if (typeof raw.worker_timeout_seconds === 'number') handoff.worker_timeout_seconds = raw.worker_timeout_seconds;
   if (typeof raw.base_sha === 'string' && raw.base_sha !== '') handoff.base_sha = raw.base_sha;
   if (typeof raw.base_wiki_sha === 'string' && raw.base_wiki_sha !== '') handoff.base_wiki_sha = raw.base_wiki_sha;
   if (typeof raw.run_id === 'string') handoff.run_id = raw.run_id;

@@ -29,7 +29,7 @@ const REAL_EXEC_BASH = execDirectModule.execBash;
 import * as captureModule from '../packages/dispatch-core/src/capture.js';
 import { ok as dispatchOk, fail as dispatchFail } from '../packages/dispatch-core/src/errors.js';
 import { runDispatch, type CancelHandle, type CancelPhase } from '../packages/dispatch-core/src/pipeline.js';
-import { DELIVERY_STEP_TIMEOUT_SECS } from '../packages/dispatch-core/src/delivery.js';
+import { DELIVERY_STEP_TIMEOUT_SECONDS } from '../packages/dispatch-core/src/delivery.js';
 import { SLICE_ID, slicesSection, writeSliceWorkItem } from './helpers/slice-fixture.js';
 import { stubToolchainProbes } from './helpers/toolchain-stub.js';
 import { writeHostConfig } from './helpers/host-config-fixture.js';
@@ -45,7 +45,7 @@ async function makeTempDir(prefix = 'kb-dispatch-test-'): Promise<string> {
  * `timeoutMs` and, the first time a call's `scriptContent` matches
  * `matchSubstring`, running a sleeping script through the real `execBash`
  * under a short `testTimeoutMs` instead of the real script -- the delivery
- * limit the pipeline computed (always `DELIVERY_STEP_TIMEOUT_SECS * 1000`
+ * limit the pipeline computed (always `DELIVERY_STEP_TIMEOUT_SECONDS * 1000`
  * here) is left untouched, so the message the pipeline builds still names
  * the real 900 s limit. A later call matching the same substring (a
  * salvage retry's own script) falls through to whatever `execBash`
@@ -845,8 +845,8 @@ describe('runProcess timeout guard', () => {
 // ---------------------------------------------------------------------------
 
 interface TimeoutRepoOpts {
-  /** Extra frontmatter line (e.g. `timeout_secs: 3600`) spliced into the fixture HO. */
-  timeoutSecsLine?: string;
+  /** Extra frontmatter line (e.g. `worker_timeout_seconds: 3600`) spliced into the fixture HO. */
+  workerTimeoutSecondsLine?: string;
   /** When set, written as wiki/.dispatch/limits.json before the initial commit. */
   limitsJson?: Record<string, unknown>;
   /** Extra tracked files (path -> content) committed in the initial commit, so they are part of base_sha. */
@@ -868,7 +868,7 @@ async function setupTimeoutRepo(opts: TimeoutRepoOpts = {}): Promise<string> {
   execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoRoot });
   execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: repoRoot });
 
-  const timeoutLine = opts.timeoutSecsLine ? `\n${opts.timeoutSecsLine}` : '';
+  const timeoutLine = opts.workerTimeoutSecondsLine ? `\n${opts.workerTimeoutSecondsLine}` : '';
   const fixupLine = opts.fixupContext !== undefined ? `\nfixup_context: ${JSON.stringify(opts.fixupContext)}` : '';
   const writeScopeJson = JSON.stringify(opts.writeScope ?? ['src/']);
   const mode = opts.mode ?? 'implement';
@@ -1129,7 +1129,7 @@ describe('pipeline.ts — WK-0244 per-HO worker timeout (stubbed-clock seam: moc
     testHome = undefined;
   });
 
-  it('AC2 regression: no timeout_secs keeps the 3600s default watchdog bound, and the kill message reports 3600s', async () => {
+  it('AC2 regression: no worker_timeout_seconds keeps the 3600s default watchdog bound, and the kill message reports 3600s', async () => {
     const repoRoot = await setupTimeoutRepo();
     stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
     const { getTimeoutMs } = mockSpawnIsolatedForTimeout('timed_out');
@@ -1146,16 +1146,16 @@ describe('pipeline.ts — WK-0244 per-HO worker timeout (stubbed-clock seam: moc
       if (result.ok) return;
       expect(result.error).toBe('PIPELINE_FAILED');
       expect(result.message).toContain('Worker timed out after 3600s');
-      expect(result.message).toContain('Raise it with timeout_secs on the handoff');
+      expect(result.message).toContain('Raise it with worker_timeout_seconds on the handoff');
     } finally {
       await rm(repoRoot, { recursive: true, force: true });
     }
   });
 
-  it('AC1: timeout_secs: 5400 (cap raised to 7200 in limits.json) sets the watchdog bound to 5400s — never the 3600s constant — and the kill message reports 5400s', async () => {
+  it('AC1: worker_timeout_seconds: 5400 (cap raised to 7200 in limits.json) sets the watchdog bound to 5400s — never the 3600s constant — and the kill message reports 5400s', async () => {
     const repoRoot = await setupTimeoutRepo({
-      timeoutSecsLine: 'timeout_secs: 5400',
-      limitsJson: { schema_version: 1, max_worker_timeout_secs: 7200 },
+      workerTimeoutSecondsLine: 'worker_timeout_seconds: 5400',
+      limitsJson: { schema_version: 1, max_worker_timeout_seconds: 7200 },
     });
     stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
     const { getTimeoutMs } = mockSpawnIsolatedForTimeout('timed_out');
@@ -1181,7 +1181,7 @@ describe('pipeline.ts — WK-0244 per-HO worker timeout (stubbed-clock seam: moc
     }
   });
 
-  it('AC2 regression: no timeout_secs and no limits.json reports limit_source "built_in" and "built-in default" in the message', async () => {
+  it('AC2 regression: no worker_timeout_seconds and no limits.json reports limit_source "built_in" and "built-in default" in the message', async () => {
     const repoRoot = await setupTimeoutRepo();
     stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
     mockSpawnIsolatedForTimeout('timed_out');
@@ -1196,15 +1196,15 @@ describe('pipeline.ts — WK-0244 per-HO worker timeout (stubbed-clock seam: moc
       expect(result.ok).toBe(false);
       if (result.ok) return;
       expect(result.message).toContain('built-in default');
-      expect(result.detail).toMatchObject({ configured_limit_secs: 3600, limit_source: 'built_in' });
+      expect(result.detail).toMatchObject({ configured_limit_seconds: 3600, limit_source: 'built_in' });
     } finally {
       await rm(repoRoot, { recursive: true, force: true });
     }
   });
 
-  it('limits.json default_worker_timeout_secs: 600 (no handoff timeout_secs) sets the watchdog bound to 600s, sourced "repo_default"', async () => {
+  it('limits.json default_worker_timeout_seconds: 600 (no handoff worker_timeout_seconds) sets the watchdog bound to 600s, sourced "repo_default"', async () => {
     const repoRoot = await setupTimeoutRepo({
-      limitsJson: { schema_version: 1, max_worker_timeout_secs: 3600, default_worker_timeout_secs: 600 },
+      limitsJson: { schema_version: 1, max_worker_timeout_seconds: 3600, default_worker_timeout_seconds: 600 },
     });
     stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
     const { getTimeoutMs } = mockSpawnIsolatedForTimeout('timed_out');
@@ -1221,17 +1221,17 @@ describe('pipeline.ts — WK-0244 per-HO worker timeout (stubbed-clock seam: moc
       if (result.ok) return;
       expect(result.error).toBe('PIPELINE_FAILED');
       expect(result.message).toContain('Worker timed out after 600s');
-      expect(result.message).toContain('limits.json default_worker_timeout_secs');
-      expect(result.detail).toMatchObject({ configured_limit_secs: 600, limit_source: 'repo_default' });
+      expect(result.message).toContain('limits.json default_worker_timeout_seconds');
+      expect(result.detail).toMatchObject({ configured_limit_seconds: 600, limit_source: 'repo_default' });
     } finally {
       await rm(repoRoot, { recursive: true, force: true });
     }
   });
 
-  it('a handoff timeout_secs: 3600 overrides the same limits.json default_worker_timeout_secs: 600, sourced "handoff"', async () => {
+  it('a handoff worker_timeout_seconds: 3600 overrides the same limits.json default_worker_timeout_seconds: 600, sourced "handoff"', async () => {
     const repoRoot = await setupTimeoutRepo({
-      timeoutSecsLine: 'timeout_secs: 3600',
-      limitsJson: { schema_version: 1, max_worker_timeout_secs: 3600, default_worker_timeout_secs: 600 },
+      workerTimeoutSecondsLine: 'worker_timeout_seconds: 3600',
+      limitsJson: { schema_version: 1, max_worker_timeout_seconds: 3600, default_worker_timeout_seconds: 600 },
     });
     stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
     const { getTimeoutMs } = mockSpawnIsolatedForTimeout('timed_out');
@@ -1246,7 +1246,7 @@ describe('pipeline.ts — WK-0244 per-HO worker timeout (stubbed-clock seam: moc
       expect(getTimeoutMs()).toBe(3600 * 1000);
       expect(result.ok).toBe(false);
       if (result.ok) return;
-      expect(result.detail).toMatchObject({ configured_limit_secs: 3600, limit_source: 'handoff' });
+      expect(result.detail).toMatchObject({ configured_limit_seconds: 3600, limit_source: 'handoff' });
     } finally {
       await rm(repoRoot, { recursive: true, force: true });
     }
@@ -1254,7 +1254,7 @@ describe('pipeline.ts — WK-0244 per-HO worker timeout (stubbed-clock seam: moc
 
   it('onWorkerLimitResolved is called once with the repo default, before spawnIsolated is called', async () => {
     const repoRoot = await setupTimeoutRepo({
-      limitsJson: { schema_version: 1, max_worker_timeout_secs: 3600, default_worker_timeout_secs: 600 },
+      limitsJson: { schema_version: 1, max_worker_timeout_seconds: 3600, default_worker_timeout_seconds: 600 },
     });
     stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
 
@@ -1283,8 +1283,8 @@ describe('pipeline.ts — WK-0244 per-HO worker timeout (stubbed-clock seam: moc
         model: 'claude-sonnet-5',
         backend: 'claude-saas',
         preflight: false,
-        onWorkerLimitResolved: (secs) => {
-          resolvedLimits.push(secs);
+        onWorkerLimitResolved: (seconds) => {
+          resolvedLimits.push(seconds);
         },
       });
       expect(resolvedLimits).toEqual([600]);
@@ -1294,9 +1294,9 @@ describe('pipeline.ts — WK-0244 per-HO worker timeout (stubbed-clock seam: moc
     }
   });
 
-  it('a limits.json whose default_worker_timeout_secs exceeds its own cap refuses BAD_RECORD before spawn, with no handoff timeout_secs', async () => {
+  it('a limits.json whose default_worker_timeout_seconds exceeds its own cap refuses BAD_RECORD before spawn, with no handoff worker_timeout_seconds', async () => {
     const repoRoot = await setupTimeoutRepo({
-      limitsJson: { schema_version: 1, max_worker_timeout_secs: 600, default_worker_timeout_secs: 601 },
+      limitsJson: { schema_version: 1, max_worker_timeout_seconds: 600, default_worker_timeout_seconds: 601 },
     });
     stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
     const { getTimeoutMs } = mockSpawnIsolatedForTimeout('timed_out');
@@ -1541,9 +1541,9 @@ describe('pipeline.ts — a codex login\'s end does not refuse a run (stubbed-cl
   }
 
   /** Build a fixture access token: a real three-part JWT shape, payload holds only `exp` (seconds since epoch). */
-  function fixtureAccessToken(expSecs: number): string {
+  function fixtureAccessToken(expSeconds: number): string {
     const header = b64url(JSON.stringify({ alg: 'none' }));
-    const payload = b64url(JSON.stringify({ exp: expSecs }));
+    const payload = b64url(JSON.stringify({ exp: expSeconds }));
     return `${header}.${payload}.sig`;
   }
 
@@ -1778,11 +1778,11 @@ describe('pipeline.ts — watchdog-kill salvage (mocked spawnIsolated, fixed run
       const clonePath = getClonePath();
       expect(clonePath).toBeDefined();
       expect(result.message).toContain(
-        `Work not saved: salvage land step timed out after ${DELIVERY_STEP_TIMEOUT_SECS} s; the clone is kept at ${clonePath}.`,
+        `Work not saved: salvage land step timed out after ${DELIVERY_STEP_TIMEOUT_SECONDS} s; the clone is kept at ${clonePath}.`,
       );
       expect(result.detail).toMatchObject({ salvage_status: 'failed', kept_clone: clonePath });
       expect(listSalvageBranches(repoRoot)).toEqual([]);
-      expect(seenTimeoutMs).toContain(DELIVERY_STEP_TIMEOUT_SECS * 1000);
+      expect(seenTimeoutMs).toContain(DELIVERY_STEP_TIMEOUT_SECONDS * 1000);
     } finally {
       await rm(repoRoot, { recursive: true, force: true });
     }
@@ -2478,7 +2478,7 @@ describe('pipeline.ts — salvage on every failed run end (mocked spawnIsolated,
     }
   });
 
-  it('(j) a delivered run makes no salvage branch, and its stage and land calls run under DELIVERY_STEP_TIMEOUT_SECS', async () => {
+  it('(j) a delivered run makes no salvage branch, and its stage and land calls run under DELIVERY_STEP_TIMEOUT_SECONDS', async () => {
     const repoRoot = await setupTimeoutRepo();
     stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
     const { calls } = recordExecBashCalls();
@@ -2499,15 +2499,15 @@ describe('pipeline.ts — salvage on every failed run end (mocked spawnIsolated,
 
       // Same unique substrings tests (q)/(p) use for the stage/land scripts.
       const stageCall = calls.find((c) => c.scriptContent.includes('diff-tree -r -z --raw --no-renames'));
-      expect(stageCall?.timeoutMs).toBe(DELIVERY_STEP_TIMEOUT_SECS * 1000);
+      expect(stageCall?.timeoutMs).toBe(DELIVERY_STEP_TIMEOUT_SECONDS * 1000);
       const landCall = calls.find((c) => c.scriptContent.includes('commit-tree'));
-      expect(landCall?.timeoutMs).toBe(DELIVERY_STEP_TIMEOUT_SECS * 1000);
+      expect(landCall?.timeoutMs).toBe(DELIVERY_STEP_TIMEOUT_SECONDS * 1000);
     } finally {
       await rm(repoRoot, { recursive: true, force: true });
     }
   });
 
-  it('(j2) an advisory-mode run\'s mutation-check stage script also runs under DELIVERY_STEP_TIMEOUT_SECS', async () => {
+  it('(j2) an advisory-mode run\'s mutation-check stage script also runs under DELIVERY_STEP_TIMEOUT_SECONDS', async () => {
     const repoRoot = await setupTimeoutRepo({ mode: 'redteam', writeScope: [] });
     stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
     const { calls } = recordExecBashCalls();
@@ -2527,7 +2527,7 @@ describe('pipeline.ts — salvage on every failed run end (mocked spawnIsolated,
       expect(listSalvageBranches(repoRoot)).toEqual([]);
 
       const stageCall = calls.find((c) => c.scriptContent.includes('diff-tree -r -z --raw --no-renames'));
-      expect(stageCall?.timeoutMs).toBe(DELIVERY_STEP_TIMEOUT_SECS * 1000);
+      expect(stageCall?.timeoutMs).toBe(DELIVERY_STEP_TIMEOUT_SECONDS * 1000);
     } finally {
       await rm(repoRoot, { recursive: true, force: true });
     }
@@ -2660,7 +2660,7 @@ describe('pipeline.ts — salvage on every failed run end (mocked spawnIsolated,
     }
   });
 
-  it('(o) a quarantine diff step stopped by its limit fails closed with "Quarantine diff step timed out after <n> s.", salvages the refusal, and runs under DELIVERY_STEP_TIMEOUT_SECS', async () => {
+  it('(o) a quarantine diff step stopped by its limit fails closed with "Quarantine diff step timed out after <n> s.", salvages the refusal, and runs under DELIVERY_STEP_TIMEOUT_SECONDS', async () => {
     const repoRoot = await setupTimeoutRepo();
     stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
     // `git diff --no-renames` is the one line unique to the quarantine
@@ -2679,17 +2679,17 @@ describe('pipeline.ts — salvage on every failed run end (mocked spawnIsolated,
       expect(result.ok).toBe(false);
       if (result.ok) return;
       expect(result.error).toBe('DELIVERY_FAILED');
-      expect(result.message).toContain(`Quarantine diff step timed out after ${DELIVERY_STEP_TIMEOUT_SECS} s.`);
+      expect(result.message).toContain(`Quarantine diff step timed out after ${DELIVERY_STEP_TIMEOUT_SECONDS} s.`);
       expect(result.detail).toMatchObject({ salvage_status: 'refused_out_of_scope', salvage_branch: null });
       expect(listSalvageBranches(repoRoot)).toEqual([]);
       await stat(join(runDirPath(repoRoot, SALVAGE_RUN_ID), 'quarantine.diff'));
-      expect(seenTimeoutMs).toContain(DELIVERY_STEP_TIMEOUT_SECS * 1000);
+      expect(seenTimeoutMs).toContain(DELIVERY_STEP_TIMEOUT_SECONDS * 1000);
     } finally {
       await rm(repoRoot, { recursive: true, force: true });
     }
   });
 
-  it('(p) a land step stopped by its limit fails closed with "Land step timed out after <n> s.", salvages, resumes on the next dispatch, and runs under DELIVERY_STEP_TIMEOUT_SECS', async () => {
+  it('(p) a land step stopped by its limit fails closed with "Land step timed out after <n> s.", salvages, resumes on the next dispatch, and runs under DELIVERY_STEP_TIMEOUT_SECONDS', async () => {
     const repoRoot = await setupTimeoutRepo();
     stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
     const removeCloneSpy = vi.spyOn(cloneModule, 'removeClone');
@@ -2708,11 +2708,11 @@ describe('pipeline.ts — salvage on every failed run end (mocked spawnIsolated,
       expect(result.ok).toBe(false);
       if (result.ok) return;
       expect(result.error).toBe('DELIVERY_FAILED');
-      expect(result.message).toContain(`Land step timed out after ${DELIVERY_STEP_TIMEOUT_SECS} s.`);
+      expect(result.message).toContain(`Land step timed out after ${DELIVERY_STEP_TIMEOUT_SECONDS} s.`);
       expect(result.detail).toMatchObject({ salvage_status: 'saved', salvage_branch: SALVAGE_BRANCH });
       expect(result.message).toContain(SALVAGE_BRANCH);
       expect(branchExists(repoRoot, SALVAGE_BRANCH)).toBe(true);
-      expect(seenTimeoutMs).toContain(DELIVERY_STEP_TIMEOUT_SECS * 1000);
+      expect(seenTimeoutMs).toContain(DELIVERY_STEP_TIMEOUT_SECONDS * 1000);
 
       const clonePath = getClonePath();
       expect(removeCloneSpy).toHaveBeenCalledWith(clonePath);
@@ -2746,11 +2746,11 @@ describe('pipeline.ts — salvage on every failed run end (mocked spawnIsolated,
       expect(result.ok).toBe(false);
       if (result.ok) return;
       expect(result.error).toBe('DELIVERY_FAILED');
-      expect(result.message).toContain(`Stage step timed out after ${DELIVERY_STEP_TIMEOUT_SECS} s.`);
+      expect(result.message).toContain(`Stage step timed out after ${DELIVERY_STEP_TIMEOUT_SECONDS} s.`);
       expect(result.detail).toMatchObject({ salvage_status: 'saved', salvage_branch: SALVAGE_BRANCH });
       expect(result.message).toContain(SALVAGE_BRANCH);
       expect(branchExists(repoRoot, SALVAGE_BRANCH)).toBe(true);
-      expect(seenTimeoutMs).toContain(DELIVERY_STEP_TIMEOUT_SECS * 1000);
+      expect(seenTimeoutMs).toContain(DELIVERY_STEP_TIMEOUT_SECONDS * 1000);
 
       const clonePath = getClonePath();
       expect(removeCloneSpy).toHaveBeenCalledWith(clonePath);

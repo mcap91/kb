@@ -128,7 +128,7 @@ export const CODEX_LOGIN_RULE: LoginFileRule = {
   endMs: codexEndMs,
   jailCopy: codexJailCopy,
   renew: {
-    leadSecs: 240,
+    leadSeconds: 240,
     argv: (cli) => [cli, 'exec', '--skip-git-repo-check', '--sandbox', 'read-only', 'ok'],
     envDrop: ['OPENAI_API_KEY', 'CODEX_API_KEY', 'CODEX_HOME'],
   },

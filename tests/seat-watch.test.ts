@@ -46,6 +46,6 @@ describe('seat-watch', () => {
     expect(parseWindow('{"context_window":{"used_percentage":12}}', now, now)).toHaveProperty('missing');
     expect(parseWindow('{"rate_limits":{"five_h', now, now)).toHaveProperty('missing');
     expect(parseWindow(JSON.stringify({ rate_limits: { five_hour: { used_percentage: 24, resets_at: RESET } } }), now - 5, now))
-      .toEqual({ at: now - 5, used: 24, resetsAt: RESET, ageSecs: 5 });
+      .toEqual({ at: now - 5, used: 24, resetsAt: RESET, ageSeconds: 5 });
   });
 });

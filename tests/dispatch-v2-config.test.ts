@@ -17,8 +17,8 @@ import {
   loadBackendsTable,
   loadProfilesConfig,
   loadLimitsConfig,
-  DEFAULT_MAX_WORKER_TIMEOUT_SECS,
-  DEFAULT_WORKER_TIMEOUT_SECS,
+  DEFAULT_MAX_WORKER_TIMEOUT_SECONDS,
+  DEFAULT_WORKER_TIMEOUT_SECONDS,
 } from '../packages/dispatch-core/src/repo-config.js';
 import { parseHandoffContent } from '../packages/dispatch-core/src/ho.js';
 import { REFERENCE } from '../packages/dispatch-mcp/src/create-server.js';
@@ -999,22 +999,22 @@ describe('repo-config.ts — wiki/.dispatch/ table loaders', () => {
       await rm(dir, { recursive: true, force: true });
     });
 
-    it('defaults to DEFAULT_MAX_WORKER_TIMEOUT_SECS (3600) when limits.json is absent', async () => {
+    it('defaults to DEFAULT_MAX_WORKER_TIMEOUT_SECONDS (3600) when limits.json is absent', async () => {
       const result = await loadLimitsConfig(dir);
       expect(result.ok).toBe(true);
       if (!result.ok) return;
-      expect(result.data).toEqual({ maxWorkerTimeoutSecs: DEFAULT_MAX_WORKER_TIMEOUT_SECS });
-      expect(DEFAULT_MAX_WORKER_TIMEOUT_SECS).toBe(3600);
-      expect(DEFAULT_WORKER_TIMEOUT_SECS).toBe(3600);
+      expect(result.data).toEqual({ maxWorkerTimeoutSeconds: DEFAULT_MAX_WORKER_TIMEOUT_SECONDS });
+      expect(DEFAULT_MAX_WORKER_TIMEOUT_SECONDS).toBe(3600);
+      expect(DEFAULT_WORKER_TIMEOUT_SECONDS).toBe(3600);
     });
 
     it('parses a valid limits.json', async () => {
-      await writeDispatchConfig(dir, 'limits.json', JSON.stringify({ schema_version: 1, max_worker_timeout_secs: 7200 }));
+      await writeDispatchConfig(dir, 'limits.json', JSON.stringify({ schema_version: 1, max_worker_timeout_seconds: 7200 }));
 
       const result = await loadLimitsConfig(dir);
       expect(result.ok).toBe(true);
       if (!result.ok) return;
-      expect(result.data).toEqual({ maxWorkerTimeoutSecs: 7200 });
+      expect(result.data).toEqual({ maxWorkerTimeoutSeconds: 7200 });
     });
 
     it('refuses malformed JSON, naming the file', async () => {
@@ -1028,7 +1028,7 @@ describe('repo-config.ts — wiki/.dispatch/ table loaders', () => {
     });
 
     it('refuses a schema_version other than 1', async () => {
-      await writeDispatchConfig(dir, 'limits.json', JSON.stringify({ schema_version: 2, max_worker_timeout_secs: 3600 }));
+      await writeDispatchConfig(dir, 'limits.json', JSON.stringify({ schema_version: 2, max_worker_timeout_seconds: 3600 }));
 
       const result = await loadLimitsConfig(dir);
       expect(result.ok).toBe(false);
@@ -1037,98 +1037,98 @@ describe('repo-config.ts — wiki/.dispatch/ table loaders', () => {
       expect(result.message).toContain('schema_version');
     });
 
-    it('refuses a non-positive-integer max_worker_timeout_secs', async () => {
-      await writeDispatchConfig(dir, 'limits.json', JSON.stringify({ schema_version: 1, max_worker_timeout_secs: 0 }));
+    it('refuses a non-positive-integer max_worker_timeout_seconds', async () => {
+      await writeDispatchConfig(dir, 'limits.json', JSON.stringify({ schema_version: 1, max_worker_timeout_seconds: 0 }));
 
       const result = await loadLimitsConfig(dir);
       expect(result.ok).toBe(false);
       if (result.ok) return;
       expect(result.error).toBe('BAD_RECORD');
-      expect(result.message).toContain('max_worker_timeout_secs');
+      expect(result.message).toContain('max_worker_timeout_seconds');
     });
 
-    it('refuses a non-numeric max_worker_timeout_secs', async () => {
-      await writeDispatchConfig(dir, 'limits.json', JSON.stringify({ schema_version: 1, max_worker_timeout_secs: '3600' }));
+    it('refuses a non-numeric max_worker_timeout_seconds', async () => {
+      await writeDispatchConfig(dir, 'limits.json', JSON.stringify({ schema_version: 1, max_worker_timeout_seconds: '3600' }));
 
       const result = await loadLimitsConfig(dir);
       expect(result.ok).toBe(false);
       if (result.ok) return;
       expect(result.error).toBe('BAD_RECORD');
-      expect(result.message).toContain('max_worker_timeout_secs');
+      expect(result.message).toContain('max_worker_timeout_seconds');
     });
 
-    it('loads default_worker_timeout_secs alongside max_worker_timeout_secs, with no unknown-key warning', async () => {
+    it('loads default_worker_timeout_seconds alongside max_worker_timeout_seconds, with no unknown-key warning', async () => {
       const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
       try {
         await writeDispatchConfig(
           dir,
           'limits.json',
-          JSON.stringify({ schema_version: 1, max_worker_timeout_secs: 3600, default_worker_timeout_secs: 600 }),
+          JSON.stringify({ schema_version: 1, max_worker_timeout_seconds: 3600, default_worker_timeout_seconds: 600 }),
         );
 
         const result = await loadLimitsConfig(dir);
         expect(result.ok).toBe(true);
         if (!result.ok) return;
-        expect(result.data).toEqual({ maxWorkerTimeoutSecs: 3600, defaultWorkerTimeoutSecs: 600 });
+        expect(result.data).toEqual({ maxWorkerTimeoutSeconds: 3600, defaultWorkerTimeoutSeconds: 600 });
         expect(warnSpy).not.toHaveBeenCalled();
       } finally {
         warnSpy.mockRestore();
       }
     });
 
-    it('accepts a default_worker_timeout_secs equal to the cap', async () => {
-      await writeDispatchConfig(dir, 'limits.json', JSON.stringify({ schema_version: 1, max_worker_timeout_secs: 600, default_worker_timeout_secs: 600 }));
+    it('accepts a default_worker_timeout_seconds equal to the cap', async () => {
+      await writeDispatchConfig(dir, 'limits.json', JSON.stringify({ schema_version: 1, max_worker_timeout_seconds: 600, default_worker_timeout_seconds: 600 }));
 
       const result = await loadLimitsConfig(dir);
       expect(result.ok).toBe(true);
       if (!result.ok) return;
-      expect(result.data).toEqual({ maxWorkerTimeoutSecs: 600, defaultWorkerTimeoutSecs: 600 });
+      expect(result.data).toEqual({ maxWorkerTimeoutSeconds: 600, defaultWorkerTimeoutSeconds: 600 });
     });
 
-    it('refuses a default_worker_timeout_secs above the cap, naming both keys', async () => {
-      await writeDispatchConfig(dir, 'limits.json', JSON.stringify({ schema_version: 1, max_worker_timeout_secs: 600, default_worker_timeout_secs: 601 }));
+    it('refuses a default_worker_timeout_seconds above the cap, naming both keys', async () => {
+      await writeDispatchConfig(dir, 'limits.json', JSON.stringify({ schema_version: 1, max_worker_timeout_seconds: 600, default_worker_timeout_seconds: 601 }));
 
       const result = await loadLimitsConfig(dir);
       expect(result.ok).toBe(false);
       if (result.ok) return;
       expect(result.error).toBe('BAD_RECORD');
-      expect(result.message).toContain('default_worker_timeout_secs');
-      expect(result.message).toContain('max_worker_timeout_secs');
+      expect(result.message).toContain('default_worker_timeout_seconds');
+      expect(result.message).toContain('max_worker_timeout_seconds');
     });
 
-    it.each([0, 1.5, '600'])('refuses a default_worker_timeout_secs of %j', async (badDefault) => {
-      await writeDispatchConfig(dir, 'limits.json', JSON.stringify({ schema_version: 1, max_worker_timeout_secs: 3600, default_worker_timeout_secs: badDefault }));
+    it.each([0, 1.5, '600'])('refuses a default_worker_timeout_seconds of %j', async (badDefault) => {
+      await writeDispatchConfig(dir, 'limits.json', JSON.stringify({ schema_version: 1, max_worker_timeout_seconds: 3600, default_worker_timeout_seconds: badDefault }));
 
       const result = await loadLimitsConfig(dir);
       expect(result.ok).toBe(false);
       if (result.ok) return;
       expect(result.error).toBe('BAD_RECORD');
-      expect(result.message).toContain('default_worker_timeout_secs');
+      expect(result.message).toContain('default_worker_timeout_seconds');
     });
 
-    it('leaves defaultWorkerTimeoutSecs undefined when the key is absent', async () => {
-      await writeDispatchConfig(dir, 'limits.json', JSON.stringify({ schema_version: 1, max_worker_timeout_secs: 3600 }));
+    it('leaves defaultWorkerTimeoutSeconds undefined when the key is absent', async () => {
+      await writeDispatchConfig(dir, 'limits.json', JSON.stringify({ schema_version: 1, max_worker_timeout_seconds: 3600 }));
 
       const result = await loadLimitsConfig(dir);
       expect(result.ok).toBe(true);
       if (!result.ok) return;
-      expect(result.data.defaultWorkerTimeoutSecs).toBeUndefined();
+      expect(result.data.defaultWorkerTimeoutSeconds).toBeUndefined();
     });
 
-    it('leaves defaultWorkerTimeoutSecs undefined when limits.json is absent', async () => {
+    it('leaves defaultWorkerTimeoutSeconds undefined when limits.json is absent', async () => {
       const result = await loadLimitsConfig(dir);
       expect(result.ok).toBe(true);
       if (!result.ok) return;
-      expect(result.data.defaultWorkerTimeoutSecs).toBeUndefined();
+      expect(result.data.defaultWorkerTimeoutSeconds).toBeUndefined();
     });
 
     it('rejects a planted host path anywhere in limits.json, naming the file and field path, and loads clean before/after', async () => {
-      const clean = JSON.stringify({ schema_version: 1, max_worker_timeout_secs: 3600, notes: '~2x the default' });
+      const clean = JSON.stringify({ schema_version: 1, max_worker_timeout_seconds: 3600, notes: '~2x the default' });
       await writeDispatchConfig(dir, 'limits.json', clean);
       const okResult = await loadLimitsConfig(dir);
       expect(okResult.ok).toBe(true);
 
-      await writeDispatchConfig(dir, 'limits.json', JSON.stringify({ schema_version: 1, max_worker_timeout_secs: 3600, notes: '/abs/path' }));
+      await writeDispatchConfig(dir, 'limits.json', JSON.stringify({ schema_version: 1, max_worker_timeout_seconds: 3600, notes: '/abs/path' }));
       const absResult = await loadLimitsConfig(dir);
       expect(absResult.ok).toBe(false);
       if (!absResult.ok) {
@@ -1137,7 +1137,7 @@ describe('repo-config.ts — wiki/.dispatch/ table loaders', () => {
         expect(absResult.message).toContain('notes');
       }
 
-      await writeDispatchConfig(dir, 'limits.json', JSON.stringify({ schema_version: 1, max_worker_timeout_secs: 3600, notes: '~/x' }));
+      await writeDispatchConfig(dir, 'limits.json', JSON.stringify({ schema_version: 1, max_worker_timeout_seconds: 3600, notes: '~/x' }));
       const tildeResult = await loadLimitsConfig(dir);
       expect(tildeResult.ok).toBe(false);
       if (!tildeResult.ok) {
@@ -1203,43 +1203,51 @@ describe('ho.ts — vars frontmatter field (PLN-0004 S3)', () => {
   });
 });
 
-describe('ho.ts — timeout_secs frontmatter field (WK-0244)', () => {
-  it('parses a positive integer timeout_secs', () => {
-    const content = makeHoContent('timeout_secs: 3600');
+describe('ho.ts — worker_timeout_seconds frontmatter field (WK-0244)', () => {
+  it('parses a positive integer worker_timeout_seconds', () => {
+    const content = makeHoContent('worker_timeout_seconds: 3600');
     const result = parseHandoffContent(content, 'HO-0002.md');
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.data.timeout_secs).toBe(3600);
+    expect(result.data.worker_timeout_seconds).toBe(3600);
   });
 
-  it('leaves timeout_secs undefined when absent from frontmatter (existing handoffs unaffected)', () => {
+  it('leaves worker_timeout_seconds undefined when absent from frontmatter (existing handoffs unaffected)', () => {
     const content = makeHoContent();
     const result = parseHandoffContent(content, 'HO-0002.md');
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.data.timeout_secs).toBeUndefined();
+    expect(result.data.worker_timeout_seconds).toBeUndefined();
   });
 
   it.each([
-    ['zero', 'timeout_secs: 0'],
-    ['negative', 'timeout_secs: -10'],
-    ['non-integer', 'timeout_secs: 60.5'],
-    ['non-numeric', 'timeout_secs: soon'],
-  ])('rejects a %s timeout_secs with BAD_RECORD', (_label, line) => {
+    ['zero', 'worker_timeout_seconds: 0'],
+    ['negative', 'worker_timeout_seconds: -10'],
+    ['non-integer', 'worker_timeout_seconds: 60.5'],
+    ['non-numeric', 'worker_timeout_seconds: soon'],
+  ])('rejects a %s worker_timeout_seconds with BAD_RECORD', (_label, line) => {
     const content = makeHoContent(line);
     const result = parseHandoffContent(content, 'HO-0002.md');
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error).toBe('BAD_RECORD');
-    expect(result.message).toContain('timeout_secs');
+    expect(result.message).toContain('worker_timeout_seconds');
   });
 
   it('allows a value below 1800 (not just above)', () => {
-    const content = makeHoContent('timeout_secs: 60');
+    const content = makeHoContent('worker_timeout_seconds: 60');
     const result = parseHandoffContent(content, 'HO-0002.md');
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.data.timeout_secs).toBe(60);
+    expect(result.data.worker_timeout_seconds).toBe(60);
+  });
+
+  it('parses with no worker timeout when the frontmatter carries only the old timeout_secs key', () => {
+    const content = makeHoContent('timeout_secs: 1200');
+    const result = parseHandoffContent(content, 'HO-0002.md');
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data.worker_timeout_seconds).toBeUndefined();
   });
 });
 

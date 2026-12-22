@@ -90,7 +90,7 @@ export const CLAUDE_LOGIN_RULE: LoginFileRule = {
   endMs: claudeEndMs,
   jailCopy: claudeJailCopy,
   renew: {
-    leadSecs: 240,
+    leadSeconds: 240,
     argv: (cli) => [cli, '-p', 'ok', '--tools', '', '--strict-mcp-config', '--no-session-persistence'],
     envDrop: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CONFIG_DIR'],
   },

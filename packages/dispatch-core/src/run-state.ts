@@ -136,7 +136,7 @@ export function signalChildProcessGroup(child: ChildProcess, signal: NodeJS.Sign
 export const HEARTBEAT_INTERVAL_MS = 1000;
 
 /** s1-rulings ruling 3/6: a `running` run counts as active while its heartbeat is this fresh. */
-export const ACTIVE_RUN_FRESH_HEARTBEAT_SECS = 300;
+export const ACTIVE_RUN_FRESH_HEARTBEAT_SECONDS = 300;
 
 /**
  * s1-rulings ruling 3: a `running` v2 run counts as active when its heartbeat
@@ -150,8 +150,8 @@ export function isRunActive(state: Record<string, unknown>): boolean {
   if (state.status !== 'running') return false;
 
   const heartbeatAt = typeof state.heartbeat_at === 'string' ? Date.parse(state.heartbeat_at) : NaN;
-  const heartbeatAgeSecs = Number.isFinite(heartbeatAt) ? (Date.now() - heartbeatAt) / 1000 : Infinity;
-  const fresh = heartbeatAgeSecs <= ACTIVE_RUN_FRESH_HEARTBEAT_SECS;
+  const heartbeatAgeSeconds = Number.isFinite(heartbeatAt) ? (Date.now() - heartbeatAt) / 1000 : Infinity;
+  const fresh = heartbeatAgeSeconds <= ACTIVE_RUN_FRESH_HEARTBEAT_SECONDS;
 
   const pidAlive = typeof state.pid === 'number' && isAlive(state.pid);
 

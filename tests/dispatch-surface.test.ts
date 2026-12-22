@@ -21,8 +21,8 @@ import { pathToFileURL } from 'node:url';
 
 import { tools } from '../packages/dispatch-mcp/src/tools.js';
 import { status } from '../packages/dispatch-core/src/status.js';
-import { waitForRun, resolveWatchTimeoutSecs } from '../packages/dispatch-core/src/wait.js';
-import { DEFAULT_WORKER_TIMEOUT_SECS } from '../packages/dispatch-core/src/repo-config.js';
+import { waitForRun, resolveWatchTimeoutSeconds } from '../packages/dispatch-core/src/wait.js';
+import { DEFAULT_WORKER_TIMEOUT_SECONDS } from '../packages/dispatch-core/src/repo-config.js';
 
 // dispatch-cli isn't a tsconfig.tests.json project reference (only test-file
 // subjects are) — loaded by file-URL dynamic import, same runtime module tsx
@@ -89,7 +89,7 @@ describe('dispatch MCP tool', () => {
       [
         'acceptance', 'backend', 'constraints', 'context', 'credentials', 'data_mounts', 'dir', 'effort',
         'expected_output', 'export_mounts', 'fixup_context', 'mode', 'model', 'objective',
-        'preflight', 'read_first', 'runtime_envs', 'slice', 'timeout_secs', 'title', 'validation', 'vars',
+        'preflight', 'read_first', 'runtime_envs', 'slice', 'worker_timeout_seconds', 'title', 'validation', 'vars',
         'verbose', 'web', 'work_item',
       ].sort(),
     );
@@ -306,8 +306,8 @@ describe('status() runs[] (s1-rulings ruling 6)', () => {
     expect(run?.model).toBe('deepseek');
     expect(run?.status).toBe('running');
     expect(run?.stale).toBe(false);
-    expect(run?.runtimeSecs).toEqual(expect.any(Number));
-    expect(run?.heartbeatAgeSecs).toEqual(expect.any(Number));
+    expect(run?.runtimeSeconds).toEqual(expect.any(Number));
+    expect(run?.heartbeatAgeSeconds).toEqual(expect.any(Number));
     expect(run?.logTail).toEqual(logLines.slice(-10));
   });
 
@@ -431,22 +431,22 @@ describe('waitForRun v2 dual-layout lookup (s1-rulings ruling 5/7)', () => {
 });
 
 // ---------------------------------------------------------------------------
-// resolveWatchTimeoutSecs
+// resolveWatchTimeoutSeconds
 // ---------------------------------------------------------------------------
 
-describe('resolveWatchTimeoutSecs', () => {
+describe('resolveWatchTimeoutSeconds', () => {
   it('an explicit timeoutSeconds always wins, including 0', () => {
-    expect(resolveWatchTimeoutSecs(100, 3600)).toBe(100);
-    expect(resolveWatchTimeoutSecs(0, 3600)).toBe(0);
+    expect(resolveWatchTimeoutSeconds(100, 3600)).toBe(100);
+    expect(resolveWatchTimeoutSeconds(0, 3600)).toBe(0);
   });
 
   it('falls back to the worker limit + 360s when no explicit timeout is given', () => {
-    expect(resolveWatchTimeoutSecs(undefined, 3600)).toBe(3960);
+    expect(resolveWatchTimeoutSeconds(undefined, 3600)).toBe(3960);
   });
 
   it('falls back to the built-in default + 360s when neither an explicit timeout nor a worker limit is known', () => {
-    expect(resolveWatchTimeoutSecs(undefined, undefined)).toBe(DEFAULT_WORKER_TIMEOUT_SECS + 360);
-    expect(resolveWatchTimeoutSecs(undefined, null)).toBe(DEFAULT_WORKER_TIMEOUT_SECS + 360);
+    expect(resolveWatchTimeoutSeconds(undefined, undefined)).toBe(DEFAULT_WORKER_TIMEOUT_SECONDS + 360);
+    expect(resolveWatchTimeoutSeconds(undefined, null)).toBe(DEFAULT_WORKER_TIMEOUT_SECONDS + 360);
   });
 });
 
@@ -463,10 +463,10 @@ describe('waitForRun onProgress', () => {
       status: 'running',
       started_at: new Date(Date.now() - 90_000).toISOString(),
       heartbeat_at: new Date(Date.now() - 90_000).toISOString(),
-      worker_limit_secs: 600,
+      worker_limit_seconds: 600,
     });
 
-    const progressCalls: Array<{ runId: string; status: string; elapsedSecs: number; heartbeatAgeSecs: number; workerLimitSecs: number | null }> = [];
+    const progressCalls: Array<{ runId: string; status: string; elapsedSeconds: number; heartbeatAgeSeconds: number; workerLimitSeconds: number | null }> = [];
 
     const result = await waitForRun({
       dir: repoRoot,
@@ -485,9 +485,9 @@ describe('waitForRun onProgress', () => {
 
     expect(progressCalls.length).toBeGreaterThanOrEqual(1);
     for (const call of progressCalls) {
-      expect(call.elapsedSecs).toBeGreaterThanOrEqual(90);
-      expect(call.heartbeatAgeSecs).toBeGreaterThanOrEqual(90);
-      expect(call.workerLimitSecs).toBe(600);
+      expect(call.elapsedSeconds).toBeGreaterThanOrEqual(90);
+      expect(call.heartbeatAgeSeconds).toBeGreaterThanOrEqual(90);
+      expect(call.workerLimitSeconds).toBe(600);
     }
   });
 
@@ -499,7 +499,7 @@ describe('waitForRun onProgress', () => {
       status: 'running',
       started_at: new Date(Date.now() - 90_000).toISOString(),
       heartbeat_at: new Date(Date.now() - 90_000).toISOString(),
-      worker_limit_secs: 600,
+      worker_limit_seconds: 600,
     });
 
     const progressCalls: unknown[] = [];
@@ -575,7 +575,7 @@ describe('waitForRun deadline derives from the run worker limit (mocked clock)',
       delivery_status: null,
       branch: null,
       error: null,
-      worker_limit_secs: 10,
+      worker_limit_seconds: 10,
     });
 
     const result = await waitForRun({
@@ -645,7 +645,7 @@ describe('wait-for-run CLI progress line', () => {
       run_id: 'RUN-v2i',
       handoff_id: 'HO-0509',
       status: 'running',
-      worker_limit_secs: 600,
+      worker_limit_seconds: 600,
     });
 
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);

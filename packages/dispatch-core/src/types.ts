@@ -199,14 +199,14 @@ export interface CreateHandoffOpts {
   reviewed_run?: string;  // Run id this review targets (WK-0153 discharge evidence)
   reviewed_sha?: string;  // Delivery-branch commit this review was derived for (WK-0294 F1)
   slice?: string;         // Slice row id this HO was generated from; recorded in frontmatter
-  timeout_secs?: number;  // Per-HO worker watchdog override (positive integer seconds); omitted = the repo's limits.json default_worker_timeout_secs, else the pipeline's built-in default
+  worker_timeout_seconds?: number;  // Per-HO worker watchdog override (positive integer seconds); omitted = the repo's limits.json default_worker_timeout_seconds, else the pipeline's built-in default
   verbose?: boolean;
 }
 
 /**
  * What `createHandoff` accepts — exactly what the three `dispatch` forms pass it: `dir`,
  * `work_item`, `slice`, `fixup_context`, the grants (`credentials`, `web`, `runtime_envs`,
- * `data_mounts`, `export_mounts`), `timeout_secs`, `vars`, and, for a job (no `slice`),
+ * `data_mounts`, `export_mounts`), `worker_timeout_seconds`, `vars`, and, for a job (no `slice`),
  * `title`, `mode`, `acceptance`, `validation`, `work_item` and the text fields
  * (`objective`, `context`, `constraints`, `expected_output`, `read_first`). `write_scope`,
  * `base_ref`, `reviewed_run` and `reviewed_sha` sit on `CreateHandoffOpts` only:
@@ -314,9 +314,9 @@ export interface RunInfo {
   model: string | null;
   status: string;
   startedAt: string | null;
-  runtimeSecs: number | null;
+  runtimeSeconds: number | null;
   heartbeatAt: string | null;
-  heartbeatAgeSecs: number | null;
+  heartbeatAgeSeconds: number | null;
   stale: boolean;
   deliveryStatus: string | null;
   branch: string | null;

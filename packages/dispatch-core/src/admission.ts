@@ -790,23 +790,23 @@ async function checkRuntimeEnvs(
 
 /**
  * `worker_timeout_exceeds_cap` (WK-0244, Resolutions rows 2-3): a declared
- * `timeout_secs` above the operator cap in `wiki/.dispatch/limits.json`
- * (`max_worker_timeout_secs`) is refused, never clamped. Absent file means a
- * cap of `DEFAULT_MAX_WORKER_TIMEOUT_SECS` (3600s, repo-config.ts) — a
- * handoff with no `timeout_secs` skips this check entirely (nothing to cap).
+ * `worker_timeout_seconds` above the operator cap in `wiki/.dispatch/limits.json`
+ * (`max_worker_timeout_seconds`) is refused, never clamped. Absent file means a
+ * cap of `DEFAULT_MAX_WORKER_TIMEOUT_SECONDS` (3600s, repo-config.ts) — a
+ * handoff with no `worker_timeout_seconds` skips this check entirely (nothing to cap).
  */
 async function checkWorkerTimeoutCap(handoff: Handoff, repoRoot: string): Promise<DispatchResult<null>> {
-  if (handoff.timeout_secs === undefined) return ok(null);
+  if (handoff.worker_timeout_seconds === undefined) return ok(null);
 
   const limits = await loadLimitsConfig(repoRoot);
   if (!limits.ok) return limits;
 
-  if (handoff.timeout_secs > limits.data.maxWorkerTimeoutSecs) {
+  if (handoff.worker_timeout_seconds > limits.data.maxWorkerTimeoutSeconds) {
     return fail(
       'WORKER_TIMEOUT_EXCEEDS_CAP',
-      `Handoff ${handoff.id} declares timeout_secs ${handoff.timeout_secs}, exceeding the operator cap of ${limits.data.maxWorkerTimeoutSecs}s. ` +
-        `Raise "max_worker_timeout_secs" in wiki/.dispatch/limits.json to allow it; it is never clamped.`,
-      { timeout_secs: handoff.timeout_secs, cap: limits.data.maxWorkerTimeoutSecs },
+      `Handoff ${handoff.id} declares worker_timeout_seconds ${handoff.worker_timeout_seconds}, exceeding the operator cap of ${limits.data.maxWorkerTimeoutSeconds}s. ` +
+        `Raise "max_worker_timeout_seconds" in wiki/.dispatch/limits.json to allow it; it is never clamped.`,
+      { worker_timeout_seconds: handoff.worker_timeout_seconds, max_worker_timeout_seconds: limits.data.maxWorkerTimeoutSeconds },
     );
   }
 

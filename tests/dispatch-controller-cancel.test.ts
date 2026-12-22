@@ -163,7 +163,7 @@ describe('installCancelHandler', () => {
   it('bounds the plain cleanup at two forwarder waits plus five seconds, and the salvage bound on top of that', () => {
     expect(CANCEL_CLEANUP_TIMEOUT_MS).toBe(2 * FORWARDER_EXIT_TIMEOUT_MS + 5_000);
     expect(CANCEL_CLEANUP_TIMEOUT_MS).toBe(15_000);
-    // Derived from DELIVERY_STEP_TIMEOUT_SECS (900s): worker teardown (two
+    // Derived from DELIVERY_STEP_TIMEOUT_SECONDS (900s): worker teardown (two
     // WORKER_KILL_GRACE_MS waits, 10s) + two delivery steps at the limit
     // (1,800s) + the same 50s removeClone margin as before = 1,860s.
     expect(SALVAGE_BUDGET_MS).toBe(1_860_000);

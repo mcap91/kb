@@ -40,7 +40,7 @@ export const FIXUP_AUTHORING_RULES =
   'Each fix adds a test that fails before the fix and passes after it.';
 
 /** The seven fields a fix-up copies from the handoff `base_ref` names, when the caller omits them. */
-type GrantField = 'runtime_envs' | 'vars' | 'data_mounts' | 'export_mounts' | 'credentials' | 'web' | 'timeout_secs';
+type GrantField = 'runtime_envs' | 'vars' | 'data_mounts' | 'export_mounts' | 'credentials' | 'web' | 'worker_timeout_seconds';
 
 function quote(value: string): string {
   return `"${value.replace(/"/g, '\\"')}"`;
@@ -131,7 +131,7 @@ export function renderHandoff(id: string, opts: CreateHandoffOpts, stamps: Hando
     `updated: ${quote(now)}`,
     scalarField('work_item', opts.work_item),
     ...(opts.slice ? [scalarField('slice', opts.slice)] : []),
-    ...(opts.timeout_secs !== undefined ? [`timeout_secs: ${opts.timeout_secs}`] : []),
+    ...(opts.worker_timeout_seconds !== undefined ? [`worker_timeout_seconds: ${opts.worker_timeout_seconds}`] : []),
     ...writeScopeBlock(opts.write_scope ?? []),
     ...listField('read_first', opts.read_first ?? []),
     ...listField('acceptance', opts.acceptance),
@@ -245,10 +245,10 @@ function listItems(section: string, label: string): DispatchResult<string[]> {
   return ok(items.map((item) => item.parts.join(' ')));
 }
 
-/** A bad `timeout_secs` stops authoring; the parser refuses the same values at dispatch. */
-function checkTimeoutSecs(timeoutSecs: number | undefined): DispatchResult<null> {
-  if (timeoutSecs === undefined || (Number.isInteger(timeoutSecs) && timeoutSecs > 0)) return ok(null);
-  return fail('INVALID_HANDOFF', `timeout_secs must be a positive integer; got: ${timeoutSecs}`);
+/** A bad `worker_timeout_seconds` stops authoring; the parser refuses the same values at dispatch. */
+function checkWorkerTimeoutSeconds(workerTimeoutSeconds: number | undefined): DispatchResult<null> {
+  if (workerTimeoutSeconds === undefined || (Number.isInteger(workerTimeoutSeconds) && workerTimeoutSeconds > 0)) return ok(null);
+  return fail('INVALID_HANDOFF', `worker_timeout_seconds must be a positive integer; got: ${workerTimeoutSeconds}`);
 }
 
 const IMPLEMENT_FROM_SLICE =
@@ -320,7 +320,7 @@ function nextStepsForBlockedRow(
  * itself (`findWorkItemChainHead`) — the caller passes no `base_ref`. It swaps the
  * "build this slice" lead for one that makes the findings the task, and appends one
  * acceptance item. It also copies `runtime_envs`, `vars`, `data_mounts`,
- * `export_mounts`, `credentials`, `web` and `timeout_secs` from the chain end's handoff
+ * `export_mounts`, `credentials`, `web` and `worker_timeout_seconds` from the chain end's handoff
  * for every one of those fields the caller left undefined; a field the caller gives,
  * including `[]` or `false`, is used whole, never merged with the original's value.
  */
@@ -374,7 +374,7 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
       export_mounts: input.export_mounts ?? original.export_mounts,
       credentials: input.credentials ?? original.credentials,
       web: input.web ?? original.web,
-      timeout_secs: input.timeout_secs ?? original.timeout_secs,
+      worker_timeout_seconds: input.worker_timeout_seconds ?? original.worker_timeout_seconds,
     };
   }
 
@@ -637,7 +637,7 @@ export async function createHandoff(
   if (!readingList.ok) return readingList;
   opts = { ...opts, read_first: [...(opts.read_first ?? []), ...readingList.data.entries] };
 
-  const timeoutCheck = checkTimeoutSecs(opts.timeout_secs);
+  const timeoutCheck = checkWorkerTimeoutSeconds(opts.worker_timeout_seconds);
   if (!timeoutCheck.ok) return timeoutCheck;
 
   const writeScopeCheck = await checkWriteScopeEntriesForAuthoring(targetDir, opts.write_scope ?? [], opts.base_ref);

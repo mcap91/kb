@@ -6,7 +6,7 @@ import type { DispatchResult } from './errors.js';
 import { ok } from './errors.js';
 import { resolveRun, readRunArtifacts } from './lookup.js';
 import { isRecordedProcessAlive } from './run-state.js';
-import { DEFAULT_WORKER_TIMEOUT_SECS } from './repo-config.js';
+import { DEFAULT_WORKER_TIMEOUT_SECONDS } from './repo-config.js';
 
 const DEFAULT_POLL_INTERVAL_MS = 1000;
 
@@ -15,30 +15,30 @@ const DEFAULT_POLL_INTERVAL_MS = 1000;
  * watcher's default timeout — covers clone, setup, delivery and, after a
  * watchdog kill, a salvage attempt, at their usual durations. A delivery
  * step can run as long as its own 900 s limit (delivery.ts's
- * `DELIVERY_STEP_TIMEOUT_SECS`), which can outlast this headroom; the watch
+ * `DELIVERY_STEP_TIMEOUT_SECONDS`), which can outlast this headroom; the watch
  * then exits 3 while the run keeps going underneath it (re-run the watch to
  * keep waiting).
  */
-export const WATCH_HEADROOM_SECS = 360;
+export const WATCH_HEADROOM_SECONDS = 360;
 
 /** Default cadence for `waitForRun`'s `onProgress` callback. */
-export const WATCH_PROGRESS_INTERVAL_SECS = 900;
+export const WATCH_PROGRESS_INTERVAL_SECONDS = 900;
 
 /**
  * Resolve the watcher's deadline, in seconds. An explicit `timeoutSeconds`
  * (including `0`) always wins, honoured verbatim. Otherwise the run's own
- * resolved worker watchdog bound (`workerLimitSecs`, from the run's
- * `state.json`; `DEFAULT_WORKER_TIMEOUT_SECS` when a run records none — e.g.
+ * resolved worker watchdog bound (`workerLimitSeconds`, from the run's
+ * `state.json`; `DEFAULT_WORKER_TIMEOUT_SECONDS` when a run records none — e.g.
  * a v1 run, or a v2 run whose controller hasn't written it yet) plus
- * `WATCH_HEADROOM_SECS`. Pure — no clock, no I/O — so `waitForRun` can call
+ * `WATCH_HEADROOM_SECONDS`. Pure — no clock, no I/O — so `waitForRun` can call
  * it fresh on every poll as the run's own limit becomes known.
  */
-export function resolveWatchTimeoutSecs(
+export function resolveWatchTimeoutSeconds(
   explicit: number | undefined,
-  workerLimitSecs: number | null | undefined,
+  workerLimitSeconds: number | null | undefined,
 ): number {
   if (explicit !== undefined) return explicit;
-  return (workerLimitSecs ?? DEFAULT_WORKER_TIMEOUT_SECS) + WATCH_HEADROOM_SECS;
+  return (workerLimitSeconds ?? DEFAULT_WORKER_TIMEOUT_SECONDS) + WATCH_HEADROOM_SECONDS;
 }
 
 const TERMINAL_STATUSES = new Set(['completed', 'failed', 'timed_out', 'cancelled', 'rejected']);
@@ -53,7 +53,7 @@ const TERMINAL_STATUSES_V2 = new Set(['completed', 'delivered', 'failed', 'refus
 
 /**
  * Dead-run detection (mirrors status.ts's `ACTIVE_HEARTBEAT_GRACE_MS` /
- * `STALE_HEARTBEAT_THRESHOLD_SECS`, both 300s): a worker killed hard (e.g.
+ * `STALE_HEARTBEAT_THRESHOLD_SECONDS`, both 300s): a worker killed hard (e.g.
  * `kill -9`) never writes a terminal status, so without this check the poll
  * loop below would sleep out the full timeout watching a heartbeat that will
  * never move again. A run counts as dead once its heartbeat is stale AND its
@@ -141,7 +141,7 @@ async function tryBuildV2Result(runDir: string, repoRoot: string): Promise<WaitF
     // The resolved worker watchdog bound dispatch-controller-entry.ts's
     // `onWorkerLimitResolved` writes onto state.json; null before that callback fires
     // (or for an older run bundle predating this field).
-    workerLimitSecs: typeof state.worker_limit_secs === 'number' ? state.worker_limit_secs : null,
+    workerLimitSeconds: typeof state.worker_limit_seconds === 'number' ? state.worker_limit_seconds : null,
   };
 }
 
@@ -174,10 +174,10 @@ export async function waitForRun(opts: WaitForRunOpts): Promise<DispatchResult<W
   const metaPath = join(metadataDir, 'meta.json');
 
   const pollIntervalMs = opts.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
-  const progressIntervalMs = opts.progressIntervalMs ?? WATCH_PROGRESS_INTERVAL_SECS * 1000;
-  // The watch start, read once (as today) — `resolveWatchTimeoutSecs` recomputes
+  const progressIntervalMs = opts.progressIntervalMs ?? WATCH_PROGRESS_INTERVAL_SECONDS * 1000;
+  // The watch start, read once (as today) — `resolveWatchTimeoutSeconds` recomputes
   // the deadline relative to it on every poll below, so the deadline moves to
-  // the run's own limit as soon as the controller writes `worker_limit_secs`,
+  // the run's own limit as soon as the controller writes `worker_limit_seconds`,
   // without restarting the watch.
   const watchStart = Date.now();
   let nextProgressAt = progressIntervalMs > 0 ? watchStart + progressIntervalMs : null;
@@ -187,8 +187,8 @@ export async function waitForRun(opts: WaitForRunOpts): Promise<DispatchResult<W
     // every poll tick, so a v2 run's terminal write is observed without ever
     // touching the v1 metadata/ shape.
     const v2Result = await tryBuildV2Result(runDir, repoRoot);
-    const workerLimitSecs = v2Result ? v2Result.workerLimitSecs ?? null : null;
-    const deadline = watchStart + resolveWatchTimeoutSecs(opts.timeoutSeconds, workerLimitSecs) * 1000;
+    const workerLimitSeconds = v2Result ? v2Result.workerLimitSeconds ?? null : null;
+    const deadline = watchStart + resolveWatchTimeoutSeconds(opts.timeoutSeconds, workerLimitSeconds) * 1000;
     const now = Date.now();
     if (now >= deadline) break;
 
@@ -206,9 +206,9 @@ export async function waitForRun(opts: WaitForRunOpts): Promise<DispatchResult<W
       opts.onProgress({
         runId: v2Result.runId,
         status: v2Result.status,
-        elapsedSecs: Number.isFinite(startedMs) ? Math.floor((now - startedMs) / 1000) : 0,
-        heartbeatAgeSecs: Number.isFinite(heartbeatMs) ? Math.floor((now - heartbeatMs) / 1000) : 0,
-        workerLimitSecs,
+        elapsedSeconds: Number.isFinite(startedMs) ? Math.floor((now - startedMs) / 1000) : 0,
+        heartbeatAgeSeconds: Number.isFinite(heartbeatMs) ? Math.floor((now - heartbeatMs) / 1000) : 0,
+        workerLimitSeconds,
       });
       nextProgressAt += progressIntervalMs;
     }

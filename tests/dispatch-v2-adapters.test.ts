@@ -457,8 +457,8 @@ describe('adapters/claude.ts — CLAUDE_LOGIN_RULE', () => {
     expect(CLAUDE_LOGIN_RULE.endMs('not an object')).toBeNull();
   });
 
-  it('renew.argv builds the exact model-less claude call, and leadSecs is 240', () => {
-    expect(CLAUDE_LOGIN_RULE.renew.leadSecs).toBe(240);
+  it('renew.argv builds the exact model-less claude call, and leadSeconds is 240', () => {
+    expect(CLAUDE_LOGIN_RULE.renew.leadSeconds).toBe(240);
     expect(CLAUDE_LOGIN_RULE.renew.argv('/x/cli')).toEqual([
       '/x/cli',
       '-p',
@@ -537,8 +537,8 @@ describe('adapters/codex.ts — CODEX_LOGIN_RULE', () => {
     expect(CODEX_LOGIN_RULE.endMs('not an object')).toBeNull();
   });
 
-  it('renew.argv builds the exact model-less codex call, and leadSecs is 240', () => {
-    expect(CODEX_LOGIN_RULE.renew.leadSecs).toBe(240);
+  it('renew.argv builds the exact model-less codex call, and leadSeconds is 240', () => {
+    expect(CODEX_LOGIN_RULE.renew.leadSeconds).toBe(240);
     expect(CODEX_LOGIN_RULE.renew.argv('/x/cli')).toEqual([
       '/x/cli',
       'exec',

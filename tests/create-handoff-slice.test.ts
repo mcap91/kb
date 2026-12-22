@@ -262,38 +262,38 @@ describe('createHandoff from a slice row', () => {
     expect(objective).toContain('It reads `input` (UTF-8): nothing else.');
   });
 
-  it('writes timeout_secs on the slice path and on the explicit path, and refuses a bad value', async () => {
+  it('writes worker_timeout_seconds on the slice path and on the explicit path, and refuses a bad value', async () => {
     await setup(wkText(TWO_SLICES));
-    const sliced = await createHandoff(input({ timeout_secs: 3600 }));
+    const sliced = await createHandoff(input({ worker_timeout_seconds: 3600 }));
     if (!sliced.ok) throw new Error(sliced.message);
-    expect(await readFile(sliced.data.handoffPath, 'utf8')).toContain('timeout_secs: 3600\n');
+    expect(await readFile(sliced.data.handoffPath, 'utf8')).toContain('worker_timeout_seconds: 3600\n');
     const parsedSlice = await parseHandoff(sliced.data.handoffPath);
     if (!parsedSlice.ok) throw new Error(parsedSlice.message);
-    expect(parsedSlice.data.timeout_secs).toBe(3600);
+    expect(parsedSlice.data.worker_timeout_seconds).toBe(3600);
 
     const explicit = await createHandoff({
       dir: repo, title: 'T', mode: 'code_review',
-      acceptance: ['a'], validation: ['v'], timeout_secs: 90,
+      acceptance: ['a'], validation: ['v'], worker_timeout_seconds: 90,
     });
     if (!explicit.ok) throw new Error(explicit.message);
     const parsedExplicit = await parseHandoff(explicit.data.handoffPath);
     if (!parsedExplicit.ok) throw new Error(parsedExplicit.message);
-    expect(parsedExplicit.data.timeout_secs).toBe(90);
+    expect(parsedExplicit.data.worker_timeout_seconds).toBe(90);
 
     for (const bad of [0, -5, 1.5, Number.NaN]) {
-      const refused = await createHandoff(input({ timeout_secs: bad }));
+      const refused = await createHandoff(input({ worker_timeout_seconds: bad }));
       expect(refused.ok).toBe(false);
       if (refused.ok) continue;
       expect(refused.error).toBe('INVALID_HANDOFF');
-      expect(refused.message).toContain('timeout_secs');
+      expect(refused.message).toContain('worker_timeout_seconds');
     }
   });
 
-  it('writes no timeout_secs line when it is omitted', async () => {
+  it('writes no worker_timeout_seconds line when it is omitted', async () => {
     await setup(wkText(TWO_SLICES));
     const created = await createHandoff(input());
     if (!created.ok) throw new Error(created.message);
-    expect(await readFile(created.data.handoffPath, 'utf8')).not.toContain('timeout_secs');
+    expect(await readFile(created.data.handoffPath, 'utf8')).not.toContain('worker_timeout_seconds');
   });
 
 
@@ -679,7 +679,7 @@ describe('createHandoff from a slice row — fix-up and drift', () => {
       export_mounts: ['export/one'],
       credentials: ['cred-a'],
       web: true,
-      timeout_secs: 900,
+      worker_timeout_seconds: 900,
     });
     cutUnmergedDeliveryBranch(originalId);
     const created = await createHandoff({
@@ -696,7 +696,7 @@ describe('createHandoff from a slice row — fix-up and drift', () => {
       export_mounts: ['export/one'],
       credentials: ['cred-a'],
       web: true,
-      timeout_secs: 900,
+      worker_timeout_seconds: 900,
     });
   });
 
@@ -708,7 +708,7 @@ describe('createHandoff from a slice row — fix-up and drift', () => {
       export_mounts: ['export/one'],
       credentials: ['cred-a'],
       web: true,
-      timeout_secs: 900,
+      worker_timeout_seconds: 900,
     });
     cutUnmergedDeliveryBranch(originalId);
     const created = await createHandoff({
@@ -726,7 +726,7 @@ describe('createHandoff from a slice row — fix-up and drift', () => {
       export_mounts: ['export/one'],
       credentials: ['cred-a'],
       web: true,
-      timeout_secs: 900,
+      worker_timeout_seconds: 900,
     });
   });
 
@@ -739,7 +739,7 @@ describe('createHandoff from a slice row — fix-up and drift', () => {
       export_mounts: ['export/one'],
       credentials: ['cred-a'],
       web: true,
-      timeout_secs: 900,
+      worker_timeout_seconds: 900,
     });
     cutUnmergedDeliveryBranch(originalId);
     const created = await createHandoff({
@@ -757,7 +757,7 @@ describe('createHandoff from a slice row — fix-up and drift', () => {
       export_mounts: ['export/one'],
       credentials: ['cred-a'],
       web: true,
-      timeout_secs: 900,
+      worker_timeout_seconds: 900,
     });
   });
 
@@ -779,7 +779,7 @@ describe('createHandoff from a slice row — fix-up and drift', () => {
       credentials: [],
       web: false,
     });
-    expect(parsed.data.timeout_secs).toBeUndefined();
+    expect(parsed.data.worker_timeout_seconds).toBeUndefined();
   });
 
   // Why: a fix-up repairs the work item's last unmerged delivery; with none, there is nothing to repair.

@@ -362,7 +362,7 @@ describe('dispatch (work_item form)', () => {
       await writeSliceWorkItem(repo, WK_ID, { title: 'One-row direct build' });
       await commitAll(repo);
 
-      const result = await dispatch({ dir: repo, work_item: WK_ID, timeout_secs: 999_999 });
+      const result = await dispatch({ dir: repo, work_item: WK_ID, worker_timeout_seconds: 999_999 });
 
       expect(result.ok).toBe(false);
       if (result.ok) return;
@@ -412,7 +412,7 @@ describe('dispatch (work_item + fixup_context form)', () => {
     credentials?: string[];
     vars?: string[];
     data_mounts?: string[];
-    timeout_secs?: number;
+    worker_timeout_seconds?: number;
   }): Promise<string> {
     const original = await createHandoff({ dir: repo, work_item: WK_ID, slice: 's1', ...grants });
     if (!original.ok) throw new Error(original.message);
@@ -428,13 +428,13 @@ describe('dispatch (work_item + fixup_context form)', () => {
     return hoId;
   }
 
-  it("with no grant given, copies credentials, vars, data_mounts and timeout_secs from the chain end's handoff", async () => {
+  it("with no grant given, copies credentials, vars, data_mounts and worker_timeout_seconds from the chain end's handoff", async () => {
     await bootstrapRepo(repo);
     await writeSliceWorkItem(repo, WK_ID, { title: 'One-row direct build' });
     await commitAll(repo);
 
     await authorChainEnd({
-      credentials: ['cred-a'], vars: ['KEY=value'], data_mounts: ['data/one'], timeout_secs: 900,
+      credentials: ['cred-a'], vars: ['KEY=value'], data_mounts: ['data/one'], worker_timeout_seconds: 900,
     });
 
     const { launch } = mockLaunch();
@@ -447,7 +447,7 @@ describe('dispatch (work_item + fixup_context form)', () => {
       credentials: ['cred-a'],
       vars: ['KEY=value'],
       data_mounts: ['data/one'],
-      timeout_secs: 900,
+      worker_timeout_seconds: 900,
     });
   });
 

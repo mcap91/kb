@@ -219,7 +219,7 @@ export interface LoginFileRule {
    * How the login keeper starts the host's own CLI so that IT renews this
    * family's login (kb never sends a refresh token anywhere and never
    * writes a host login file -- only the vendor's own CLI does).
-   * `leadSecs` is the lead time, before the login's end, at which the
+   * `leadSeconds` is the lead time, before the login's end, at which the
    * keeper starts a renewal: each CLI renews its own login only when its
    * access token ends within 300s, so 240 sits inside that window with a
    * minute to spare. `argv` builds the one small, model-less call that CLI
@@ -229,5 +229,5 @@ export interface LoginFileRule {
    * folder than the one kb reads -- removed from the renewal's own env so
    * the call can only touch the login file this rule reads.
    */
-  renew: { leadSecs: number; argv(cliPath: string): string[]; envDrop: readonly string[] };
+  renew: { leadSeconds: number; argv(cliPath: string): string[]; envDrop: readonly string[] };
 }
