@@ -118,7 +118,7 @@ describe('fixup_context through createHandoff, the CLI and the MCP tool', () => 
       execFileSync('git', args, { cwd: repo });
     }
     // The original handoff the fix-up's chain end names; claims HO-0001, so the fix-up below gets HO-0002.
-    const original = await createHandoff({ dir: repo, wk: 'WK-0001', slice: SLICE_ID });
+    const original = await createHandoff({ dir: repo, work_item: 'WK-0001', slice: SLICE_ID });
     if (!original.ok) throw new Error(original.message);
     execFileSync('git', ['add', '-A'], { cwd: repo });
     execFileSync('git', ['commit', '-m', 'original handoff'], { cwd: repo });
@@ -137,7 +137,7 @@ describe('fixup_context through createHandoff, the CLI and the MCP tool', () => 
   });
 
   it('round-trips through a written file', async () => {
-    const created = await createHandoff({ dir: repo, wk: 'WK-0001', slice: SLICE_ID, fixup_context: HARD_TEXT });
+    const created = await createHandoff({ dir: repo, work_item: 'WK-0001', slice: SLICE_ID, fixup_context: HARD_TEXT });
     if (!created.ok) throw new Error(created.message);
     const parsed = await parseHandoff(created.data.handoffPath);
     expect(parsed.ok && parsed.data.fixup_context).toBe(HARD_TEXT);

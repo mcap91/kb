@@ -57,15 +57,15 @@ const EXACTLY_ONE_SENTENCE = 'exactly one of `handoff` and `wk`';
 describe('the direct build in the texts agents and people read', () => {
   // Why: INSTRUCTIONS is the only text a client-capped agent ever sees; it must name the one call.
   // This slice's tighter character budget moved the "for a one-row work item" framing out of
-  // INSTRUCTIONS (it stays in REFERENCE, checked below); INSTRUCTIONS keeps the compact `wk (+
+  // INSTRUCTIONS (it stays in REFERENCE, checked below); INSTRUCTIONS keeps the compact `work_item (+
   // slice)` form, which names the same one call for both shapes.
   it('names the one call in INSTRUCTIONS, loop step 1', () => {
-    expect(INSTRUCTIONS).toContain('`dispatch` with `wk` (+ `slice`)');
+    expect(INSTRUCTIONS).toContain('`dispatch` with `work_item` (+ `slice`)');
   });
 
   // Why: REFERENCE is the full recipe; it must say the direct build passes every gate a slice chain passes.
   it('names the one call in REFERENCE and says every gate still applies', () => {
-    expect(REFERENCE).toContain('`dispatch` with `wk` alone');
+    expect(REFERENCE).toContain('`dispatch` with `work_item` alone');
     expect(REFERENCE).toContain('every gate a slice chain passes still applies');
   });
 

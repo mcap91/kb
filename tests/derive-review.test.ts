@@ -116,7 +116,7 @@ async function createFixtureHandoff(opts: CreateHandoffOpts) {
   if (opts.mode !== 'implement') return createHandoff(opts);
   await authorWorkItem(opts);
   const rest = Object.fromEntries(Object.entries(opts).filter(([field]) => !DERIVED_FIELDS.has(field)));
-  return createHandoff({ ...rest, dir: opts.dir, wk: opts.work_item, slice: SLICE_ID });
+  return createHandoff({ ...rest, dir: opts.dir, work_item: opts.work_item, slice: SLICE_ID });
 }
 
 async function deliverImplementHo(tempDir: string) {

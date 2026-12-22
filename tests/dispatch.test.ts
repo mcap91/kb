@@ -364,7 +364,7 @@ describe('dispatch', () => {
 
       const result = await createHandoff({
         dir: repoRoot,
-        wk: 'WK-0001',
+        work_item: 'WK-0001',
         slice: SLICE_ID,
         constraints: ['Preserve signed review and launch tokens.'],
         expected_output: 'Updated dispatch core, CLI, MCP, and tests.',
@@ -400,7 +400,7 @@ describe('dispatch', () => {
 
       const r1 = await createHandoff({
         dir: repoRoot,
-        wk: 'WK-0001',
+        work_item: 'WK-0001',
         slice: SLICE_ID,
       });
       expect(r1.ok).toBe(true);
@@ -409,7 +409,7 @@ describe('dispatch', () => {
 
       const r2 = await createHandoff({
         dir: repoRoot,
-        wk: 'WK-0002',
+        work_item: 'WK-0002',
         slice: SLICE_ID,
       });
       expect(r2.ok).toBe(true);
@@ -433,7 +433,7 @@ describe('dispatch', () => {
 
       const result = await createHandoff({
         dir: repoRoot,
-        wk: 'WK-0003',
+        work_item: 'WK-0003',
         slice: SLICE_ID,
         web: true,
         credentials: ['GITHUB_TOKEN'],

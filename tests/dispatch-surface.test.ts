@@ -90,7 +90,7 @@ describe('dispatch MCP tool', () => {
         'acceptance', 'backend', 'constraints', 'context', 'credentials', 'data_mounts', 'dir', 'effort',
         'expected_output', 'export_mounts', 'fixup_context', 'mode', 'model', 'objective',
         'preflight', 'read_first', 'runtime_envs', 'slice', 'timeout_secs', 'title', 'validation', 'vars',
-        'verbose', 'web', 'wk', 'work_item',
+        'verbose', 'web', 'work_item',
       ].sort(),
     );
   });
@@ -100,7 +100,7 @@ describe('dispatch MCP tool', () => {
 
     const valid = dispatchTool.inputSchema.safeParse({
       dir: repoRoot,
-      wk: 'WK-0001',
+      work_item: 'WK-0001',
       model: 'deepseek',
       backend: 'openrouter',
     });
@@ -111,12 +111,12 @@ describe('dispatch MCP tool', () => {
     // launchDispatchBackground, not a schema violation.
     const omittedModelAndBackend = dispatchTool.inputSchema.safeParse({
       dir: repoRoot,
-      wk: 'WK-0001',
+      work_item: 'WK-0001',
     });
     expect(omittedModelAndBackend.success).toBe(true);
 
     const missingDir = dispatchTool.inputSchema.safeParse({
-      wk: 'WK-0001',
+      work_item: 'WK-0001',
       model: 'deepseek',
       backend: 'openrouter',
     });
@@ -126,7 +126,7 @@ describe('dispatch MCP tool', () => {
     // key (the removed call) is silently stripped, not refused by name.
     const strayHandoff = dispatchTool.inputSchema.safeParse({
       dir: repoRoot,
-      wk: 'WK-0001',
+      work_item: 'WK-0001',
       handoff: 'wiki/handoffs/HO-0004.md',
     });
     expect(strayHandoff.success).toBe(true);
@@ -135,31 +135,31 @@ describe('dispatch MCP tool', () => {
     }
   });
 
-  // dispatch takes wk (writing the handoff from a work item's row, or, with fixup_context, a
+  // dispatch takes work_item (writing the handoff from a work item's row, or, with fixup_context, a
   // fix-up of its last unmerged delivery) as one of its four forms. The schema itself enforces
   // no cross-field combination — that lives in dispatch() itself
-  // (tests/dispatch-from-work-item.test.ts covers its refusals: neither wk nor a job mode,
-  // fixup_context without wk).
-  it('accepts wk (with slice or fixup_context) at the schema level', () => {
+  // (tests/dispatch-from-work-item.test.ts covers its refusals: neither work_item nor a job mode,
+  // fixup_context without work_item).
+  it('accepts work_item (with slice or fixup_context) at the schema level', () => {
     const dispatchTool = tools.find((t) => t.name === 'dispatch')!;
 
-    const byWk = dispatchTool.inputSchema.safeParse({
+    const byWorkItem = dispatchTool.inputSchema.safeParse({
       dir: repoRoot,
-      wk: 'WK-0001',
+      work_item: 'WK-0001',
       model: 'deepseek',
     });
-    expect(byWk.success).toBe(true);
+    expect(byWorkItem.success).toBe(true);
 
     const withSlice = dispatchTool.inputSchema.safeParse({
       dir: repoRoot,
-      wk: 'WK-0001',
+      work_item: 'WK-0001',
       slice: 's1',
     });
     expect(withSlice.success).toBe(true);
 
     const withFixupContext = dispatchTool.inputSchema.safeParse({
       dir: repoRoot,
-      wk: 'WK-0001',
+      work_item: 'WK-0001',
       fixup_context: 'F1: fix it',
     });
     expect(withFixupContext.success).toBe(true);
@@ -235,7 +235,7 @@ describe('dispatch MCP tool', () => {
     }
   });
 
-  // dispatch() refuses MISSING_FIELD before any launch when neither wk nor a job mode is given;
+  // dispatch() refuses MISSING_FIELD before any launch when neither work_item nor a job mode is given;
   // a stray --handoff flag (the removed call) is simply ignored, not read.
   it('the CLI --handoff flag is ignored: dispatch exits non-zero with MISSING_FIELD and starts no run', async () => {
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);

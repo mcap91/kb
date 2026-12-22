@@ -252,7 +252,7 @@ function checkTimeoutSecs(timeoutSecs: number | undefined): DispatchResult<null>
 }
 
 const IMPLEMENT_FROM_SLICE =
-  'An implement handoff is generated from a slice: pass wk and slice; the work item needs a "## Slices" table, and one row is enough.';
+  'An implement handoff is generated from a slice: pass work_item and slice; the work item needs a "## Slices" table, and one row is enough.';
 
 const FIXUP_TASK_LABEL = 'Slice text, the standing spec and not a to-do list:';
 const FIXUP_ACCEPTANCE_ITEM =
@@ -308,13 +308,13 @@ function nextStepsForBlockedRow(
 }
 
 /**
- * Resolves `wk` + `slice` into full explicit options: `write_scope` and
+ * Resolves `work_item` + `slice` into full explicit options: `write_scope` and
  * `validation` from the slice row, `read_first` = the row's files that exist
  * now (a new slice's files do not exist yet and admission refuses a missing
- * read_first path) plus the WK path, `objective` and `acceptance` from the WK
+ * read_first path) plus the work item's path, `objective` and `acceptance` from the work item's
  * body. The slice's `### Slice <id>` section is the task and the acceptance,
- * copied verbatim, with the WK objective after it as context only; with no
- * section, a one-row table means the slice is the whole WK, and several rows
+ * copied verbatim, with the work item's objective after it as context only; with no
+ * section, a one-row table means the slice is the whole work item, and several rows
  * are refused. Supplying any derived field alongside a slice is refused, never merged.
  * A fix-up (a non-blank `fixup_context`) is built on the chain end this function finds
  * itself (`findWorkItemChainHead`) — the caller passes no `base_ref`. It swaps the
@@ -325,29 +325,26 @@ function nextStepsForBlockedRow(
  * including `[]` or `false`, is used whole, never merged with the original's value.
  */
 async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): Promise<DispatchResult<CreateHandoffOpts>> {
-  const { wk, slice } = input;
-  if (!wk || !slice) {
-    return fail('MISSING_FIELD', `wk and slice must be given together. ${IMPLEMENT_FROM_SLICE}`);
+  const { work_item: workItem, slice } = input;
+  if (!workItem || !slice) {
+    return fail('MISSING_FIELD', `work_item and slice must be given together. ${IMPLEMENT_FROM_SLICE}`);
   }
-  if (!/^WK-\d{4}$/.test(wk)) {
-    return fail('MISSING_FIELD', `wk must match /^WK-\\d{4}$/; got: ${wk}`);
-  }
-  if (input.work_item !== undefined && input.work_item !== wk) {
-    return fail('INVALID_HANDOFF', `work_item ${input.work_item} differs from wk ${wk}; wk is the work item of a slice handoff.`);
+  if (!/^WK-\d{4}$/.test(workItem)) {
+    return fail('MISSING_FIELD', `work_item must match /^WK-\\d{4}$/; got: ${workItem}`);
   }
   const conflicts = SLICE_DERIVED_FIELDS.filter((field) => {
     const value = input[field];
     return Array.isArray(value) ? value.length > 0 : Boolean(value);
   });
   if (conflicts.length > 0) {
-    return fail('INVALID_HANDOFF', `${conflicts.join(', ')} derive from slice ${slice} of ${wk} and cannot be given alongside it.`);
+    return fail('INVALID_HANDOFF', `${conflicts.join(', ')} derive from slice ${slice} of ${workItem} and cannot be given alongside it.`);
   }
 
   const isFixup = Boolean(input.fixup_context?.trim());
 
   // The chain end this call finds itself: a fix-up is built on it, and a fresh slice
   // chains on it when one exists. No caller passes base_ref.
-  const head = await findWorkItemChainHead(targetDir, wk);
+  const head = await findWorkItemChainHead(targetDir, workItem);
   if (!head.ok) return head;
 
   let fixupGrants: Pick<CreateHandoffOpts, GrantField> | undefined;
@@ -356,7 +353,7 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
     if (head.data === null) {
       return fail(
         'INVALID_HANDOFF',
-        `A fix-up repairs the last unmerged delivery of ${wk}, and it has none. Next step: stop and report ` +
+        `A fix-up repairs the last unmerged delivery of ${workItem}, and it has none. Next step: stop and report ` +
           '(a change to merged work is an operator decision).',
       );
     }
@@ -366,7 +363,7 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
     if (!originalParsed.ok) {
       return fail(
         'BAD_RECORD',
-        `${wk}'s chain end names ${originalRelativePath}, which could not be parsed: ${originalParsed.message}`,
+        `${workItem}'s chain end names ${originalRelativePath}, which could not be parsed: ${originalParsed.message}`,
       );
     }
     const original = originalParsed.data;
@@ -381,49 +378,49 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
     };
   }
 
-  const wkRelativePath = `wiki/issues/${wk}.md`;
-  let wkText: string;
+  const workItemRelativePath = `wiki/issues/${workItem}.md`;
+  let workItemText: string;
   try {
-    wkText = await readFile(join(targetDir, wkRelativePath), 'utf-8');
+    workItemText = await readFile(join(targetDir, workItemRelativePath), 'utf-8');
   } catch (err) {
-    return fail('FILE_NOT_FOUND', `Work item ${wkRelativePath} not found in ${targetDir}.`, err);
+    return fail('FILE_NOT_FOUND', `Work item ${workItemRelativePath} not found in ${targetDir}.`, err);
   }
 
-  const slices = readSlices(wkText);
-  if (!slices.ok) return fail('PARSE_ERROR', `${wkRelativePath}: ${slices.message}`, slices);
+  const slices = readSlices(workItemText);
+  if (!slices.ok) return fail('PARSE_ERROR', `${workItemRelativePath}: ${slices.message}`, slices);
   if (slices.data.length === 0) {
-    return fail('MISSING_FIELD', `${wk} has no "## Slices" table. ${IMPLEMENT_FROM_SLICE}`);
+    return fail('MISSING_FIELD', `${workItem} has no "## Slices" table. ${IMPLEMENT_FROM_SLICE}`);
   }
   const row = slices.data.find((candidate) => candidate.id === slice);
   if (!row) {
-    return fail('MISSING_FIELD', `${wk} has no slice "${slice}"; its slices are: ${slices.data.map((candidate) => candidate.id).join(', ')}.`);
+    return fail('MISSING_FIELD', `${workItem} has no slice "${slice}"; its slices are: ${slices.data.map((candidate) => candidate.id).join(', ')}.`);
   }
 
   let codeBaseRef: string | undefined;
 
-  const objective = readSection(wkText, 'Objective');
+  const objective = readSection(workItemText, 'Objective');
   if (!objective) {
-    return fail('MISSING_FIELD', `${wkRelativePath} has no "## Objective" text to derive the objective from.`);
+    return fail('MISSING_FIELD', `${workItemRelativePath} has no "## Objective" text to derive the objective from.`);
   }
   const sliceHeading = `### Slice ${slice}`;
   const fixupLead =
-    `This handoff is a fix-up of slice ${slice} (${row.title}) of ${wk}, on branch \`dispatch/${fixupHead?.hoId}\`. ` +
+    `This handoff is a fix-up of slice ${slice} (${row.title}) of ${workItem}, on branch \`dispatch/${fixupHead?.hoId}\`. ` +
     `The slice is already built on that branch. Your task is to fix what this handoff's \`fixup_context\` lists, shown to you under "${FIXUP_FINDINGS_HEADING}". ` +
     `Each fix adds a test that fails before the fix and passes after it. ${STALE_TEST_RULE} The branch must still satisfy the slice text below.`;
-  const section = readSliceSection(wkText, slice);
+  const section = readSliceSection(workItemText, slice);
   let sliceObjective: string;
   let acceptance: string[];
   if (section) {
     if (section.task === '') {
-      return fail('MISSING_FIELD', `${wkRelativePath} "${sliceHeading}" has no task text before its "#### Acceptance" heading.`);
+      return fail('MISSING_FIELD', `${workItemRelativePath} "${sliceHeading}" has no task text before its "#### Acceptance" heading.`);
     }
     if (section.acceptance === null) {
-      return fail('MISSING_FIELD', `${wkRelativePath} "${sliceHeading}" has no "#### Acceptance" heading.`);
+      return fail('MISSING_FIELD', `${workItemRelativePath} "${sliceHeading}" has no "#### Acceptance" heading.`);
     }
-    const listed = listItems(section.acceptance, `${wkRelativePath} "${sliceHeading}" "#### Acceptance"`);
+    const listed = listItems(section.acceptance, `${workItemRelativePath} "${sliceHeading}" "#### Acceptance"`);
     if (!listed.ok) return listed;
     if (listed.data.length === 0) {
-      return fail('MISSING_FIELD', `${wkRelativePath} "${sliceHeading}" has no "#### Acceptance" items.`);
+      return fail('MISSING_FIELD', `${workItemRelativePath} "${sliceHeading}" has no "#### Acceptance" items.`);
     }
     acceptance = listed.data;
     const others = slices.data.filter((candidate) => candidate.id !== slice);
@@ -432,27 +429,27 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
       : ` These slices are out of scope: ${others.map((other) => `${other.id} (${other.title})`).join(', ')}.`;
     sliceObjective = isFixup
       ? `${fixupLead}${scopeClause}\n\n${FIXUP_TASK_LABEL}\n${section.task}\n\nWork item objective, for context only:\n${objective}`
-      : `This handoff is slice ${slice} (${row.title}) of ${wk}. Build this slice only.${scopeClause}\n\n` +
+      : `This handoff is slice ${slice} (${row.title}) of ${workItem}. Build this slice only.${scopeClause}\n\n` +
         `${section.task}\n\n` +
         `Work item objective, for context only:\n${objective}`;
   } else if (slices.data.length === 1) {
-    const listed = listItems(readSection(wkText, 'Acceptance criteria') ?? '', `${wkRelativePath} "## Acceptance criteria"`);
+    const listed = listItems(readSection(workItemText, 'Acceptance criteria') ?? '', `${workItemRelativePath} "## Acceptance criteria"`);
     if (!listed.ok) return listed;
     if (listed.data.length === 0) {
-      return fail('MISSING_FIELD', `${wkRelativePath} has no "## Acceptance criteria" items to derive acceptance from.`);
+      return fail('MISSING_FIELD', `${workItemRelativePath} has no "## Acceptance criteria" items to derive acceptance from.`);
     }
     acceptance = listed.data;
     sliceObjective = isFixup ? `${fixupLead}\n\n${FIXUP_TASK_LABEL}\n${objective}` : objective;
   } else {
     return fail(
       'MISSING_FIELD',
-      `${wkRelativePath} has no "${sliceHeading}" section. A row alone does not say which part of the work item this slice builds: ` +
+      `${workItemRelativePath} has no "${sliceHeading}" section. A row alone does not say which part of the work item this slice builds: ` +
         `write "${sliceHeading}" with the task text and a "#### Acceptance" list.`,
     );
   }
   if (isFixup) acceptance = [...acceptance, FIXUP_ACCEPTANCE_ITEM, FIXUP_STALE_ASSERTION_ITEM];
   if (row.validation === '') {
-    return fail('MISSING_FIELD', `Slice ${slice} of ${wk} has an empty validation cell.`);
+    return fail('MISSING_FIELD', `Slice ${slice} of ${workItem} has an empty validation cell.`);
   }
 
   if (!isFixup) {
@@ -462,24 +459,24 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
     if (chainResult !== null && !chainResult.ok) return chainResult;
     const membersNewestFirst = chainResult !== null ? chainResult.data.membersNewestFirst : [];
 
-    const merged = await mergedSliceDeliveries(targetDir, wk);
+    const merged = await mergedSliceDeliveries(targetDir, workItem);
     if (!merged.ok) return merged;
 
-    const chainState = sliceChainState(slices.data, membersNewestFirst, wk, merged.data);
+    const chainState = sliceChainState(slices.data, membersNewestFirst, workItem, merged.data);
 
     const chainDelivery = chainState.deliveredBy.get(slice);
     const mergedDelivery = merged.data.get(slice);
     if (chainDelivery !== undefined) {
       return fail(
         'SLICE_NOT_READY',
-        `Slice ${slice} of ${wk} is already delivered by ${chainDelivery} in the work item's unmerged chain. A delivered row is not built again. Next step: a change to it is a fix-up (dispatch with wk, slice and fixup_context).`,
+        `Slice ${slice} of ${workItem} is already delivered by ${chainDelivery} in the work item's unmerged chain. A delivered row is not built again. Next step: a change to it is a fix-up (dispatch with work_item, slice and fixup_context).`,
         { reason: 'already_delivered', handoff: chainDelivery },
       );
     }
     if (mergedDelivery !== undefined) {
       return fail(
         'SLICE_NOT_READY',
-        `Slice ${slice} of ${wk} is already delivered by ${mergedDelivery}, merged into HEAD. A delivered row is not built again. The work is on the target branch, so a change to it is an operator decision: stop and report (the change becomes a new slice row in the record).`,
+        `Slice ${slice} of ${workItem} is already delivered by ${mergedDelivery}, merged into HEAD. A delivered row is not built again. The work is on the target branch, so a change to it is an operator decision: stop and report (the change becomes a new slice row in the record).`,
         { reason: 'already_delivered', handoff: mergedDelivery },
       );
     }
@@ -490,7 +487,7 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
       const nextSteps = nextStepsForBlockedRow(node, chainState.projection.diagnostics);
       return fail(
         'SLICE_NOT_READY',
-        `Slice ${slice} of ${wk} is not ready: ${reasons.join('; ')}. Next step: ${nextSteps.join('; ')}.`,
+        `Slice ${slice} of ${workItem} is not ready: ${reasons.join('; ')}. Next step: ${nextSteps.join('; ')}.`,
         { reason: 'dependency_undelivered', blocked_by: node.blocked_by },
       );
     }
@@ -500,14 +497,14 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
       const headSha = head.data.sha;
       const headBranch = head.data.branch;
 
-      const conflictCheck = await refuseConflictsWithHead(targetDir, headBranch, `Slice ${slice} of ${wk}`);
+      const conflictCheck = await refuseConflictsWithHead(targetDir, headBranch, `Slice ${slice} of ${workItem}`);
       if (!conflictCheck.ok) return conflictCheck;
 
       const runId = await latestDeliveredRun(targetDir, headHoId);
       if (runId === undefined) {
         return fail(
           'SLICE_NOT_READY',
-          `Slice ${slice} of ${wk} chains on ${headHoId}'s last delivery, but this machine holds no delivered run of ${headHoId}, so its host validation can be neither read nor produced. This needs the operator.`,
+          `Slice ${slice} of ${workItem} chains on ${headHoId}'s last delivery, but this machine holds no delivered run of ${headHoId}, so its host validation can be neither read nor produced. This needs the operator.`,
           { reason: 'no_head_evidence' },
         );
       }
@@ -536,7 +533,7 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
         if (!produced.ok) {
           return fail(
             'SLICE_NOT_READY',
-            `Slice ${slice} of ${wk} chains on ${headHoId}, but its host validation evidence could not be produced: ${produced.message}`,
+            `Slice ${slice} of ${workItem} chains on ${headHoId}, but its host validation evidence could not be produced: ${produced.message}`,
             { reason: 'no_head_evidence' },
           );
         }
@@ -549,13 +546,13 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
             .map((s) => s.name);
           return fail(
             'SLICE_NOT_READY',
-            `Slice ${slice} of ${wk} chains on ${headHoId}, whose last delivery's host validation timed out (${timedOutNames.join(', ')}). A timeout is not a test failure. Next step: call dispatch again (wk and slice); it runs the validation again. If it times out again, raise timeout_ms in wiki/.dispatch/validation.json, or report to the operator.`,
+            `Slice ${slice} of ${workItem} chains on ${headHoId}, whose last delivery's host validation timed out (${timedOutNames.join(', ')}). A timeout is not a test failure. Next step: call dispatch again (work_item and slice); it runs the validation again. If it times out again, raise timeout_ms in wiki/.dispatch/validation.json, or report to the operator.`,
             { reason: 'head_not_green' },
           );
         }
         return fail(
           'SLICE_NOT_READY',
-          `Slice ${slice} of ${wk} chains on ${headHoId}, whose last delivery's host validation failed. Next step: dispatch a fix-up of it (wk, slice and fixup_context).`,
+          `Slice ${slice} of ${workItem} chains on ${headHoId}, whose last delivery's host validation failed. Next step: dispatch a fix-up of it (work_item, slice and fixup_context).`,
           { reason: 'head_not_green' },
         );
       }
@@ -571,14 +568,14 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
     if (fixups.length >= MAX_FIXUPS_PER_CHAIN) {
       return fail(
         'FIXUP_LIMIT',
-        `The chain of ${wk} already holds ${fixups.length} fix-up(s) (the limit is ${MAX_FIXUPS_PER_CHAIN}): ${fixups.map((m) => m.hoId).join(', ')}. ` +
+        `The chain of ${workItem} already holds ${fixups.length} fix-up(s) (the limit is ${MAX_FIXUPS_PER_CHAIN}): ${fixups.map((m) => m.hoId).join(', ')}. ` +
           'One more is refused. Next step: report to the operator, the slice or the spec is wrong. The chain can still merge, ' +
           "on the operator's ruling, while its last delivery is green, or be given up with abandon-delivery.",
         { fixups: fixups.map((m) => m.hoId), limit: MAX_FIXUPS_PER_CHAIN },
       );
     }
 
-    const conflictCheck = await refuseConflictsWithHead(targetDir, fixupChainEnd, `A fix-up of ${wk}`);
+    const conflictCheck = await refuseConflictsWithHead(targetDir, fixupChainEnd, `A fix-up of ${workItem}`);
     if (!conflictCheck.ok) return conflictCheck;
   }
 
@@ -592,10 +589,10 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
     ...input,
     title: input.title ?? row.title,
     mode: input.mode ?? 'implement',
-    work_item: wk,
+    work_item: workItem,
     slice,
     write_scope: row.write_scope,
-    read_first: [...existing, wkRelativePath],
+    read_first: [...existing, workItemRelativePath],
     objective: sliceObjective,
     acceptance,
     validation: [row.validation],
@@ -608,7 +605,7 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
 function requireExplicitFields(input: CreateHandoffInput): DispatchResult<CreateHandoffOpts> {
   const { title, mode, acceptance, validation } = input;
   if (title === undefined || mode === undefined || acceptance === undefined || validation === undefined) {
-    return fail('MISSING_FIELD', 'title, mode, acceptance and validation are required unless wk and slice are given.');
+    return fail('MISSING_FIELD', 'title, mode, acceptance and validation are required unless work_item and slice are given.');
   }
   if (mode === 'implement') {
     return fail('MISSING_FIELD', IMPLEMENT_FROM_SLICE);
@@ -620,7 +617,7 @@ export async function createHandoff(
   input: CreateHandoffInput,
 ): Promise<DispatchResult<CreateHandoffResult>> {
   const targetDir = resolve(input.dir);
-  const resolved = input.wk !== undefined || input.slice !== undefined
+  const resolved = input.slice !== undefined
     ? await resolveSliceOpts(input, targetDir)
     : requireExplicitFields(input);
   if (!resolved.ok) return resolved;

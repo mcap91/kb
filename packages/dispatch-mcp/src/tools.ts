@@ -75,19 +75,19 @@ export function buildTools(opts: BuildToolsOpts = {}): ToolDef[] {
     description: 'Run the v2 dispatch pipeline: gate → clone → jail → worker → delivery → capture. Always runs in background; returns runId immediately plus a `watch` command — run it as a background Bash command (run_in_background: true) to be notified when the run reaches terminal status. '
       + HEADLESS_WATCH
       + ' Use status for a point-in-time check. Refuses SLICE_NOT_READY when an implement handoff\'s base is no longer the end of its work item\'s chain, SLICE_NOT_READY (detail.reason conflicts_with_head) when a handoff\'s base_ref and work_item are both set and the base no longer merges with HEAD, and ACTIVE_RUN_EXISTS while another implement handoff of the same work item is running.'
-      + ' dispatch takes one of four forms: wk alone for a slice; wk with fixup_context for a fix-up; wk with mode: code_review for a review; or a job mode (redteam, research or explore_code) with title, acceptance and validation for a job with no work item of its own. Neither wk nor a job mode is refused MISSING_FIELD, naming the four forms. A job-only field (title, acceptance, validation, objective, context, constraints, expected_output, read_first, work_item) given on the wk or mode: code_review form is refused INVALID_HANDOFF, naming every one given.'
-      + ' wk writes the handoff from the work item\'s `## Slices` row first, then starts the run the same way; every refusal that row would give writing it is given here too, and a refusal after the write (an unknown model, an active run, admission) removes the file.'
-      + ' wk with fixup_context is a fix-up of the work item\'s last unmerged delivery instead of a new slice build: the base_ref it repairs is found automatically (the work item\'s chain end), never passed; a work item with no unmerged delivery is refused INVALID_HANDOFF, and fixup_context without wk is refused INVALID_HANDOFF naming both. Every other fix-up refusal (FIXUP_LIMIT; SLICE_NOT_READY, including conflicts_with_head and two_chain_heads) is given here too, with the same code. vars, like the grants, is written into a slice or fix-up handoff when given; a fix-up copies it from the handoff it repairs when omitted.'
-      + ' wk with mode: code_review starts a code review of the work item\'s chain end instead: it finds the chain end itself, derives the review handoff and starts that run in one call. Its only other inputs are model, backend, effort, preflight and verbose; slice, fixup_context, vars or any grant given with it is refused INVALID_HANDOFF, naming every one given, because the review\'s envelope comes from the implement handoff it reviews. No wk is refused MISSING_FIELD, naming wk. A work item with no unmerged delivery is refused BAD_RECORD, naming the work item; two chain ends are refused SLICE_NOT_READY (detail.reason two_chain_heads). The call waits for its own validation run (bounded by the registered commands\' own timeout_ms) before the review handoff is written and its run started.'
-      + ' A job mode (redteam, research or explore_code) writes the handoff for the same title, acceptance, validation and optional fields, then starts it the same way. It takes no wk, slice or fixup_context — any given is refused INVALID_HANDOFF, naming every one given; a job names a linked work item, if any, with work_item, never wk. A job mode missing title, acceptance or validation is refused MISSING_FIELD, naming the missing inputs; every other refusal admission gives for it (for example ENVELOPE_EXCEEDS_MODE for web: true on explore_code, or for runtime_envs) is given here too, with the same code. A refusal after the write removes the file.'
-      + ' A successful result carries handoffRelativePath, the handoff this run uses; a call that wrote the handoff (the wk or job form) also carries writeScope, the write scope written into it — when that scope overlaps a source directory this server loaded, the result also carries a warnings array. A mode: code_review result instead carries review: { hostValidation, evidenceRelativePath, kind, range, earlierReviewId?, droppedReadFirst } besides the handoff identifiers.'
+      + ' dispatch takes one of four forms: work_item alone for a slice; work_item with fixup_context for a fix-up; work_item with mode: code_review for a review; or a job mode (redteam, research or explore_code) with title, acceptance and validation for a job with no slice or fix-up of its own (an optional work_item then links the job to that work item). Neither work_item nor a job mode is refused MISSING_FIELD, naming the four forms. A job-only field (title, acceptance, validation, objective, context, constraints, expected_output, read_first) given on the work_item or mode: code_review form is refused INVALID_HANDOFF, naming every one given.'
+      + ' work_item writes the handoff from the work item\'s `## Slices` row first, then starts the run the same way; every refusal that row would give writing it is given here too, and a refusal after the write (an unknown model, an active run, admission) removes the file.'
+      + ' work_item with fixup_context is a fix-up of the work item\'s last unmerged delivery instead of a new slice build: the base_ref it repairs is found automatically (the work item\'s chain end), never passed; a work item with no unmerged delivery is refused INVALID_HANDOFF, and fixup_context without work_item is refused INVALID_HANDOFF naming both. Every other fix-up refusal (FIXUP_LIMIT; SLICE_NOT_READY, including conflicts_with_head and two_chain_heads) is given here too, with the same code. vars, like the grants, is written into a slice or fix-up handoff when given; a fix-up copies it from the handoff it repairs when omitted.'
+      + ' work_item with mode: code_review starts a code review of the work item\'s chain end instead: it finds the chain end itself, derives the review handoff and starts that run in one call. Its only other inputs are model, backend, effort, preflight and verbose; slice, fixup_context, vars or any grant given with it is refused INVALID_HANDOFF, naming every one given, because the review\'s envelope comes from the implement handoff it reviews. No work_item is refused MISSING_FIELD, naming work_item. A work item with no unmerged delivery is refused BAD_RECORD, naming the work item; two chain ends are refused SLICE_NOT_READY (detail.reason two_chain_heads). The call waits for its own validation run (bounded by the registered commands\' own timeout_ms) before the review handoff is written and its run started.'
+      + ' A job mode (redteam, research or explore_code) writes the handoff for the same title, acceptance, validation and optional fields, then starts it the same way. It takes no slice or fixup_context — any given is refused INVALID_HANDOFF, naming every one given; a job names a linked work item, if any, with work_item. A job mode missing title, acceptance or validation is refused MISSING_FIELD, naming the missing inputs; every other refusal admission gives for it (for example ENVELOPE_EXCEEDS_MODE for web: true on explore_code, or for runtime_envs) is given here too, with the same code. A refusal after the write removes the file.'
+      + ' A successful result carries handoffRelativePath, the handoff this run uses; a call that wrote the handoff (the work_item or job form) also carries writeScope, the write scope written into it — when that scope overlaps a source directory this server loaded, the result also carries a warnings array. A mode: code_review result instead carries review: { hostValidation, evidenceRelativePath, kind, range, earlierReviewId?, droppedReadFirst } besides the handoff identifiers.'
       + ' When the call itself returns a refusal, it leaves no handoff file; once it returns ok, the run is started, and a refusal the background controller reaches after that point (during the run itself) leaves the handoff file in place as that run\'s record.',
     inputSchema: z.object({
       dir: z.string().describe('Target repo directory'),
-      wk: z.string().optional().describe('Work item id (WK-NNNN) whose ## Slices table holds the row to build: writes the handoff from that row, then starts the run. With fixup_context, a fix-up of its last unmerged delivery instead. With mode: code_review, a review of its chain end instead. Refused together with a job mode (redteam, research, explore_code)'),
-      slice: z.string().optional().describe('Slice row id (e.g. s1), with wk; required when the table has several rows, else the table\'s one row is used. Refused together with mode: code_review or a job mode'),
-      fixup_context: z.string().optional().describe('With wk: the findings (or red-test failure) a fix-up of the work item\'s last unmerged delivery repairs; needs wk. On the fix-up\'s implement handoff they are rendered verbatim as the task of the fix-up; they grant no write scope or other authority. Refused together with mode: code_review or a job mode. ' + FIXUP_AUTHORING_RULES),
-      mode: z.enum(['code_review', 'redteam', 'research', 'explore_code']).optional().describe('code_review starts a review of the work item\'s chain end, with wk. redteam, research or explore_code starts a job with no work item of its own instead, from title, acceptance and validation; refused together with wk, slice or fixup_context'),
+      work_item: z.string().optional().describe('Work item id (WK-NNNN). Alone, or with slice, builds the ## Slices table\'s row: writes the handoff from that row, then starts the run. With fixup_context, a fix-up of its last unmerged delivery instead. With mode: code_review, a review of its chain end instead. With a job mode (redteam, research, explore_code), optional: the work item the job is linked to, if any'),
+      slice: z.string().optional().describe('Slice row id (e.g. s1), with work_item; required when the table has several rows, else the table\'s one row is used. Refused together with mode: code_review or a job mode'),
+      fixup_context: z.string().optional().describe('With work_item: the findings (or red-test failure) a fix-up of the work item\'s last unmerged delivery repairs; needs work_item. On the fix-up\'s implement handoff they are rendered verbatim as the task of the fix-up; they grant no write scope or other authority. Refused together with mode: code_review or a job mode. ' + FIXUP_AUTHORING_RULES),
+      mode: z.enum(['code_review', 'redteam', 'research', 'explore_code']).optional().describe('code_review starts a review of the work item\'s chain end, with work_item. redteam, research or explore_code starts a job with no slice or fix-up of its own instead, from title, acceptance and validation; refused together with slice or fixup_context'),
       model: z.string().optional().describe('Model alias from the registry, e.g. deepseek. Optional — resolved by HO mode from models.json use_for defaults when omitted; picks the model the run uses.'),
       backend: z.string().optional().describe('Backend name from the registry, e.g. openrouter. Optional — resolved by HO mode from models.json use_for defaults when omitted'),
       effort: z.string().optional().describe('Effort/reasoning level (refused with EFFORT_UNSUPPORTED when the model cannot carry it)'),
@@ -101,18 +101,17 @@ export function buildTools(opts: BuildToolsOpts = {}): ToolDef[] {
       constraints: z.array(z.string()).optional().describe('With a job mode: optional constraint bullets. Refused on every other form'),
       expected_output: z.string().optional().describe('With a job mode: optional expected output section text. Refused on every other form'),
       read_first: z.array(z.string()).optional().describe('With a job mode: optional Read First paths. Refused on every other form'),
-      work_item: z.string().optional().describe('With a job mode: the work item the job is linked to, if any — a job names it this way, never with wk. Refused on every other form'),
-      credentials: z.array(z.string()).optional().describe('With wk or a job mode: credential names granted to the written handoff; empty when omitted (a fix-up copies it from the handoff it repairs instead). Refused together with mode: code_review'),
-      web: z.boolean().optional().describe('With wk or a job mode: whether the written handoff\'s worker needs web access; false when omitted (a fix-up copies it from the handoff it repairs instead). Refused together with mode: code_review'),
-      runtime_envs: z.array(z.string()).optional().describe('With wk or a job mode: runtime env root paths granted to the written handoff; empty when omitted (a fix-up copies it from the handoff it repairs instead). Refused together with mode: code_review'),
-      data_mounts: z.array(z.string()).optional().describe('With wk or a job mode: data mount paths granted to the written handoff; empty when omitted (a fix-up copies it from the handoff it repairs instead). Refused together with mode: code_review'),
-      export_mounts: z.array(z.string()).optional().describe('With wk or a job mode: export mount paths granted to the written handoff; empty when omitted (a fix-up copies it from the handoff it repairs instead). Refused together with mode: code_review'),
-      timeout_secs: z.number().optional().describe('With wk or a job mode: worker watchdog override in seconds for the written handoff; refused above the operator cap at dispatch (a fix-up copies it from the handoff it repairs instead). Refused together with mode: code_review'),
-      vars: z.array(z.string()).optional().describe('With wk, a fix-up of wk, or a job mode: KEY=value vars written into the handoff (a fix-up copies it from the handoff it repairs when omitted). Refused together with mode: code_review'),
+      credentials: z.array(z.string()).optional().describe('With work_item or a job mode: credential names granted to the written handoff; empty when omitted (a fix-up copies it from the handoff it repairs instead). Refused together with mode: code_review'),
+      web: z.boolean().optional().describe('With work_item or a job mode: whether the written handoff\'s worker needs web access; false when omitted (a fix-up copies it from the handoff it repairs instead). Refused together with mode: code_review'),
+      runtime_envs: z.array(z.string()).optional().describe('With work_item or a job mode: runtime env root paths granted to the written handoff; empty when omitted (a fix-up copies it from the handoff it repairs instead). Refused together with mode: code_review'),
+      data_mounts: z.array(z.string()).optional().describe('With work_item or a job mode: data mount paths granted to the written handoff; empty when omitted (a fix-up copies it from the handoff it repairs instead). Refused together with mode: code_review'),
+      export_mounts: z.array(z.string()).optional().describe('With work_item or a job mode: export mount paths granted to the written handoff; empty when omitted (a fix-up copies it from the handoff it repairs instead). Refused together with mode: code_review'),
+      timeout_secs: z.number().optional().describe('With work_item or a job mode: worker watchdog override in seconds for the written handoff; refused above the operator cap at dispatch (a fix-up copies it from the handoff it repairs instead). Refused together with mode: code_review'),
+      vars: z.array(z.string()).optional().describe('With work_item, a fix-up of work_item, or a job mode: KEY=value vars written into the handoff (a fix-up copies it from the handoff it repairs when omitted). Refused together with mode: code_review'),
     }),
     handler: async (input) => runDispatch({
       dir: input.dir as string,
-      wk: input.wk as string | undefined,
+      work_item: input.work_item as string | undefined,
       slice: input.slice as string | undefined,
       fixup_context: input.fixup_context as string | undefined,
       mode: input.mode as 'code_review' | 'redteam' | 'research' | 'explore_code' | undefined,
@@ -124,7 +123,6 @@ export function buildTools(opts: BuildToolsOpts = {}): ToolDef[] {
       constraints: input.constraints as string[] | undefined,
       expected_output: input.expected_output as string | undefined,
       read_first: input.read_first as string[] | undefined,
-      work_item: input.work_item as string | undefined,
       model: input.model as string | undefined,
       backend: input.backend as string | undefined,
       effort: input.effort as string | undefined,
@@ -150,11 +148,11 @@ export function buildTools(opts: BuildToolsOpts = {}): ToolDef[] {
   },
   {
     name: 'reading-list',
-    description: 'Read-only: the reading list a handoff or a seat of this kind would carry — kb\'s default standing doc, the repository\'s standing docs for the kind (wiki/.dispatch/reading.json), and, when wk is given, the work item\'s docs frontmatter entries — looked up in the working tree at HEAD, with the same MISSING_READ_FIRST and BAD_RECORD refusals a slice or a fix-up gives. Also returns the repository\'s menu (each entry a path and a one-line use_when) for a planner or an orchestrator to pick from into a work item\'s docs field. Writes nothing and starts nothing.',
+    description: 'Read-only: the reading list a handoff or a seat of this kind would carry — kb\'s default standing doc, the repository\'s standing docs for the kind (wiki/.dispatch/reading.json), and, when work_item is given, the work item\'s docs frontmatter entries — looked up in the working tree at HEAD, with the same MISSING_READ_FIRST and BAD_RECORD refusals a slice or a fix-up gives. Also returns the repository\'s menu (each entry a path and a one-line use_when) for a planner or an orchestrator to pick from into a work item\'s docs field. Writes nothing and starts nothing.',
     inputSchema: z.object({
       dir: z.string().describe('Target repo directory'),
       kind: z.enum([...READING_LIST_KINDS] as [ReadingListKind, ...ReadingListKind[]]).optional().describe('The handoff mode or seat kind to build the list for; required'),
-      wk: z.string().optional().describe('Work item id (WK-NNNN) whose docs frontmatter entries join the list, when given'),
+      work_item: z.string().optional().describe('Work item id (WK-NNNN) whose docs frontmatter entries join the list, when given'),
     }),
     handler: async (input) => {
       if (!input.kind) {
@@ -163,7 +161,7 @@ export function buildTools(opts: BuildToolsOpts = {}): ToolDef[] {
       return readingList({
         dir: input.dir as string,
         kind: input.kind as ReadingListKind,
-        wk: input.wk as string | undefined,
+        work_item: input.work_item as string | undefined,
       });
     },
   },
@@ -235,16 +233,16 @@ export function buildTools(opts: BuildToolsOpts = {}): ToolDef[] {
   },
   {
     name: 'commit-record',
-    description: "Commit one work-item record (wiki/issues/<wk>.md) by exact path, in the repository that holds the wiki. Never pushes and never commits another path. When the server's environment sets KB_SEAT_WORK_ITEM, only that work item.",
+    description: "Commit one work-item record (wiki/issues/<work_item>.md) by exact path, in the repository that holds the wiki. Never pushes and never commits another path. When the server's environment sets KB_SEAT_WORK_ITEM, only that work item.",
     inputSchema: z.object({
       dir: z.string().describe('Target repo directory'),
-      wk: z.string().describe('Work item id (WK-NNNN) whose wiki/issues/<wk>.md to commit'),
-      message: z.string().describe('One-line commit message, 1 to 200 characters; rendered as "record: <wk>: <message>"'),
+      work_item: z.string().describe('Work item id (WK-NNNN) whose wiki/issues/<work_item>.md to commit'),
+      message: z.string().describe('One-line commit message, 1 to 200 characters; rendered as "record: <work_item>: <message>"'),
     }),
     handler: async (input) =>
       commitWorkItemRecord({
         dir: input.dir as string,
-        wk: input.wk as string,
+        work_item: input.work_item as string,
         message: input.message as string,
         boundWorkItem: process.env.KB_SEAT_WORK_ITEM || undefined,
       }),

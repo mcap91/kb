@@ -19,9 +19,6 @@ const dispatchBlockPath = path.join(repoRoot, 'contract/agent-instructions/dispa
 
 // The MCP client delivers only the first 2,048 characters of the server instructions.
 const DELIVERED_CHARS = 2048;
-// INSTRUCTIONS itself must fit a tighter budget than the client cap, to leave
-// room for a later work item's longer judgment sentence.
-const INSTRUCTIONS_MAX_CHARS = 1790;
 const HEAD_LAST_SENTENCE =
   'Return to the operator only for: the completion report, a chain past three fix-ups, a merge conflict, a refusal or run outcome that needs operator action, a dead credential, or a new design decision.';
 
@@ -81,7 +78,7 @@ describe('kb-dispatch MCP instructions', () => {
   // Why: the whole instruction string must fit a budget tighter than the client cap (to leave
   // room for a later work item's longer judgment sentence), and the pointer to the rest must
   // survive it.
-  it('fits the whole instruction string in the 1,790-character budget and names the reference resource', () => {
+  it('fits the whole instruction string in the 2,048-character budget and names the reference resource', () => {
     expect(INSTRUCTIONS.length).toBeLessThanOrEqual(DELIVERED_CHARS);
     expect(INSTRUCTIONS.startsWith('## kb-dispatch: the loop')).toBe(true);
     expect(INSTRUCTIONS).toContain('kb-dispatch');
@@ -102,7 +99,7 @@ describe('kb-dispatch MCP instructions', () => {
     expect(INSTRUCTIONS).toContain('code chains each later slice on the last delivery');
     expect(REFERENCE).toContain('it finds `base_ref` for a slice or a fix-up on its own, never passed');
     expect(INSTRUCTIONS).toContain('Chain the next slice only on green.');
-    expect(INSTRUCTIONS).toContain('After the last slice: `dispatch` with `wk` and `mode: code_review`');
+    expect(INSTRUCTIONS).toContain('After the last slice: `dispatch` with `work_item` and `mode: code_review`');
     expect(INSTRUCTIONS).toContain('no review before that');
     expect(INSTRUCTIONS).not.toContain('3. `derive-review`, then `dispatch` the review HO.');
     expect(REFERENCE).toContain('No slice is reviewed on its own before the last one delivers.');
@@ -324,11 +321,11 @@ describe('kb-dispatch MCP instructions', () => {
     }
   });
 
-  // Why: s1 built a one-call direct build (dispatch with wk, no prior build-then-dispatch step); the
+  // Why: s1 built a one-call direct build (dispatch with work_item, no prior build-then-dispatch step); the
   // texts an agent reads must name that call and say the direct build passes every gate a slice chain passes.
-  it('names the direct build: dispatch with wk, through every gate a slice chain passes', () => {
-    expect(INSTRUCTIONS).toContain('`dispatch` with `wk` (+ `slice`)');
-    expect(REFERENCE).toContain('`dispatch` with `wk` alone');
+  it('names the direct build: dispatch with work_item, through every gate a slice chain passes', () => {
+    expect(INSTRUCTIONS).toContain('`dispatch` with `work_item` (+ `slice`)');
+    expect(REFERENCE).toContain('`dispatch` with `work_item` alone');
     expect(REFERENCE).toContain('every gate a slice chain passes still applies');
   });
 
@@ -346,7 +343,7 @@ describe('kb-dispatch MCP instructions', () => {
 
   // Why: a failed test and a timed-out step send a build seat down different paths (a fix-up vs
   // calling the gate again); the loop text must tell them apart within the 2,048-character cap,
-  // in as few characters as the 1,790 budget allows.
+  // in as few characters as the 2,048 budget allows.
   it('tells a failed test from a timed-out step within the 2,048-character cap, and the next-slice recipe step says the same', () => {
     const delivered = INSTRUCTIONS.slice(0, DELIVERED_CHARS);
     expect(delivered).toContain('A red test gets a fix-up or a report; a timed-out step gets the gate called again.');
@@ -397,17 +394,17 @@ describe('kb-dispatch MCP instructions', () => {
   });
 
   // Why: step 1 names the one call and reads the response doc, not a hard-coded response path.
-  it('step 1 says dispatch with wk (+ slice) and reads its response doc, not a hard-coded path', () => {
-    expect(INSTRUCTIONS).toContain('1. `dispatch` with `wk` (+ `slice`)');
+  it('step 1 says dispatch with work_item (+ slice) and reads its response doc, not a hard-coded path', () => {
+    expect(INSTRUCTIONS).toContain('1. `dispatch` with `work_item` (+ `slice`)');
     expect(INSTRUCTIONS).toContain('Read its response doc.');
     expect(INSTRUCTIONS).not.toContain('wiki/handoffs/HO-XXXX.response.md');
   });
 
   // Why: a fix-up and the review that follows it are both the one `dispatch` call now; the loop
   // must say so instead of naming the removed `derive-review` tool.
-  it('a fix-up is dispatch with wk, slice and fixup_context, then the same review call', () => {
+  it('a fix-up is dispatch with work_item, slice and fixup_context, then the same review call', () => {
     expect(INSTRUCTIONS).toContain(
-      'Any `fix`: `dispatch` with `wk`, `slice` and `fixup_context` = the findings to fix.',
+      'Any `fix`: step 1\'s call plus `fixup_context` = the findings to fix.',
     );
     expect(INSTRUCTIONS).toContain('`dispatch` with `mode: code_review` then reviews only the fix-up.');
   });
@@ -421,7 +418,7 @@ describe('kb-dispatch MCP instructions', () => {
   // a caller-supplied handoff path, a passed base_ref, or a restamp.
   it('the REFERENCE recovery recipe re-dispatches the same call, never a handoff, base_ref or restamp', () => {
     expect(REFERENCE).toContain(
-      'then run the same `dispatch` call again (same `wk`, `slice`, and `fixup_context` for a fix-up)',
+      'then run the same `dispatch` call again (same `work_item`, `slice`, and `fixup_context` for a fix-up)',
     );
     expect(REFERENCE).toContain("when that salvage's parent is the run's base");
     expect(REFERENCE).not.toContain('re-dispatch the same handoff');

@@ -335,7 +335,7 @@ describe('probeWikiSource (WK-0152)', () => {
 function handoffOpts(dir: string, overrides: Partial<CreateHandoffInput> = {}): CreateHandoffInput {
   return {
     dir,
-    wk: 'WK-9152',
+    work_item: 'WK-9152',
     slice: SLICE_ID,
     ...overrides,
   };

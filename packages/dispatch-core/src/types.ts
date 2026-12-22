@@ -205,8 +205,8 @@ export interface CreateHandoffOpts {
 
 /**
  * What `createHandoff` accepts — exactly what the three `dispatch` forms pass it: `dir`,
- * `wk`, `slice`, `fixup_context`, the grants (`credentials`, `web`, `runtime_envs`,
- * `data_mounts`, `export_mounts`), `timeout_secs`, `vars`, and, for a job (no `wk`),
+ * `work_item`, `slice`, `fixup_context`, the grants (`credentials`, `web`, `runtime_envs`,
+ * `data_mounts`, `export_mounts`), `timeout_secs`, `vars`, and, for a job (no `slice`),
  * `title`, `mode`, `acceptance`, `validation`, `work_item` and the text fields
  * (`objective`, `context`, `constraints`, `expected_output`, `read_first`). `write_scope`,
  * `base_ref`, `reviewed_run` and `reviewed_sha` sit on `CreateHandoffOpts` only:
@@ -216,7 +216,6 @@ export interface CreateHandoffOpts {
  */
 export type CreateHandoffInput = Omit<CreateHandoffOpts, 'title' | 'mode' | 'acceptance' | 'validation' | 'slice' | 'write_scope' | 'base_ref' | 'reviewed_run' | 'reviewed_sha'> &
   Partial<Pick<CreateHandoffOpts, 'title' | 'mode' | 'acceptance' | 'validation'>> & {
-    wk?: string;
     slice?: string;
   };
 

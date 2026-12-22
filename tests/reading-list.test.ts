@@ -363,7 +363,7 @@ describe('readingList (the read-only, seat-facing call)', () => {
     await writeWorkItem('WK-0001', 'docs: [docs/picked.md]');
 
     const built = await buildReadingList({ dir, kind: 'implement', work_item: 'WK-0001', base_ref: null, already: [] });
-    const seat = await readingList({ dir, kind: 'implement', wk: 'WK-0001' });
+    const seat = await readingList({ dir, kind: 'implement', work_item: 'WK-0001' });
     expect(built.ok).toBe(true);
     expect(seat.ok).toBe(true);
     if (!built.ok || !seat.ok) return;
@@ -372,7 +372,7 @@ describe('readingList (the read-only, seat-facing call)', () => {
     expect(seat.data.menu).toEqual([{ path: 'docs/picked.md', use_when: 'when touching the picked thing' }]);
   });
 
-  it('with no wk given, equals buildReadingList with no work_item', async () => {
+  it('with no work_item given, equals buildReadingList with no work_item', async () => {
     await writeRepoFile('docs/engineering_guidelines.md');
     const built = await buildReadingList({ dir, kind: 'overseer', base_ref: null, already: [] });
     const seat = await readingList({ dir, kind: 'overseer' });
@@ -470,14 +470,14 @@ describe('readingList (the read-only, seat-facing call)', () => {
       execFileSync('git', args, { cwd: dir });
     }
 
-    const created = await createHandoff({ dir, wk: WK_ID, slice: 's1' });
+    const created = await createHandoff({ dir, work_item: WK_ID, slice: 's1' });
     expect(created.ok).toBe(true);
     if (!created.ok) return;
     const parsed = await parseHandoff(created.data.handoffPath);
     expect(parsed.ok).toBe(true);
     if (!parsed.ok) return;
 
-    const seat = await readingList({ dir, kind: 'implement', wk: WK_ID });
+    const seat = await readingList({ dir, kind: 'implement', work_item: WK_ID });
     expect(seat.ok).toBe(true);
     if (!seat.ok) return;
 
@@ -504,11 +504,11 @@ describe('the reading-list MCP tool and CLI command', () => {
     await writeFile(full, content, 'utf-8');
   }
 
-  it('is registered as "reading-list" with dir, kind and an optional wk', () => {
+  it('is registered as "reading-list" with dir, kind and an optional work_item', () => {
     const tool = tools.find((t) => t.name === 'reading-list');
     expect(tool).toBeTruthy();
     const shape = (tool!.inputSchema as unknown as { shape: Record<string, unknown> }).shape;
-    expect(Object.keys(shape).sort()).toEqual(['dir', 'kind', 'wk'].sort());
+    expect(Object.keys(shape).sort()).toEqual(['dir', 'kind', 'work_item'].sort());
   });
 
   it("the MCP tool's handler returns the same result as the direct call", async () => {

@@ -830,7 +830,7 @@ export async function checkWorkItemExists(
 ): Promise<DispatchResult<null>> {
   if (handoff.mode !== 'implement') return ok(null);
 
-  const fix = 'Generate the handoff with dispatch (wk and slice); the work item needs a "## Slices" table, and one row is enough.';
+  const fix = 'Generate the handoff with dispatch (work_item and slice); the work item needs a "## Slices" table, and one row is enough.';
   const workItem = handoff.work_item;
   if (workItem === undefined || workItem.trim() === '') {
     return fail(
@@ -846,28 +846,28 @@ export async function checkWorkItemExists(
     );
   }
 
-  const wkRelativePath = `wiki/issues/${workItem}.md`;
-  let wkText: string;
+  const workItemRelativePath = `wiki/issues/${workItem}.md`;
+  let workItemText: string;
   try {
-    wkText = await readFile(join(resolve(repoRoot), wkRelativePath), 'utf-8');
+    workItemText = await readFile(join(resolve(repoRoot), workItemRelativePath), 'utf-8');
   } catch (err) {
     return fail(
       'WORK_ITEM_NOT_FOUND',
-      `Handoff ${handoff.id} declares work_item "${workItem}", but ${wkRelativePath} cannot be read. ${fix}`,
+      `Handoff ${handoff.id} declares work_item "${workItem}", but ${workItemRelativePath} cannot be read. ${fix}`,
       err,
     );
   }
 
-  const slices = readSlices(wkText);
+  const slices = readSlices(workItemText);
   if (!slices.ok) {
-    return fail('BAD_RECORD', `Handoff ${handoff.id}: ${wkRelativePath} ${slices.message}`, slices);
+    return fail('BAD_RECORD', `Handoff ${handoff.id}: ${workItemRelativePath} ${slices.message}`, slices);
   }
   if (!slices.data.some((row) => row.id === handoff.slice)) {
     const rows = slices.data.length === 0 ? 'it has no "## Slices" table' : `its rows are: ${slices.data.map((row) => row.id).join(', ')}`;
     return fail(
       'BAD_RECORD',
-      `Handoff ${handoff.id} declares slice "${handoff.slice}" of ${workItem}, but ${wkRelativePath} has no such row in its "## Slices" table (${rows}). ` +
-        'Add the row to the work item, or generate the handoff with dispatch (wk and slice) from a row that exists.',
+      `Handoff ${handoff.id} declares slice "${handoff.slice}" of ${workItem}, but ${workItemRelativePath} has no such row in its "## Slices" table (${rows}). ` +
+        'Add the row to the work item, or generate the handoff with dispatch (work_item and slice) from a row that exists.',
       { work_item: workItem, slice: handoff.slice },
     );
   }
@@ -897,7 +897,7 @@ export async function checkWorkItemChain(handoff: Handoff, repoRoot: string): Pr
       `Handoff ${handoff.id} is built on ${declaredBaseRef ?? 'HEAD (no base_ref)'}, but ${handoff.work_item}'s chain now ends at ` +
         `${chainEnd ?? 'no unmerged delivery — this handoff must be built from HEAD'}. Delivering ${handoff.id} as it stands would ` +
         `give ${handoff.work_item} a second chain end. Next step: call dispatch again ` +
-        `(a slice: wk and slice; a fix-up: wk, slice and fixup_context).`,
+        `(a slice: work_item and slice; a fix-up: work_item, slice and fixup_context).`,
       { reason: 'not_on_chain_end', base_ref: declaredBaseRef, chain_end: chainEnd },
     );
   }
@@ -1153,7 +1153,7 @@ export async function checkAdmission(handoff: Handoff, repoRoot: string): Promis
     return fail(
       'REVIEWED_SHA_MISMATCH',
       `Handoff ${handoff.id} was derived for ${handoff.reviewed_sha}, but ${handoff.base_ref ?? 'HEAD'} is at ${baseSha}. ` +
-        'Run dispatch with wk and mode: code_review again; it derives a new review and starts it.',
+        'Run dispatch with work_item and mode: code_review again; it derives a new review and starts it.',
       { reviewed_sha: handoff.reviewed_sha, base_sha: baseSha },
     );
   }

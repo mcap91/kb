@@ -114,7 +114,7 @@ describe.each([
     expect(result.message).toContain(WK);
     expect(result.message).toContain('no slice');
     expect(result.message).toContain('dispatch');
-    expect(result.message).toContain('wk and slice');
+    expect(result.message).toContain('work_item and slice');
     expect(result.message).toContain('one row is enough');
   });
 
@@ -187,7 +187,7 @@ describe('a fix-up generated through the slice path', () => {
     initRepo(repo);
     commitAll(repo, 'init');
     // The original handoff the fix-up's chain end names; claims HO-0001.
-    const original = await createHandoff({ dir: repo, wk: WK, slice: SLICE_ID });
+    const original = await createHandoff({ dir: repo, work_item: WK, slice: SLICE_ID });
     if (!original.ok) throw new Error(original.message);
     commitAll(repo, 'original handoff');
     // dispatch/HO-0001 must be a REAL unmerged chain head (a bare branch cut
@@ -208,7 +208,7 @@ describe('a fix-up generated through the slice path', () => {
   it('is written with the slice, base_ref and fixup_context, and admitted', async () => {
     const created = await createHandoff({
       dir: repo,
-      wk: WK,
+      work_item: WK,
       slice: SLICE_ID,
       fixup_context: 'F1: the parser drops digits',
     });

@@ -160,7 +160,7 @@ export interface ReadingListOpts {
   dir: string;
   kind: ReadingListKind;
   /** When given, its `docs` frontmatter entries join the list, same as `buildReadingList`'s `work_item`. */
-  wk?: string;
+  work_item?: string;
 }
 
 export interface SeatReadingListResult {
@@ -182,7 +182,7 @@ export async function readingList(opts: ReadingListOpts): Promise<DispatchResult
   const listResult = await buildReadingList({
     dir: opts.dir,
     kind: opts.kind,
-    work_item: opts.wk,
+    work_item: opts.work_item,
     base_ref: null,
     already: [],
   });

@@ -236,7 +236,7 @@ describe('WK-0272 admission — nested-private wiki', () => {
 
 /** The implement handoff of the fixture work item: generated from its one slice. */
 function sliceOpts(dir: string): CreateHandoffInput {
-  return { dir, wk: 'WK-9272', slice: SLICE_ID };
+  return { dir, work_item: 'WK-9272', slice: SLICE_ID };
 }
 
 /** Explicit fields for a code_review handoff; an implement handoff comes from `sliceOpts`. */

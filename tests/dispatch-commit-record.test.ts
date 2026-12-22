@@ -89,7 +89,7 @@ describe('commitWorkItemRecord', () => {
       await writeFile(join(dir, 'wiki', 'issues', 'WK-9001.md'), '# WK-9001\n\nupdated.\n');
 
       const before = await headSha(dir);
-      const result = await commitWorkItemRecord({ dir, wk: 'WK-9001', message: 'update status' });
+      const result = await commitWorkItemRecord({ dir, work_item: 'WK-9001', message: 'update status' });
       expect(result.ok).toBe(true);
       if (!result.ok) return;
       expect(result.data.path).toBe('wiki/issues/WK-9001.md');
@@ -116,7 +116,7 @@ describe('commitWorkItemRecord', () => {
       const wikiBefore = await headSha(wikiDir);
 
       await writeFile(join(wikiDir, 'issues', 'WK-9002.md'), '# WK-9002\n\nupdated.\n');
-      const result = await commitWorkItemRecord({ dir: repo, wk: 'WK-9002', message: 'update' });
+      const result = await commitWorkItemRecord({ dir: repo, work_item: 'WK-9002', message: 'update' });
       expect(result.ok).toBe(true);
 
       expect(await headSha(repo)).toBe(outerBefore);
@@ -130,7 +130,7 @@ describe('commitWorkItemRecord', () => {
     const dir = await makeTrackedRepo();
     try {
       const before = await headSha(dir);
-      const result = await commitWorkItemRecord({ dir, wk: 'WK-9001', message: 'no-op' });
+      const result = await commitWorkItemRecord({ dir, work_item: 'WK-9001', message: 'no-op' });
       expect(result).toEqual({ ok: true, data: { commit: null, path: 'wiki/issues/WK-9001.md' } });
       expect(await headSha(dir)).toBe(before);
     } finally {
@@ -138,14 +138,17 @@ describe('commitWorkItemRecord', () => {
     }
   });
 
-  it('refuses malformed wk values with MISSING_FIELD and makes no commit', async () => {
+  it('refuses malformed work_item values with MISSING_FIELD, naming work_item, and makes no commit', async () => {
     const dir = await makeTrackedRepo();
     try {
       const before = await headSha(dir);
-      for (const wk of ['WK-12', '../WK-9001', 'HO-9001']) {
-        const result = await commitWorkItemRecord({ dir, wk, message: 'x' });
-        expect(result.ok, wk).toBe(false);
-        if (!result.ok) expect(result.error, wk).toBe('MISSING_FIELD');
+      for (const workItem of ['WK-12', '../WK-9001', 'HO-9001']) {
+        const result = await commitWorkItemRecord({ dir, work_item: workItem, message: 'x' });
+        expect(result.ok, workItem).toBe(false);
+        if (!result.ok) {
+          expect(result.error, workItem).toBe('MISSING_FIELD');
+          expect(result.message, workItem).toContain('work_item');
+        }
       }
       expect(await headSha(dir)).toBe(before);
     } finally {
@@ -159,7 +162,7 @@ describe('commitWorkItemRecord', () => {
       const before = await headSha(dir);
       const messages = ['', 'line one\nline two', 'a'.repeat(201)];
       for (const message of messages) {
-        const result = await commitWorkItemRecord({ dir, wk: 'WK-9001', message });
+        const result = await commitWorkItemRecord({ dir, work_item: 'WK-9001', message });
         expect(result.ok).toBe(false);
         if (!result.ok) expect(result.error).toBe('MISSING_FIELD');
       }
@@ -172,7 +175,7 @@ describe('commitWorkItemRecord', () => {
   it('refuses a missing record with FILE_NOT_FOUND', async () => {
     const dir = await makeTrackedRepo();
     try {
-      const result = await commitWorkItemRecord({ dir, wk: 'WK-9099', message: 'x' });
+      const result = await commitWorkItemRecord({ dir, work_item: 'WK-9099', message: 'x' });
       expect(result.ok).toBe(false);
       if (!result.ok) expect(result.error).toBe('FILE_NOT_FOUND');
     } finally {
@@ -184,7 +187,7 @@ describe('commitWorkItemRecord', () => {
     const dir = await makeTrackedRepo();
     try {
       await mkdir(join(dir, 'wiki', 'issues', 'WK-9003.md'));
-      const result = await commitWorkItemRecord({ dir, wk: 'WK-9003', message: 'x' });
+      const result = await commitWorkItemRecord({ dir, work_item: 'WK-9003', message: 'x' });
       expect(result.ok).toBe(false);
       if (!result.ok) expect(result.error).toBe('FILE_NOT_FOUND');
     } finally {
@@ -197,7 +200,7 @@ describe('commitWorkItemRecord', () => {
     try {
       await writeFile(join(dir, 'elsewhere.md'), 'target\n');
       await symlink(join(dir, 'elsewhere.md'), join(dir, 'wiki', 'issues', 'WK-9004.md'));
-      const result = await commitWorkItemRecord({ dir, wk: 'WK-9004', message: 'x' });
+      const result = await commitWorkItemRecord({ dir, work_item: 'WK-9004', message: 'x' });
       expect(result.ok).toBe(false);
       if (!result.ok) expect(result.error).toBe('FILE_NOT_FOUND');
     } finally {
@@ -214,7 +217,7 @@ describe('commitWorkItemRecord', () => {
       await rm(join(dir, 'wiki', 'issues'), { recursive: true, force: true });
       await symlink(realIssuesDir, join(dir, 'wiki', 'issues'));
 
-      const result = await commitWorkItemRecord({ dir, wk: 'WK-9005', message: 'x' });
+      const result = await commitWorkItemRecord({ dir, work_item: 'WK-9005', message: 'x' });
       expect(result.ok).toBe(false);
       if (!result.ok) expect(result.error).toBe('FILE_NOT_FOUND');
     } finally {
@@ -231,12 +234,12 @@ describe('commitWorkItemRecord', () => {
       await writeFile(join(dir, 'wiki', 'issues', 'WK-9006.md'), '# WK-9006\n\nupdated.\n');
 
       const before = await headSha(dir);
-      const refused = await commitWorkItemRecord({ dir, wk: 'WK-9006', message: 'x', boundWorkItem: 'WK-9001' });
+      const refused = await commitWorkItemRecord({ dir, work_item: 'WK-9006', message: 'x', boundWorkItem: 'WK-9001' });
       expect(refused.ok).toBe(false);
       if (!refused.ok) expect(refused.error).toBe('FORBIDDEN_FIELD');
       expect(await headSha(dir)).toBe(before);
 
-      const allowed = await commitWorkItemRecord({ dir, wk: 'WK-9001', message: 'x', boundWorkItem: 'WK-9001' });
+      const allowed = await commitWorkItemRecord({ dir, work_item: 'WK-9001', message: 'x', boundWorkItem: 'WK-9001' });
       expect(allowed.ok).toBe(true);
       expect(await headSha(dir)).not.toBe(before);
     } finally {
@@ -264,11 +267,11 @@ describe('commit-record MCP tool', () => {
 
       process.env.KB_SEAT_WORK_ITEM = 'WK-9001';
 
-      const refused = (await tool.handler({ dir, wk: 'WK-9007', message: 'x' })) as { ok: boolean; error?: string };
+      const refused = (await tool.handler({ dir, work_item: 'WK-9007', message: 'x' })) as { ok: boolean; error?: string };
       expect(refused.ok).toBe(false);
       expect(refused.error).toBe('FORBIDDEN_FIELD');
 
-      const allowed = (await tool.handler({ dir, wk: 'WK-9001', message: 'x' })) as { ok: boolean };
+      const allowed = (await tool.handler({ dir, work_item: 'WK-9001', message: 'x' })) as { ok: boolean };
       expect(allowed.ok).toBe(true);
     } finally {
       await rm(dir, { recursive: true, force: true });

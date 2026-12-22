@@ -140,15 +140,15 @@ export async function commitPaths(opts: {
 }
 
 /**
- * Commit `wiki/issues/<wk>.md` by exact path, in the repo that holds the
+ * Commit `wiki/issues/<work_item>.md` by exact path, in the repo that holds the
  * wiki (see `probeWikiSource`/`classifyWikiShape` elsewhere in dispatch-core
  * for the two shapes this can mean). Lets a seat that may not run git commit
  * its own work-item record before the next dispatch reads it — the same
  * path `createHandoff`'s `resolveSliceOpts` and `checkUncommittedReadFirst`
  * already treat as the record of a slice handoff.
  *
- * Refuses, in order: a malformed `wk` or `message` (`MISSING_FIELD`); a
- * `wk` that differs from a bound `boundWorkItem` (`FORBIDDEN_FIELD`); a
+ * Refuses, in order: a malformed `work_item` or `message` (`MISSING_FIELD`); a
+ * `work_item` that differs from a bound `boundWorkItem` (`FORBIDDEN_FIELD`); a
  * missing, non-regular-file, or symlink-reached record path
  * (`FILE_NOT_FOUND`). Commits via `commitPaths` with a fixed `cwd`/`paths`
  * — it names no other path and never pushes.
@@ -157,16 +157,16 @@ export async function commitWorkItemRecord(opts: {
   /** Target repo directory (the repo that holds the wiki, in either shape). */
   dir: string;
   /** Work-item id, shaped WK-####. */
-  wk: string;
+  work_item: string;
   /** One line, 1 to 200 characters. */
   message: string;
   /** When set, the only work-item id this call may commit. */
   boundWorkItem?: string;
 }): Promise<DispatchResult<{ commit: string | null; path: string }>> {
-  const { dir, wk, boundWorkItem } = opts;
+  const { dir, work_item: workItem, boundWorkItem } = opts;
 
-  if (!/^WK-\d{4}$/.test(wk)) {
-    return fail('MISSING_FIELD', `wk must match /^WK-\\d{4}$/; got: ${wk}`);
+  if (!/^WK-\d{4}$/.test(workItem)) {
+    return fail('MISSING_FIELD', `work_item must match /^WK-\\d{4}$/; got: ${workItem}`);
   }
 
   const message = opts.message.trim();
@@ -174,14 +174,14 @@ export async function commitWorkItemRecord(opts: {
     return fail('MISSING_FIELD', `message must be 1 to 200 characters with no line break; got: ${JSON.stringify(opts.message)}`);
   }
 
-  if (boundWorkItem !== undefined && boundWorkItem !== wk) {
+  if (boundWorkItem !== undefined && boundWorkItem !== workItem) {
     return fail(
       'FORBIDDEN_FIELD',
-      `This server is bound to work item ${boundWorkItem} (KB_SEAT_WORK_ITEM); it can commit only that work item's record, not ${wk}.`,
+      `This server is bound to work item ${boundWorkItem} (KB_SEAT_WORK_ITEM); it can commit only that work item's record, not ${workItem}.`,
     );
   }
 
-  const relativePath = `wiki/issues/${wk}.md`;
+  const relativePath = `wiki/issues/${workItem}.md`;
   const path = join(dir, relativePath);
   try {
     const stat = await lstat(path);
@@ -189,7 +189,7 @@ export async function commitWorkItemRecord(opts: {
       return fail('FILE_NOT_FOUND', `${relativePath} under ${dir} is not a regular file (symlink or directory).`);
     }
     const [real, realDir] = await Promise.all([realpath(path), realpath(resolve(dir))]);
-    const expected = join(realDir, 'wiki', 'issues', `${wk}.md`);
+    const expected = join(realDir, 'wiki', 'issues', `${workItem}.md`);
     if (real !== expected) {
       return fail('FILE_NOT_FOUND', `${relativePath} under ${dir} resolves to ${real}, outside wiki/issues/ of ${dir} (a symlinked parent directory).`);
     }
@@ -200,7 +200,7 @@ export async function commitWorkItemRecord(opts: {
   const committed = await commitPaths({
     cwd: join(dir, 'wiki', 'issues'),
     paths: [path],
-    message: `record: ${wk}: ${message}`,
+    message: `record: ${workItem}: ${message}`,
   });
   if (!committed.ok) return committed;
   return ok({ commit: committed.data, path: relativePath });

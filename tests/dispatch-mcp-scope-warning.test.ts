@@ -109,12 +109,12 @@ function parseBody(result: unknown): Record<string, unknown> {
 }
 
 function callArgs(dir: string, slice: string = SLICE_ID): Record<string, unknown> {
-  return { dir, subject: 'scope-warning-test', allowed_agents: ['claude'], wk: WK_ID, slice };
+  return { dir, subject: 'scope-warning-test', allowed_agents: ['claude'], work_item: WK_ID, slice };
 }
 
 const OVERLAPPING_SCOPE = ['packages/dispatch-core/src/feature.ts', 'docs/note.md'];
 
-describe('dispatch write-scope overlap warnings (T1-T8, wk form)', () => {
+describe('dispatch write-scope overlap warnings (T1-T8, work_item form)', () => {
   // T1: an overlapping entry warns, names the entry and the source dir it overlaps, says
   // SERVER_STALE and reconnect, and never names a non-overlapping entry. The handoff still
   // gets written: nothing is refused.
@@ -258,15 +258,15 @@ describe('dispatch write-scope overlap warnings (T1-T8, wk form)', () => {
 });
 
 describe('dispatch write-scope overlap warnings', () => {
-  // The MCP dispatch tool's wk-driven form writes a handoff the same way create-handoff does
+  // The MCP dispatch tool's work_item-driven form writes a handoff the same way create-handoff does
   // and carries the same writeScope field; the server warns on it the same way, under the same
   // key. The real background launcher is replaced with a mock (connect's launch seam) so no
   // controller process is spawned.
-  it('a successful dispatch with wk whose row write scope overlaps returns warnings', async () => {
+  it('a successful dispatch with work_item whose row write scope overlaps returns warnings', async () => {
     const { dir, srcDirs } = await setupRepo({ writeScope: OVERLAPPING_SCOPE });
     const { server, client } = await connect(srcDirs, mockLaunch());
     try {
-      const body = parseBody(await client.callTool({ name: 'dispatch', arguments: { dir, wk: WK_ID, slice: SLICE_ID } }));
+      const body = parseBody(await client.callTool({ name: 'dispatch', arguments: { dir, work_item: WK_ID, slice: SLICE_ID } }));
       expect(body.ok).toBe(true);
       const warnings = body.warnings as string[];
       expect(warnings).toHaveLength(1);
@@ -281,7 +281,7 @@ describe('dispatch write-scope overlap warnings', () => {
     const { dir, srcDirs } = await setupRepo({ writeScope: ['docs/note.md'] });
     const { server, client } = await connect(srcDirs, mockLaunch());
     try {
-      const body = parseBody(await client.callTool({ name: 'dispatch', arguments: { dir, wk: WK_ID, slice: SLICE_ID } }));
+      const body = parseBody(await client.callTool({ name: 'dispatch', arguments: { dir, work_item: WK_ID, slice: SLICE_ID } }));
       expect(body.ok).toBe(true);
       expect(body.warnings).toBeUndefined();
     } finally {
@@ -293,7 +293,7 @@ describe('dispatch write-scope overlap warnings', () => {
     const { dir, srcDirs } = await setupRepo({ writeScope: OVERLAPPING_SCOPE });
     const { server, client } = await connect(srcDirs, mockLaunch());
     try {
-      const body = parseBody(await client.callTool({ name: 'dispatch', arguments: { dir, wk: 'WK-0000' } }));
+      const body = parseBody(await client.callTool({ name: 'dispatch', arguments: { dir, work_item: 'WK-0000' } }));
       expect(body.ok).toBe(false);
       expect(body.warnings).toBeUndefined();
     } finally {
@@ -304,7 +304,7 @@ describe('dispatch write-scope overlap warnings', () => {
 
 describe('dispatch no longer takes a handoff path', () => {
   // The MCP input schema drops the unknown `handoff` key (as for every kb tool), so a call
-  // naming neither `wk` nor a job `mode` is refused MISSING_FIELD, the same as a call with
+  // naming neither `work_item` nor a job `mode` is refused MISSING_FIELD, the same as a call with
   // no input at all.
   it('a call with only dir and a stray handoff is refused MISSING_FIELD', async () => {
     const { dir, srcDirs } = await setupRepo({ writeScope: OVERLAPPING_SCOPE });
@@ -321,15 +321,15 @@ describe('dispatch no longer takes a handoff path', () => {
     }
   });
 
-  // A stray `handoff` key given alongside `wk` is dropped, not refused by name: the call runs
-  // the `wk` form, which writes its own new handoff and starts that — never the given path.
-  it('a call with wk and a stray handoff writes a new handoff for the row, not the given path', async () => {
+  // A stray `handoff` key given alongside `work_item` is dropped, not refused by name: the call runs
+  // the `work_item` form, which writes its own new handoff and starts that — never the given path.
+  it('a call with work_item and a stray handoff writes a new handoff for the row, not the given path', async () => {
     const { dir, srcDirs } = await setupRepo({ writeScope: ['docs/note.md'] });
     const { server, client } = await connect(srcDirs, mockLaunch());
     try {
       const body = parseBody(await client.callTool({
         name: 'dispatch',
-        arguments: { dir, wk: WK_ID, slice: SLICE_ID, handoff: 'wiki/handoffs/HO-9999.md' },
+        arguments: { dir, work_item: WK_ID, slice: SLICE_ID, handoff: 'wiki/handoffs/HO-9999.md' },
       }));
       expect(body.ok).toBe(true);
       const data = body.data as { handoffRelativePath: string };

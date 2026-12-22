@@ -252,7 +252,7 @@ export interface WorkItemChainHead {
 /**
  * The branches a work item's chain can be built on: every local `dispatch/HO-NNNN` branch
  * not merged into `HEAD`, whose handoff (read live from `wiki/handoffs/<id>.md`, never from
- * the branch's own tree) parses, is `mode: implement` and carries `work_item: wk`. A branch
+ * the branch's own tree) parses, is `mode: implement` and carries `work_item: workItem`. A branch
  * that fails any of those is skipped, never refused — it may belong to another work item, an
  * abandoned attempt, or no handoff at all.
  *
@@ -263,7 +263,7 @@ export interface WorkItemChainHead {
  */
 export async function findWorkItemChainHead(
   dir: string,
-  wk: string,
+  workItem: string,
   excludeHoId?: string,
 ): Promise<DispatchResult<WorkItemChainHead | null>> {
   let listed: string;
@@ -293,7 +293,7 @@ export async function findWorkItemChainHead(
     const parsed = await parseHandoff(join(dir, 'wiki', 'handoffs', `${candidate.hoId}.md`));
     if (!parsed.ok) continue;
     if (parsed.data.mode !== 'implement') continue;
-    if (parsed.data.work_item !== wk) continue;
+    if (parsed.data.work_item !== workItem) continue;
     kept.push(candidate);
   }
 
@@ -325,7 +325,7 @@ export async function findWorkItemChainHead(
 
   return fail(
     'SLICE_NOT_READY',
-    `${wk} has two unmerged dispatch/ branches that do not contain each other: ${kept.map((c) => c.branch).join(', ')}. ` +
+    `${workItem} has two unmerged dispatch/ branches that do not contain each other: ${kept.map((c) => c.branch).join(', ')}. ` +
       `A work item has one chain. Next step: keep one attempt and move each other chain end out of the chain with ` +
       `abandon-delivery (handoff_id), one end at a time, then retry.`,
     { reason: 'two_chain_heads', branches: kept.map((c) => c.branch) },
@@ -337,7 +337,7 @@ export async function findWorkItemChainHead(
  * handoffs of its work item, never itself). For each other `.agent-runs/runs/HO-NNNN`
  * directory and each run directory inside it whose `state.json` reads as an object
  * `isRunActive` accepts, parses `wiki/handoffs/<id>.md` live from disk and returns the
- * first whose handoff parses with `mode: implement` and `work_item` equal to `wk`. No
+ * first whose handoff parses with `mode: implement` and `work_item` equal to `workItem`. No
  * runs directory (`ENOENT`), or no match: `ok(null)`. Another error listing the runs
  * directory is `fail('LOOKUP_FAILED', ...)` with the cause; an unreadable run directory
  * or state file is skipped. Uses its own small readdir/JSON reader rather than
@@ -346,7 +346,7 @@ export async function findWorkItemChainHead(
  */
 export async function findActiveWorkItemRun(
   repoRoot: string,
-  wk: string,
+  workItem: string,
   excludeHoId?: string,
 ): Promise<DispatchResult<{ hoId: string; runId: string } | null>> {
   const runsRoot = join(repoRoot, '.agent-runs', 'runs');
@@ -378,7 +378,7 @@ export async function findActiveWorkItemRun(
       const parsed = await parseHandoff(join(repoRoot, 'wiki', 'handoffs', `${hoId}.md`));
       if (!parsed.ok) continue;
       if (parsed.data.mode !== 'implement') continue;
-      if (parsed.data.work_item !== wk) continue;
+      if (parsed.data.work_item !== workItem) continue;
       return ok({ hoId, runId });
     }
   }
@@ -409,7 +409,7 @@ export interface SliceChainState {
 /**
  * Pure (no I/O): which of a work item's slice rows are delivered — by a chain member (`members`)
  * or by a merged delivery (`merged`, from `mergedSliceDeliveries`) — never by the row's own status
- * cell. A row is delivered when a member's handoff names it (`work_item` equal to `wk`, `slice`
+ * cell. A row is delivered when a member's handoff names it (`work_item` equal to `workItem`, `slice`
  * equal to the row id, blank `fixup_context`), or when `merged` has its id. A row with no delivery
  * is not required when its status is a `TERMINAL_PREDECESSOR_STATUSES` value; otherwise it is
  * undelivered. Does not depend on the order of `members`.
@@ -417,12 +417,12 @@ export interface SliceChainState {
 export function sliceChainState(
   rows: readonly SliceRow[],
   members: readonly SliceDeliveryMember[],
-  wk: string,
+  workItem: string,
   merged: ReadonlyMap<string, string>,
 ): SliceChainState {
   const deliveredBy = new Map<string, string>();
   for (const member of members) {
-    if (member.handoff.work_item !== wk) continue;
+    if (member.handoff.work_item !== workItem) continue;
     if (member.handoff.slice === undefined) continue;
     if ((member.handoff.fixup_context ?? '').trim() !== '') continue;
     if (!deliveredBy.has(member.handoff.slice)) deliveredBy.set(member.handoff.slice, member.hoId);
@@ -457,12 +457,12 @@ export function sliceChainState(
  * in any `HEAD..dispatch/<id>` range. Lists every commit reachable from `HEAD`
  * (`git log --format=%s HEAD`); for each subject matching `DISPATCH_COMMIT_SUBJECT`, parses the
  * named `wiki/handoffs/<id>.md` live from disk and keeps it when it parses, is `mode: implement`,
- * names `wk` as its `work_item`, carries a `slice`, and has a blank `fixup_context`. A named
+ * names `workItem` as its `work_item`, carries a `slice`, and has a blank `fixup_context`. A named
  * handoff that is missing or does not parse is skipped, never refused. When several handoffs
  * deliver the same row, any one of their ids is kept. A git failure (not a repository, `HEAD` has
  * no commit) is `fail('LOOKUP_FAILED', ...)` with the cause.
  */
-export async function mergedSliceDeliveries(dir: string, wk: string): Promise<DispatchResult<Map<string, string>>> {
+export async function mergedSliceDeliveries(dir: string, workItem: string): Promise<DispatchResult<Map<string, string>>> {
   let stdout: string;
   try {
     const result = await execFile('git', ['log', '--format=%s', 'HEAD'], { cwd: dir });
@@ -481,7 +481,7 @@ export async function mergedSliceDeliveries(dir: string, wk: string): Promise<Di
     if (!parsed.ok) continue;
     const handoff = parsed.data;
     if (handoff.mode !== 'implement') continue;
-    if (handoff.work_item !== wk) continue;
+    if (handoff.work_item !== workItem) continue;
     if (handoff.slice === undefined) continue;
     if ((handoff.fixup_context ?? '').trim() !== '') continue;
     if (!deliveries.has(handoff.slice)) deliveries.set(handoff.slice, hoId);
@@ -513,7 +513,7 @@ export async function undeliveredSlices(
   dir: string,
   members: readonly SliceDeliveryMember[],
 ): Promise<DispatchResult<UndeliveredSlicesEntry[]>> {
-  const workItems = [...new Set(members.map((m) => m.handoff.work_item).filter((wk): wk is string => wk !== undefined))].sort();
+  const workItems = [...new Set(members.map((m) => m.handoff.work_item).filter((workItem): workItem is string => workItem !== undefined))].sort();
 
   const entries: UndeliveredSlicesEntry[] = [];
   for (const workItem of workItems) {

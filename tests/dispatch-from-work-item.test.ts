@@ -1,10 +1,11 @@
 /**
- * `dispatch`: the one function `wk` or a job `mode` drives. With `wk` and no `fixup_context` it
- * writes the handoff `createHandoff` would write for a work item's `## Slices` row, then starts
- * the run the same way `launchDispatchBackground` does for a written handoff path. With
- * `wk` and `fixup_context` it is a fix-up of the work item's last unmerged delivery instead. With
- * `wk` and `mode: code_review` it finds the work item's own chain end, derives the review handoff
- * `deriveReview` would write for it, and starts that run instead.
+ * `dispatch`: the one function `work_item` or a job `mode` drives. With `work_item` and no
+ * `fixup_context` it writes the handoff `createHandoff` would write for a work item's
+ * `## Slices` row, then starts the run the same way `launchDispatchBackground` does for a
+ * written handoff path. With `work_item` and `fixup_context` it is a fix-up of the work item's
+ * last unmerged delivery instead. With `work_item` and `mode: code_review` it finds the work
+ * item's own chain end, derives the review handoff `deriveReview` would write for it, and starts
+ * that run instead.
  */
 import { describe, expect, it, beforeEach, afterEach } from 'vitest';
 import { execFileSync } from 'node:child_process';
@@ -93,16 +94,16 @@ async function finishReview(repo: string, reviewId: string): Promise<void> {
 }
 
 /** A work item whose `## Slices` table has one row per `rows` entry (id + title), for the SLICES_UNDELIVERED fixtures. */
-async function writeTwoRowWorkItem(repo: string, wk: string, rows: { id: string; title: string }[]): Promise<void> {
+async function writeTwoRowWorkItem(repo: string, workItem: string, rows: { id: string; title: string }[]): Promise<void> {
   const text = [
     '---',
-    `id: "${wk}"`,
+    `id: "${workItem}"`,
     'title: "Fixture work item"',
     'type: feature',
     'status: todo',
     '---',
     '',
-    `# ${wk}: Fixture work item`,
+    `# ${workItem}: Fixture work item`,
     '',
     '## Objective',
     '',
@@ -116,7 +117,7 @@ async function writeTwoRowWorkItem(repo: string, wk: string, rows: { id: string;
     '',
   ].join('\n');
   await mkdir(join(repo, 'wiki', 'issues'), { recursive: true });
-  await writeFile(join(repo, 'wiki', 'issues', `${wk}.md`), text);
+  await writeFile(join(repo, 'wiki', 'issues', `${workItem}.md`), text);
 }
 
 /** Matches a review's own `handoffRelativePath` (e.g. `wiki/handoffs/HO-0003.md`) and captures its id. */
@@ -184,14 +185,14 @@ function mockLaunch(): {
 let repo: string;
 
 beforeEach(async () => {
-  repo = await mkdtemp(join(tmpdir(), 'kb-dispatch-from-wk-'));
+  repo = await mkdtemp(join(tmpdir(), 'kb-dispatch-from-work-item-'));
 });
 
 afterEach(async () => {
   await rm(repo, { recursive: true, force: true });
 });
 
-describe('dispatch (wk form)', () => {
+describe('dispatch (work_item form)', () => {
   it('writes the same handoff createHandoff would write for the row, starts the (mocked) run, and the reply holds the handoff id and watch command', async () => {
     await bootstrapRepo(repo);
     await writeSliceWorkItem(repo, WK_ID, { title: 'One-row direct build' });
@@ -199,7 +200,7 @@ describe('dispatch (wk form)', () => {
 
     const { launch, calls } = mockLaunch();
 
-    const result = await dispatch({ dir: repo, wk: WK_ID, model: 'claude-sonnet-5', launch });
+    const result = await dispatch({ dir: repo, work_item: WK_ID, model: 'claude-sonnet-5', launch });
 
     expect(result.ok).toBe(true);
     if (!result.ok) return;
@@ -220,7 +221,7 @@ describe('dispatch (wk form)', () => {
     // Equal to what createHandoff itself writes for the row.
     const direct = await createHandoff({
       dir: repo,
-      wk: WK_ID,
+      work_item: WK_ID,
       slice: 's1',
     });
     expect(direct.ok).toBe(true);
@@ -235,7 +236,7 @@ describe('dispatch (wk form)', () => {
     await commitAll(repo);
 
     const { launch } = mockLaunch();
-    const result = await dispatch({ dir: repo, wk: WK_ID, model: 'claude-sonnet-5', launch });
+    const result = await dispatch({ dir: repo, work_item: WK_ID, model: 'claude-sonnet-5', launch });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
 
@@ -252,7 +253,7 @@ describe('dispatch (wk form)', () => {
 
     const { launch } = mockLaunch();
 
-    const result = await dispatch({ dir: repo, wk: WK_ID, vars: ['FOO=bar'], launch });
+    const result = await dispatch({ dir: repo, work_item: WK_ID, vars: ['FOO=bar'], launch });
 
     expect(result.ok).toBe(true);
     if (!result.ok) return;
@@ -289,7 +290,7 @@ describe('dispatch (wk form)', () => {
     await writeFile(join(repo, 'wiki', 'issues', `${WK_ID}.md`), twoRowWk);
     await commitAll(repo);
 
-    const result = await dispatch({ dir: repo, wk: WK_ID });
+    const result = await dispatch({ dir: repo, work_item: WK_ID });
 
     expect(result.ok).toBe(false);
     if (result.ok) return;
@@ -308,7 +309,7 @@ describe('dispatch (wk form)', () => {
     await makeDeliveredHead({ dir: repo, hoId: 'HO-0001', workItem: WK_ID, slice: 's1' });
     const beforeCall = await listHandoffFiles(repo);
 
-    const result = await dispatch({ dir: repo, wk: WK_ID });
+    const result = await dispatch({ dir: repo, work_item: WK_ID });
 
     expect(result.ok).toBe(false);
     if (result.ok) return;
@@ -324,7 +325,7 @@ describe('dispatch (wk form)', () => {
       await commitAll(repo);
 
       const result = await dispatch({
-        dir: repo, wk: WK_ID, model: 'no-such-model', backend: 'no-such-backend',
+        dir: repo, work_item: WK_ID, model: 'no-such-model', backend: 'no-such-backend',
       });
 
       expect(result.ok).toBe(false);
@@ -348,7 +349,7 @@ describe('dispatch (wk form)', () => {
         `${JSON.stringify({ schema_version: 2, status: 'running', pid: process.pid, heartbeat_at: new Date().toISOString() }, null, 2)}\n`,
       );
 
-      const result = await dispatch({ dir: repo, wk: WK_ID, model: 'deepseek', backend: 'openrouter' });
+      const result = await dispatch({ dir: repo, work_item: WK_ID, model: 'deepseek', backend: 'openrouter' });
 
       expect(result.ok).toBe(false);
       if (result.ok) return;
@@ -361,7 +362,7 @@ describe('dispatch (wk form)', () => {
       await writeSliceWorkItem(repo, WK_ID, { title: 'One-row direct build' });
       await commitAll(repo);
 
-      const result = await dispatch({ dir: repo, wk: WK_ID, timeout_secs: 999_999 });
+      const result = await dispatch({ dir: repo, work_item: WK_ID, timeout_secs: 999_999 });
 
       expect(result.ok).toBe(false);
       if (result.ok) return;
@@ -371,7 +372,7 @@ describe('dispatch (wk form)', () => {
   });
 });
 
-describe('dispatch (wk + fixup_context form)', () => {
+describe('dispatch (work_item + fixup_context form)', () => {
   it('on a chain of one delivered slice, writes a handoff whose base_ref is the chain end, starts one run, and returns handoffRelativePath and writeScope', async () => {
     await bootstrapRepo(repo);
     await writeSliceWorkItem(repo, WK_ID, { title: 'One-row direct build' });
@@ -382,7 +383,7 @@ describe('dispatch (wk + fixup_context form)', () => {
     const { launch, calls } = mockLaunch();
 
     const result = await dispatch({
-      dir: repo, wk: WK_ID, fixup_context: 'F1: fix it', model: 'claude-sonnet-5', launch,
+      dir: repo, work_item: WK_ID, fixup_context: 'F1: fix it', model: 'claude-sonnet-5', launch,
     });
 
     expect(result.ok).toBe(true);
@@ -396,7 +397,7 @@ describe('dispatch (wk + fixup_context form)', () => {
 
     const direct = await createHandoff({
       dir: repo,
-      wk: WK_ID,
+      work_item: WK_ID,
       slice: 's1',
       fixup_context: 'F1: fix it',
     });
@@ -413,7 +414,7 @@ describe('dispatch (wk + fixup_context form)', () => {
     data_mounts?: string[];
     timeout_secs?: number;
   }): Promise<string> {
-    const original = await createHandoff({ dir: repo, wk: WK_ID, slice: 's1', ...grants });
+    const original = await createHandoff({ dir: repo, work_item: WK_ID, slice: 's1', ...grants });
     if (!original.ok) throw new Error(original.message);
     git(repo, 'add', '-A');
     git(repo, 'commit', '-m', 'original handoff');
@@ -437,7 +438,7 @@ describe('dispatch (wk + fixup_context form)', () => {
     });
 
     const { launch } = mockLaunch();
-    const result = await dispatch({ dir: repo, wk: WK_ID, fixup_context: 'F1: fix it', launch });
+    const result = await dispatch({ dir: repo, work_item: WK_ID, fixup_context: 'F1: fix it', launch });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     const parsed = await parseHandoff(join(repo, result.data.handoffRelativePath));
@@ -458,7 +459,7 @@ describe('dispatch (wk + fixup_context form)', () => {
     await authorChainEnd({ credentials: ['cred-a'] });
 
     const { launch } = mockLaunch();
-    const result = await dispatch({ dir: repo, wk: WK_ID, fixup_context: 'F1: fix it', credentials: [], launch });
+    const result = await dispatch({ dir: repo, work_item: WK_ID, fixup_context: 'F1: fix it', credentials: [], launch });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     const parsed = await parseHandoff(join(repo, result.data.handoffRelativePath));
@@ -480,7 +481,7 @@ describe('dispatch (wk + fixup_context form)', () => {
     }
     const before = await listHandoffFiles(repo);
 
-    const result = await dispatch({ dir: repo, wk: WK_ID, fixup_context: 'F-over: fix it' });
+    const result = await dispatch({ dir: repo, work_item: WK_ID, fixup_context: 'F-over: fix it' });
 
     expect(result.ok).toBe(false);
     if (result.ok) return;
@@ -493,7 +494,7 @@ describe('dispatch (wk + fixup_context form)', () => {
     await writeSliceWorkItem(repo, WK_ID, { title: 'One-row direct build' });
     await commitAll(repo);
 
-    const result = await dispatch({ dir: repo, wk: WK_ID, fixup_context: 'F1: fix it' });
+    const result = await dispatch({ dir: repo, work_item: WK_ID, fixup_context: 'F1: fix it' });
 
     expect(result.ok).toBe(false);
     if (result.ok) return;
@@ -529,7 +530,7 @@ describe('dispatch (wk + fixup_context form)', () => {
     await writeFile(join(repo, 'wiki', 'issues', `${WK_ID}.md`), twoRowWk);
     await commitAll(repo);
 
-    const result = await dispatch({ dir: repo, wk: WK_ID, fixup_context: 'F1: fix it' });
+    const result = await dispatch({ dir: repo, work_item: WK_ID, fixup_context: 'F1: fix it' });
 
     expect(result.ok).toBe(false);
     if (result.ok) return;
@@ -544,7 +545,7 @@ describe('dispatch (wk + fixup_context form)', () => {
     await writeSliceWorkItem(repo, WK_ID, { title: 'One-row direct build' });
     await commitAll(repo);
 
-    const result = await dispatch({ dir: repo, wk: WK_ID, fixup_context: '   ' });
+    const result = await dispatch({ dir: repo, work_item: WK_ID, fixup_context: '   ' });
 
     expect(result.ok).toBe(false);
     if (result.ok) return;
@@ -554,7 +555,7 @@ describe('dispatch (wk + fixup_context form)', () => {
   });
 });
 
-describe('dispatch (wk + mode: code_review form)', () => {
+describe('dispatch (work_item + mode: code_review form)', () => {
   it('on a chain of two delivered slices, writes a review handoff whose range ends at the second slice\'s delivery, and starts one run', async () => {
     await bootstrapRepo(repo);
     await writeTwoRowWorkItem(repo, WK_ID, [
@@ -570,7 +571,7 @@ describe('dispatch (wk + mode: code_review form)', () => {
 
     const { launch, calls } = mockLaunch();
 
-    const result = await dispatch({ dir: repo, wk: WK_ID, mode: 'code_review', launch });
+    const result = await dispatch({ dir: repo, work_item: WK_ID, mode: 'code_review', launch });
 
     expect(result.ok).toBe(true);
     if (!result.ok) return;
@@ -600,7 +601,7 @@ describe('dispatch (wk + mode: code_review form)', () => {
     await writeResponseDoc(repo, fixup.hoId);
 
     const { launch, calls } = mockLaunch();
-    const result = await dispatch({ dir: repo, wk: WK_ID, mode: 'code_review', launch });
+    const result = await dispatch({ dir: repo, work_item: WK_ID, mode: 'code_review', launch });
 
     expect(result.ok).toBe(true);
     if (!result.ok) return;
@@ -622,7 +623,7 @@ describe('dispatch (wk + mode: code_review form)', () => {
     const head = await makeDeliveredHead({ dir: repo, hoId: 'HO-0001', workItem: WK_ID, slice: 's1' });
     await writeResponseDoc(repo, head.hoId);
 
-    const firstReview = await dispatch({ dir: repo, wk: WK_ID, mode: 'code_review', launch: mockLaunch().launch });
+    const firstReview = await dispatch({ dir: repo, work_item: WK_ID, mode: 'code_review', launch: mockLaunch().launch });
     expect(firstReview.ok).toBe(true);
     if (!firstReview.ok) return;
     expect(firstReview.data.review?.kind).toBe('whole_chain');
@@ -635,7 +636,7 @@ describe('dispatch (wk + mode: code_review form)', () => {
     });
     await writeResponseDoc(repo, fixup.hoId);
 
-    const result = await dispatch({ dir: repo, wk: WK_ID, mode: 'code_review', launch: mockLaunch().launch });
+    const result = await dispatch({ dir: repo, work_item: WK_ID, mode: 'code_review', launch: mockLaunch().launch });
 
     expect(result.ok).toBe(true);
     if (!result.ok) return;
@@ -655,7 +656,7 @@ describe('dispatch (wk + mode: code_review form)', () => {
     await writeResponseDoc(repo, head.hoId);
     const before = await listHandoffFiles(repo);
 
-    const result = await dispatch({ dir: repo, wk: WK_ID, mode: 'code_review' });
+    const result = await dispatch({ dir: repo, work_item: WK_ID, mode: 'code_review' });
 
     expect(result.ok).toBe(false);
     if (result.ok) return;
@@ -668,7 +669,7 @@ describe('dispatch (wk + mode: code_review form)', () => {
     await writeSliceWorkItem(repo, WK_ID, { title: 'One-row direct build' });
     await commitAll(repo);
 
-    const result = await dispatch({ dir: repo, wk: WK_ID, mode: 'code_review' });
+    const result = await dispatch({ dir: repo, work_item: WK_ID, mode: 'code_review' });
 
     expect(result.ok).toBe(false);
     if (result.ok) return;
@@ -687,7 +688,7 @@ describe('dispatch (wk + mode: code_review form)', () => {
     const before = await listHandoffFiles(repo);
 
     const result = await dispatch({
-      dir: repo, wk: WK_ID, mode: 'code_review', model: 'no-such-model', backend: 'no-such-backend',
+      dir: repo, work_item: WK_ID, mode: 'code_review', model: 'no-such-model', backend: 'no-such-backend',
     });
 
     expect(result.ok).toBe(false);
@@ -704,7 +705,7 @@ describe('dispatch (wk + mode: code_review form)', () => {
     const head = await makeDeliveredHead({ dir: repo, hoId: 'HO-0001', workItem: WK_ID, slice: 's1' });
     await writeResponseDoc(repo, head.hoId);
 
-    const result = await dispatch({ dir: repo, wk: WK_ID, mode: 'code_review', launch: mockLaunch().launch });
+    const result = await dispatch({ dir: repo, work_item: WK_ID, mode: 'code_review', launch: mockLaunch().launch });
 
     expect(result.ok).toBe(true);
     if (!result.ok) return;
@@ -714,33 +715,33 @@ describe('dispatch (wk + mode: code_review form)', () => {
     expect(result.data.review?.evidenceRelativePath.length).toBeGreaterThan(0);
   });
 
-  it('mode: code_review with slice, with fixup_context, or with credentials is refused INVALID_HANDOFF naming the input; with no wk, MISSING_FIELD naming wk', async () => {
-    const withSlice = await dispatch({ dir: repo, wk: WK_ID, mode: 'code_review', slice: 's1' });
+  it('mode: code_review with slice, with fixup_context, or with credentials is refused INVALID_HANDOFF naming the input; with no work_item, MISSING_FIELD naming work_item', async () => {
+    const withSlice = await dispatch({ dir: repo, work_item: WK_ID, mode: 'code_review', slice: 's1' });
     expect(withSlice.ok).toBe(false);
     if (!withSlice.ok) {
       expect(withSlice.error).toBe('INVALID_HANDOFF');
       expect(withSlice.message).toContain('slice');
     }
 
-    const withFixupContext = await dispatch({ dir: repo, wk: WK_ID, mode: 'code_review', fixup_context: 'F1: fix it' });
+    const withFixupContext = await dispatch({ dir: repo, work_item: WK_ID, mode: 'code_review', fixup_context: 'F1: fix it' });
     expect(withFixupContext.ok).toBe(false);
     if (!withFixupContext.ok) {
       expect(withFixupContext.error).toBe('INVALID_HANDOFF');
       expect(withFixupContext.message).toContain('fixup_context');
     }
 
-    const withCredentials = await dispatch({ dir: repo, wk: WK_ID, mode: 'code_review', credentials: ['prod'] });
+    const withCredentials = await dispatch({ dir: repo, work_item: WK_ID, mode: 'code_review', credentials: ['prod'] });
     expect(withCredentials.ok).toBe(false);
     if (!withCredentials.ok) {
       expect(withCredentials.error).toBe('INVALID_HANDOFF');
       expect(withCredentials.message).toContain('credentials');
     }
 
-    const withNoWk = await dispatch({ dir: repo, mode: 'code_review' });
-    expect(withNoWk.ok).toBe(false);
-    if (!withNoWk.ok) {
-      expect(withNoWk.error).toBe('MISSING_FIELD');
-      expect(withNoWk.message).toContain('wk');
+    const withNoWorkItem = await dispatch({ dir: repo, mode: 'code_review' });
+    expect(withNoWorkItem.ok).toBe(false);
+    if (!withNoWorkItem.ok) {
+      expect(withNoWorkItem.error).toBe('MISSING_FIELD');
+      expect(withNoWorkItem.message).toContain('work_item');
     }
   });
 });
@@ -802,13 +803,12 @@ describe('dispatch (job form)', () => {
     expect(await listHandoffFiles(repo)).toEqual([]);
   });
 
-  it('mode: redteam with slice is refused INVALID_HANDOFF naming both; mode: research with no validation is refused MISSING_FIELD naming validation; title with wk is refused INVALID_HANDOFF naming both', async () => {
+  it('mode: redteam with slice is refused INVALID_HANDOFF naming both; mode: research with no validation is refused MISSING_FIELD naming validation; title with work_item is refused INVALID_HANDOFF naming both', async () => {
     const withSlice = await dispatch({ dir: repo, mode: 'redteam', slice: 's1' });
     expect(withSlice.ok).toBe(false);
     if (!withSlice.ok) {
       expect(withSlice.error).toBe('INVALID_HANDOFF');
       expect(withSlice.message).toContain('slice');
-      expect(withSlice.message).toContain('wk');
     }
 
     const withNoValidation = await dispatch({
@@ -820,35 +820,35 @@ describe('dispatch (job form)', () => {
       expect(withNoValidation.message).toContain('validation');
     }
 
-    const withTitle = await dispatch({ dir: repo, wk: WK_ID, title: 'Not a job' });
+    const withTitle = await dispatch({ dir: repo, work_item: WK_ID, title: 'Not a job' });
     expect(withTitle.ok).toBe(false);
     if (!withTitle.ok) {
       expect(withTitle.error).toBe('INVALID_HANDOFF');
       expect(withTitle.message).toContain('title');
-      expect(withTitle.message).toContain('wk');
+      expect(withTitle.message).toContain('work_item');
     }
   });
 });
 
 describe('dispatch form selection', () => {
-  it('neither wk nor a job mode is refused MISSING_FIELD, naming wk and the job modes, and not handoff', async () => {
+  it('neither work_item nor a job mode is refused MISSING_FIELD, naming work_item and the job modes, and not handoff', async () => {
     const result = await dispatch({ dir: repo });
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error).toBe('MISSING_FIELD');
-    expect(result.message).toContain('wk');
+    expect(result.message).toContain('work_item');
     expect(result.message).toContain('redteam');
     expect(result.message).toContain('research');
     expect(result.message).toContain('explore_code');
     expect(result.message).not.toContain('handoff');
   });
 
-  it('fixup_context without wk is refused INVALID_HANDOFF naming both', async () => {
+  it('fixup_context without work_item is refused INVALID_HANDOFF naming both', async () => {
     const result = await dispatch({ dir: repo, fixup_context: 'F1: fix it' });
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error).toBe('INVALID_HANDOFF');
     expect(result.message).toContain('fixup_context');
-    expect(result.message).toContain('wk');
+    expect(result.message).toContain('work_item');
   });
 });

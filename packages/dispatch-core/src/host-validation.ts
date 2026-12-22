@@ -819,9 +819,9 @@ export async function stageReviewEvidence(opts: {
   if (!sourceCheck.ok) return sourceCheck;
   const source = sourceCheck.data;
   const evidence = await readValidationEvidence(source);
-  if (!evidence.ok) return fail(evidence.error, `${evidence.message} Next step: run dispatch (wk and mode: code_review) again for ${implementId}.`, evidence);
+  if (!evidence.ok) return fail(evidence.error, `${evidence.message} Next step: run dispatch (work_item and mode: code_review) again for ${implementId}.`, evidence);
   if (evidence.data === null) {
-    return fail('BAD_RECORD', `Derived review has no host validation evidence at ${source}; run dispatch (wk and mode: code_review) again for ${implementId}.`);
+    return fail('BAD_RECORD', `Derived review has no host validation evidence at ${source}; run dispatch (work_item and mode: code_review) again for ${implementId}.`);
   }
   let response: string;
   const responseSource = join(opts.dir, 'wiki', 'handoffs', `${implementId}.response.md`);

@@ -247,7 +247,7 @@ describe.skipIf(!BWRAP_FUNCTIONAL).each(['tracked', 'nested-private'] as const)(
       });
       expect(staged.ok).toBe(false);
       if (staged.ok) return;
-      expect(staged.message).toContain('run dispatch (wk and mode: code_review) again');
+      expect(staged.message).toContain('run dispatch (work_item and mode: code_review) again');
     });
 
     it('refuses to stage a malformed evidence file and names the next step', async () => {
@@ -261,7 +261,7 @@ describe.skipIf(!BWRAP_FUNCTIONAL).each(['tracked', 'nested-private'] as const)(
       expect(staged.ok).toBe(false);
       if (staged.ok) return;
       expect(staged.message).toContain('Malformed validation evidence');
-      expect(staged.message).toContain(`run dispatch (wk and mode: code_review) again for ${IMPL}`);
+      expect(staged.message).toContain(`run dispatch (work_item and mode: code_review) again for ${IMPL}`);
     });
   },
 );

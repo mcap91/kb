@@ -325,7 +325,7 @@ export async function deriveReview(opts: DeriveReviewOpts): Promise<DispatchResu
       'SLICES_UNDELIVERED',
       `${stillUndelivered
         .map((entry) => `${entry.work_item} has slice row(s) not yet delivered: ${entry.undelivered.join(', ')}`)
-        .join('; ')}. A code review covers the whole work item and is derived only after its last slice delivers. Next step: build the named slice with dispatch (wk and slice). A row that will not be built is an operator decision: stop and report.`,
+        .join('; ')}. A code review covers the whole work item and is derived only after its last slice delivers. Next step: build the named slice with dispatch (work_item and slice). A row that will not be built is an operator decision: stop and report.`,
       undelivered.data,
     );
   }

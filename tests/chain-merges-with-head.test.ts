@@ -312,7 +312,7 @@ async function conflictHeadWithMain(repo: string): Promise<void> {
 }
 
 function chainInput(repo: string, overrides: Partial<CreateHandoffInput> = {}): CreateHandoffInput {
-  return { dir: repo, wk: WK, slice: 's2', ...overrides };
+  return { dir: repo, work_item: WK, slice: 's2', ...overrides };
 }
 
 describe('create-handoff: a later slice', () => {
@@ -377,7 +377,7 @@ describe('create-handoff: a fix-up', () => {
 
   function fixupInput(): CreateHandoffInput {
     return {
-      dir: repo, wk: WK, slice: 's1',
+      dir: repo, work_item: WK, slice: 's1',
       fixup_context: 'F1: fix it',
     };
   }

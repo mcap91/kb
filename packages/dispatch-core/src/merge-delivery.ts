@@ -409,7 +409,7 @@ async function checkCommitsAfterReview(
   const moved = (detail: string): DispatchResult<null> =>
     fail(
       'ADMISSION_FAILED',
-      `dispatch/${handoffId} is at ${branchSha}, but review ${review.id} was derived for ${review.sha} — the branch moved after the review was derived: ${detail}. Run dispatch with wk and mode: code_review again to derive a fresh review of the new head; an override cannot merge an unreviewed head.`,
+      `dispatch/${handoffId} is at ${branchSha}, but review ${review.id} was derived for ${review.sha} — the branch moved after the review was derived: ${detail}. Run dispatch with work_item and mode: code_review again to derive a fresh review of the new head; an override cannot merge an unreviewed head.`,
       { branchSha, reviewedSha: review.sha },
     );
   if (review.sha === branchSha) return ok(null);
@@ -465,7 +465,7 @@ async function checkMembersAfterReviewAreFixups(
     if ((member.handoff.fixup_context ?? '').trim() !== '') continue;
     return fail(
       'ADMISSION_FAILED',
-      `${member.commitSha} (${member.hoId}) is a new slice, not a fix-up — it carries no fixup_context, so review ${review.id} (reviewed_sha ${review.sha}) never saw this delivery. Run dispatch with wk and mode: code_review again — it derives a review of the head handoff, which becomes the governing review. An override cannot merge it.`,
+      `${member.commitSha} (${member.hoId}) is a new slice, not a fix-up — it carries no fixup_context, so review ${review.id} (reviewed_sha ${review.sha}) never saw this delivery. Run dispatch with work_item and mode: code_review again — it derives a review of the head handoff, which becomes the governing review. An override cannot merge it.`,
       { commitSha: member.commitSha, hoId: member.hoId, reviewId: review.id, reviewedSha: review.sha },
     );
   }
@@ -1060,12 +1060,12 @@ async function judgeFindings(
     if (fixes.length === 0) continue;
     const names = fixes.map((f) => `${review.id}/${f.id}`).join(', ');
     if (review.sha === undefined) {
-      problems.push(`${names} judged fix, but review ${review.id} carries no reviewed_sha stamp, so no delivery can be shown to follow it; dispatch with wk and mode: code_review to start a new review of the chain, then judge this finding dismiss, naming that review in the reason`);
+      problems.push(`${names} judged fix, but review ${review.id} carries no reviewed_sha stamp, so no delivery can be shown to follow it; dispatch with work_item and mode: code_review to start a new review of the chain, then judge this finding dismiss, naming that review in the reason`);
       continue;
     }
     const notOnBranch = (): void => {
       problems.push(
-        `${names} judged fix, but review ${review.id} reviewed ${review.sha}, which is not part of ${branchName} (the branch was reset or delivered again), so no delivery can be shown to follow it; dispatch with wk and mode: code_review to start a new review of the chain, then judge this finding dismiss, naming that review in the reason`,
+        `${names} judged fix, but review ${review.id} reviewed ${review.sha}, which is not part of ${branchName} (the branch was reset or delivered again), so no delivery can be shown to follow it; dispatch with work_item and mode: code_review to start a new review of the chain, then judge this finding dismiss, naming that review in the reason`,
       );
     };
     const known = await commitExists(dir, review.sha);
@@ -1309,7 +1309,7 @@ export async function mergeDelivery(opts: MergeDeliveryOpts): Promise<DispatchRe
     const unfinished = chainReviews.map((r) => `${r.handoff.id} (${r.state})`).join(', ');
     return fail(
       'ADMISSION_FAILED',
-      `No finished code_review of ${[...chainBranches].join(' or ')}: ${unfinished}. Next step: run dispatch with wk and mode: code_review to derive a review and start it.`,
+      `No finished code_review of ${[...chainBranches].join(' or ')}: ${unfinished}. Next step: run dispatch with work_item and mode: code_review to derive a review and start it.`,
     );
   }
   const reviewId = reviewHandoff.id;
@@ -1347,7 +1347,7 @@ export async function mergeDelivery(opts: MergeDeliveryOpts): Promise<DispatchRe
       'SLICES_UNDELIVERED',
       `${stillUndelivered
         .map((entry) => `${entry.work_item} has slice row(s) not yet delivered: ${entry.undelivered.join(', ')}`)
-        .join('; ')}. A chain merges once with every slice of its work item in it. Next step: build the row with dispatch (wk and slice). A row that will not be built is an operator decision: stop and report.`,
+        .join('; ')}. A chain merges once with every slice of its work item in it. Next step: build the row with dispatch (work_item and slice). A row that will not be built is an operator decision: stop and report.`,
       undelivered.data,
     );
   }

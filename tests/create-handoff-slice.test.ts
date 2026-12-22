@@ -1,5 +1,5 @@
 /**
- * createHandoff with `wk` + `slice`: the handoff is generated from a work
+ * createHandoff with `work_item` + `slice`: the handoff is generated from a work
  * item's `## Slices` row and body instead of retyped options. The explicit
  * options path is covered by create-handoff-validation.test.ts and the
  * stamping tests, which stay unedited.
@@ -126,7 +126,7 @@ describe('createHandoff from a slice row', () => {
   }
 
   function input(overrides: Partial<CreateHandoffInput> = {}): CreateHandoffInput {
-    return { dir: repo, wk: WK_ID, slice: 's1', ...overrides };
+    return { dir: repo, work_item: WK_ID, slice: 's1', ...overrides };
   }
 
   beforeEach(async () => {
@@ -354,15 +354,15 @@ describe('createHandoff from a slice row', () => {
 
   it('refuses a work item file that does not exist', async () => {
     await setup(wkText(TWO_SLICES));
-    const created = await createHandoff(input({ wk: 'WK-9999' }));
+    const created = await createHandoff(input({ work_item: 'WK-9999' }));
     expect(created.ok).toBe(false);
     if (created.ok) return;
     expect(created.error).toBe('FILE_NOT_FOUND');
   });
 
-  it('refuses wk without slice and slice without wk', async () => {
+  it('refuses work_item without slice and slice without work_item', async () => {
     await setup(wkText(TWO_SLICES));
-    for (const partial of [{ slice: undefined }, { wk: undefined }]) {
+    for (const partial of [{ slice: undefined }, { work_item: undefined }]) {
       const created = await createHandoff(input(partial));
       expect(created.ok).toBe(false);
       if (created.ok) continue;
@@ -452,20 +452,6 @@ describe('createHandoff from a slice row', () => {
     }
   });
 
-  // Why: wk decides the record written; a different work_item would be dropped without a word.
-  it('refuses work_item that differs from wk, and accepts an equal one', async () => {
-    await setup(wkText(TWO_SLICES));
-    const differs = await createHandoff(input({ work_item: 'WK-0001' }));
-    expect(differs.ok).toBe(false);
-    if (!differs.ok) {
-      expect(differs.error).toBe('INVALID_HANDOFF');
-      expect(differs.message).toContain('WK-0001');
-      expect(differs.message).toContain(WK_ID);
-    }
-    const same = await createHandoff(input({ work_item: WK_ID }));
-    expect(same.ok).toBe(true);
-  });
-
   it('refuses a work item with no Acceptance criteria section', async () => {
     await setup(wkText(ONE_ROW_TABLE, { acceptance: null }));
     const created = await createHandoff(input());
@@ -493,14 +479,14 @@ describe('createHandoff from a slice row', () => {
     expect(created.message).toContain(`wiki/issues/${WK_ID}.md`);
   });
 
-  it('refuses a wk that is not WK-NNNN', async () => {
+  it('refuses a work_item that is not WK-NNNN', async () => {
     await setup(wkText(TWO_SLICES));
-    for (const wk of ['WK-12', 'wk-0001', '../WK-9213']) {
-      const created = await createHandoff(input({ wk }));
+    for (const workItem of ['WK-12', 'wk-0001', '../WK-9213']) {
+      const created = await createHandoff(input({ work_item: workItem }));
       expect(created.ok).toBe(false);
       if (created.ok) continue;
       expect(created.error).toBe('MISSING_FIELD');
-      expect(created.message).toContain(wk);
+      expect(created.message).toContain(workItem);
     }
   });
 
@@ -576,7 +562,7 @@ describe('createHandoff from a slice row — fix-up and drift', () => {
 
   /** Authors and commits the original handoff a fix-up's base_ref names (the first call in a fresh repo claims HO-0001). */
   async function authorOriginalHandoff(overrides: Partial<CreateHandoffInput> = {}): Promise<string> {
-    const created = await createHandoff({ dir: repo, wk: WK_ID, slice: 's1', ...overrides });
+    const created = await createHandoff({ dir: repo, work_item: WK_ID, slice: 's1', ...overrides });
     if (!created.ok) throw new Error(created.message);
     git(repo, 'add', '-A');
     git(repo, 'commit', '-m', 'original handoff');
@@ -616,11 +602,11 @@ describe('createHandoff from a slice row — fix-up and drift', () => {
     await rm(repo, { recursive: true, force: true });
   });
 
-  it('finds the chain end itself and takes fixup_context alongside wk and slice', async () => {
+  it('finds the chain end itself and takes fixup_context alongside work_item and slice', async () => {
     await authorOriginalHandoff();
     cutUnmergedDeliveryBranch('HO-0001');
     const created = await createHandoff({
-      dir: repo, wk: WK_ID, slice: 's1',
+      dir: repo, work_item: WK_ID, slice: 's1',
       fixup_context: 'Finding 1:\n- "x" fails',
     });
     if (!created.ok) throw new Error(created.message);
@@ -639,7 +625,7 @@ describe('createHandoff from a slice row — fix-up and drift', () => {
     await authorOriginalHandoff();
     cutUnmergedDeliveryBranch('HO-0001');
     const created = await createHandoff({
-      dir: repo, wk: WK_ID, slice: 's1',
+      dir: repo, work_item: WK_ID, slice: 's1',
       fixup_context: 'F1: the parser drops digits',
     });
     if (!created.ok) throw new Error(created.message);
@@ -672,7 +658,7 @@ describe('createHandoff from a slice row — fix-up and drift', () => {
   // A bare `dispatch/HO-0001` branch with no handoff file is no longer a valid
   // base_ref for a non-fixup slice call; drop base_ref so both calls build the first slice fresh.
   it('writes the same objective and acceptance as a first build when fixup_context is blank', async () => {
-    const base = { dir: repo, wk: WK_ID, slice: 's1' };
+    const base = { dir: repo, work_item: WK_ID, slice: 's1' };
     const plain = await createHandoff(base);
     const blank = await createHandoff({ ...base, fixup_context: ' \n ' });
     if (!plain.ok || !blank.ok) throw new Error('create failed');
@@ -697,7 +683,7 @@ describe('createHandoff from a slice row — fix-up and drift', () => {
     });
     cutUnmergedDeliveryBranch(originalId);
     const created = await createHandoff({
-      dir: repo, wk: WK_ID, slice: 's1',
+      dir: repo, work_item: WK_ID, slice: 's1',
       fixup_context: 'F1: fix it',
     });
     if (!created.ok) throw new Error(created.message);
@@ -726,7 +712,7 @@ describe('createHandoff from a slice row — fix-up and drift', () => {
     });
     cutUnmergedDeliveryBranch(originalId);
     const created = await createHandoff({
-      dir: repo, wk: WK_ID, slice: 's1',
+      dir: repo, work_item: WK_ID, slice: 's1',
       fixup_context: 'F1: fix it',
       vars: ['OTHER=1'],
     });
@@ -757,7 +743,7 @@ describe('createHandoff from a slice row — fix-up and drift', () => {
     });
     cutUnmergedDeliveryBranch(originalId);
     const created = await createHandoff({
-      dir: repo, wk: WK_ID, slice: 's1',
+      dir: repo, work_item: WK_ID, slice: 's1',
       fixup_context: 'F1: fix it',
       runtime_envs: [],
     });
@@ -779,7 +765,7 @@ describe('createHandoff from a slice row — fix-up and drift', () => {
     const originalId = await authorOriginalHandoff();
     cutUnmergedDeliveryBranch(originalId);
     const created = await createHandoff({
-      dir: repo, wk: WK_ID, slice: 's1',
+      dir: repo, work_item: WK_ID, slice: 's1',
       fixup_context: 'F1: fix it',
     });
     if (!created.ok) throw new Error(created.message);
@@ -800,7 +786,7 @@ describe('createHandoff from a slice row — fix-up and drift', () => {
   it('refuses a fix-up when the work item has no unmerged delivery, writing no HO file', async () => {
     const before = await readdir(join(repo, 'wiki', 'handoffs'));
     const created = await createHandoff({
-      dir: repo, wk: WK_ID, slice: 's1', fixup_context: 'F1: the parser drops digits',
+      dir: repo, work_item: WK_ID, slice: 's1', fixup_context: 'F1: the parser drops digits',
     });
     expect(created.ok).toBe(false);
     if (created.ok) return;
@@ -810,7 +796,7 @@ describe('createHandoff from a slice row — fix-up and drift', () => {
   });
 
   it('admission refuses BASE_DRIFT when the slice row changes after the handoff was generated', async () => {
-    const created = await createHandoff({ dir: repo, wk: WK_ID, slice: 's1' });
+    const created = await createHandoff({ dir: repo, work_item: WK_ID, slice: 's1' });
     if (!created.ok) throw new Error(created.message);
     git(repo, 'add', '-A');
     git(repo, 'commit', '-m', 'handoff');
@@ -951,7 +937,7 @@ describe('createHandoff chains a slice on the work item\'s last delivery', () =>
   });
 
   function chainInput(overrides: Partial<CreateHandoffInput> = {}): CreateHandoffInput {
-    return { dir: repo, wk: CHAIN_WK, slice: 's1', ...overrides };
+    return { dir: repo, work_item: CHAIN_WK, slice: 's1', ...overrides };
   }
 
   it('the first slice gets no base_ref', async () => {
@@ -985,7 +971,7 @@ describe('createHandoff chains a slice on the work item\'s last delivery', () =>
 
   it('a depends_on cycle refuses SLICE_NOT_READY', async () => {
     await setupChainRepo(CYCLE_WK, CYCLE_SLICES);
-    const created = await createHandoff({ dir: repo, wk: CYCLE_WK, slice: 's1' });
+    const created = await createHandoff({ dir: repo, work_item: CYCLE_WK, slice: 's1' });
     expect(created.ok).toBe(false);
     if (created.ok) return;
     expect(created.error).toBe('SLICE_NOT_READY');
@@ -1084,7 +1070,7 @@ describe('createHandoff chains a slice on the work item\'s last delivery', () =>
     await setupChainRepo(CHAIN_WK, CHAIN_SLICES);
     const head = await makeDeliveredHead({ dir: repo, hoId: 'HO-0001', workItem: CHAIN_WK, slice: 's1', storedEvidence: 'fail' });
     const fixup = await createHandoff({
-      dir: repo, wk: CHAIN_WK, slice: 's1',
+      dir: repo, work_item: CHAIN_WK, slice: 's1',
       fixup_context: 'F1: fix the red test',
     });
     expect(fixup.ok).toBe(true);
@@ -1104,7 +1090,7 @@ describe('createHandoff chains a slice on the work item\'s last delivery', () =>
       handoffExtra: { fixup_context: 'F1: fix it' },
     });
     const fixup = await createHandoff({
-      dir: repo, wk: CHAIN_WK, slice: 's1',
+      dir: repo, work_item: CHAIN_WK, slice: 's1',
       fixup_context: 'F2: fix it again',
     });
     expect(fixup.ok).toBe(true);
@@ -1118,13 +1104,13 @@ describe('createHandoff chains a slice on the work item\'s last delivery', () =>
   // A fix-up repairs the last unmerged delivery; with none, it is an operator decision.
   it('a fix-up when the work item has no unmerged delivery refuses INVALID_HANDOFF', async () => {
     await setupChainRepo(CHAIN_WK, CHAIN_SLICES);
-    const original = await createHandoff({ dir: repo, wk: CHAIN_WK, slice: 's1' });
+    const original = await createHandoff({ dir: repo, work_item: CHAIN_WK, slice: 's1' });
     if (!original.ok) throw new Error(original.message);
     git(repo, 'add', '-A');
     git(repo, 'commit', '-m', 'original handoff, no delivery branch');
 
     const fixup = await createHandoff({
-      dir: repo, wk: CHAIN_WK, slice: 's1', fixup_context: 'F1: fix it',
+      dir: repo, work_item: CHAIN_WK, slice: 's1', fixup_context: 'F1: fix it',
     });
     expect(fixup.ok).toBe(false);
     if (fixup.ok) return;
@@ -1151,7 +1137,7 @@ describe('createHandoff chains a slice on the work item\'s last delivery', () =>
       await setupChainRepo(CHAIN_WK, CHAIN_SLICES);
       const head = await buildChainWithFixups(MAX_FIXUPS_PER_CHAIN - 1);
       const fixup = await createHandoff({
-        dir: repo, wk: CHAIN_WK, slice: 's1',
+        dir: repo, work_item: CHAIN_WK, slice: 's1',
         fixup_context: 'F-last: fix it',
       });
       expect(fixup.ok).toBe(true);
@@ -1163,7 +1149,7 @@ describe('createHandoff chains a slice on the work item\'s last delivery', () =>
       const before = await readdir(join(repo, 'wiki', 'handoffs'));
 
       const fixup = await createHandoff({
-        dir: repo, wk: CHAIN_WK, slice: 's1',
+        dir: repo, work_item: CHAIN_WK, slice: 's1',
         fixup_context: 'F-over: fix it',
       });
       expect(fixup.ok).toBe(false);

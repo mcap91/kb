@@ -65,7 +65,7 @@ async function isMergedIntoHead(dir: string, sha: string): Promise<DispatchResul
 
 /**
  * Every other unmerged `dispatch/HO-NNNN` branch (excluding `excludeHoId`) whose handoff
- * parses, is `mode: implement`, and names `wk` as its `work_item`, that contains `sha` —
+ * parses, is `mode: implement`, and names `workItem` as its `work_item`, that contains `sha` —
  * i.e. abandoning `excludeHoId`'s branch first would still leave `sha` reachable from one
  * of these. The chain end, when a true chain exists, is always among them (ancestry is
  * transitive), satisfying the "name the chain end among them" requirement without a
@@ -73,7 +73,7 @@ async function isMergedIntoHead(dir: string, sha: string): Promise<DispatchResul
  */
 async function findContainingChainBranches(
   dir: string,
-  wk: string,
+  workItem: string,
   excludeHoId: string,
   sha: string,
 ): Promise<DispatchResult<string[]>> {
@@ -101,7 +101,7 @@ async function findContainingChainBranches(
     const parsed = await parseHandoff(join(dir, 'wiki', 'handoffs', `${hoId}.md`));
     if (!parsed.ok) continue;
     if (parsed.data.mode !== 'implement') continue;
-    if (parsed.data.work_item !== wk) continue;
+    if (parsed.data.work_item !== workItem) continue;
 
     try {
       await execFile('git', ['merge-base', '--is-ancestor', sha, otherSha], { cwd: dir });
