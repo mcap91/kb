@@ -122,5 +122,6 @@ Tests in `tests/wiki-dashboard.test.ts` read the `data-` attributes and the text
 or class names, so a change of look needs no test change. After a change, run
 `npm run wiki -- generate --dir <repo>` and reload the page.
 
-A running kb wiki MCP server keeps the code it loaded at start. Until each client session reconnects it
-(`/mcp` in Claude Code, or a new session), its `generate` writes the old pages over the new ones.
+A running kb wiki MCP server keeps the code it loaded at start; after a change to the page code it
+refuses `generate` with `SERVER_STALE` until its client session reconnects it (`/mcp` in Claude Code, or a
+new session); `npm run wiki -- generate --dir <repo>` writes the new pages meanwhile.
