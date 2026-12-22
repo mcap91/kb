@@ -37,7 +37,7 @@ Filename: `WK-NNNN.md`
 | `origin` | object | Origin metadata |
 | `migration` | object | Migration metadata |
 | `repo_paths` | string[] | Repo-relative file paths |
-| `docs` | string[] | Related doc paths |
+| `docs` | string[] | Doc paths a handoff written for this work item, and a seat's reading-list call, carry in `read_first`; names only docs present at the work item's base that a builder reads -- a doc the work item itself creates is not listed |
 | `external_links` | string[] | External URLs |
 | `links` | string[] | General link references |
 | `depends_on` | string[] | IDs this item depends on |

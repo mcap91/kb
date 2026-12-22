@@ -151,7 +151,7 @@ describe('createHandoff from a slice row', () => {
       work_item: WK_ID,
       slice: 's2',
       write_scope: ['src/other.ts'],
-      read_first: ['src/other.ts', `wiki/issues/${WK_ID}.md`],
+      read_first: ['src/other.ts', `wiki/issues/${WK_ID}.md`, 'docs/engineering_guidelines.md'],
       validation: ['npm run typecheck'],
       acceptance: S2_ITEMS,
     });
@@ -314,7 +314,7 @@ describe('createHandoff from a slice row', () => {
     if (!created.ok) throw new Error(created.message);
     const parsed = await parseHandoff(created.data.handoffPath);
     if (!parsed.ok) throw new Error(parsed.message);
-    expect(parsed.data.read_first).toEqual(['src/existing.ts', `wiki/issues/${WK_ID}.md`]);
+    expect(parsed.data.read_first).toEqual(['src/existing.ts', `wiki/issues/${WK_ID}.md`, 'docs/engineering_guidelines.md']);
     expect(parsed.data.write_scope).toContain('src/brand-new.ts');
   });
 
@@ -520,7 +520,7 @@ describe('createHandoff from a slice row', () => {
     const parsed = await parseHandoff(dirRow.data.handoffPath);
     if (!parsed.ok) throw new Error(parsed.message);
     expect(parsed.data.write_scope).toEqual(['src/']);
-    expect(parsed.data.read_first).toEqual(['src/', `wiki/issues/${WK_ID}.md`]);
+    expect(parsed.data.read_first).toEqual(['src/', `wiki/issues/${WK_ID}.md`, 'docs/engineering_guidelines.md']);
 
     await rm(repo, { recursive: true, force: true });
     repo = await mkdtemp(join(tmpdir(), 'kb-slice-handoff-'));
@@ -567,7 +567,7 @@ describe('createHandoff from a slice row', () => {
     const parsed = await parseHandoff(created.data.handoffPath);
     if (!parsed.ok) throw new Error(parsed.message);
     expect(parsed.data.base_ref).toBe('dispatch/HO-0001');
-    expect(parsed.data.read_first).toEqual(['src/other.ts', 'src/on-branch.ts', `wiki/issues/${WK_ID}.md`]);
+    expect(parsed.data.read_first).toEqual(['src/other.ts', 'src/on-branch.ts', `wiki/issues/${WK_ID}.md`, 'docs/engineering_guidelines.md']);
   });
 });
 

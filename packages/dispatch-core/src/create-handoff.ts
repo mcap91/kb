@@ -13,6 +13,7 @@ import { FIXUP_FINDINGS_HEADING } from './assemble.js';
 import { checkWriteScopeEntryShape, readFirstEntryExists } from './admission.js';
 import { checkWriteScopeEntryKind } from './write-scope-chain.js';
 import { parseHandoff } from './ho.js';
+import { buildReadingList } from './reading-list.js';
 import { allFailedStepsTimedOut, evidenceForDelivery, readValidationEvidence, validationEvidencePath, type ValidationEvidence } from './host-validation.js';
 import { loadValidationRegistry } from './repo-config.js';
 import { findWorkItemChainHead, latestDeliveredRun, mergedSliceDeliveries, refuseConflictsWithHead, sliceChainState, walkChain, MAX_FIXUPS_PER_CHAIN, type WorkItemChainHead } from './work-item-chain.js';
@@ -610,7 +611,21 @@ export async function createHandoff(
     ? await resolveSliceOpts(input, targetDir)
     : requireExplicitFields(input);
   if (!resolved.ok) return resolved;
-  const opts = resolved.data;
+  let opts = resolved.data;
+
+  // Every handoff dispatch writes carries kb's default standing doc, the
+  // repository's standing docs for its kind, and its work item's docs -- after its own
+  // first entries, which is exactly opts.read_first at this point on every path (the
+  // slice row's existing files + the work item path; the caller's own read_first on a job).
+  const readingList = await buildReadingList({
+    dir: targetDir,
+    kind: opts.mode,
+    work_item: opts.work_item,
+    base_ref: opts.base_ref ?? null,
+    already: opts.read_first ?? [],
+  });
+  if (!readingList.ok) return readingList;
+  opts = { ...opts, read_first: [...(opts.read_first ?? []), ...readingList.data.entries] };
 
   const timeoutCheck = checkTimeoutSecs(opts.timeout_secs);
   if (!timeoutCheck.ok) return timeoutCheck;

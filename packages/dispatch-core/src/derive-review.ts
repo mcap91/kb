@@ -19,10 +19,11 @@
  * the review mode instead of copied (the implement envelope exceeds what
  * `code_review` may declare); the implement's `export_mounts` become
  * read-only `data_mounts` entries; `validation` is one fixed host-evidence
- * sentence (DEC-0047); `read_first` is the implement's list plus `AGENTS.md`,
- * filtered through admission's shared existence predicate
- * (`readFirstEntryExists`). A derived review carries no `subject`,
- * `allowed_agents`, `area` or `initiative` line.
+ * sentence (DEC-0047); `read_first` is the implement's list, filtered through
+ * admission's shared existence predicate (`readFirstEntryExists`), unioned
+ * with reading-list.ts's list for the review's kind and work item. A
+ * derived review carries no `subject`, `allowed_agents`, `area` or
+ * `initiative` line.
  *
  * WK-0270 Slice 2 (Specification 1, 2, 5, and the multi-member half of 4):
  * the chain is walked as `HEAD..dispatch/<handoff_id>` in the mother
@@ -35,6 +36,13 @@
  * first, each prefixed `[HO-XXXX]`; `read_first` is now fed every member's
  * list, head first then older members, through the same `buildFilteredReadFirst`
  * from Slice 1.
+ *
+ * `buildFilteredReadFirst`'s union no longer adds a hard-coded
+ * rules list of its own. Reading-list.ts's `buildReadingList` runs after it,
+ * `already` set to its filtered result, in `'report'` mode: a reading-list
+ * entry missing at the delivery branch is left out and named in
+ * `droppedReadFirst`, never refused -- the chain under review may itself
+ * delete or move a listed doc.
  */
 import { execFile as execFileCb } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
@@ -48,6 +56,7 @@ import { hostPathRoots, redactHostPaths } from './commit-artifacts.js';
 import { commitExists, readFinishedChainReviews } from './chain-reviews.js';
 import { parseHandoff } from './ho.js';
 import { renderHandoff } from './create-handoff.js';
+import { buildReadingList } from './reading-list.js';
 import type { CreateHandoffOpts } from './types.js';
 import type { DispatchResult } from './errors.js';
 import { ok, fail } from './errors.js';
@@ -198,27 +207,22 @@ const REVIEW_VALIDATION = [
 ];
 
 /**
- * Every derived review's read_first carries the rules file (`AGENTS.md`). The engineering
- * rules themselves live in `docs/engineering_guidelines.md` (synced only when the planning
- * layer is active); it rides the same existence filter, so a repo without it never carries a
- * dangling entry.
- */
-const RULES_READ_FIRST_ENTRIES = ['AGENTS.md', 'docs/engineering_guidelines.md'];
-
-/**
  * Union of every member's `read_first` (head first, oldest-to-newest after
- * it — Slice 1 passes a single list) plus `RULES_READ_FIRST_ENTRIES`, deduplicated, then
- * filtered through admission's shared `readFirstEntryExists` predicate so the
- * derived review never carries an entry admission would refuse. Takes a list
- * of member lists so Slice 2's chain walk can feed it several members'
- * `read_first` arrays without rewriting this function.
+ * it — Slice 1 passes a single list), deduplicated, then filtered through
+ * admission's shared `readFirstEntryExists` predicate so the derived review
+ * never carries an entry admission would refuse. Takes a list of member
+ * lists so Slice 2's chain walk can feed it several members' `read_first`
+ * arrays without rewriting this function. kb's default, the repository's
+ * `code_review` standing docs and the work item's `docs` are added by the
+ * caller afterward, through reading-list.ts's `buildReadingList`
+ * -- not part of this union.
  */
 async function buildFilteredReadFirst(
   memberReadFirstLists: readonly string[][],
   baseRef: string,
   repoRootResolved: string,
 ): Promise<{ readFirst: string[]; dropped: string[] }> {
-  const union = [...new Set([...memberReadFirstLists.flat(), ...RULES_READ_FIRST_ENTRIES])];
+  const union = [...new Set(memberReadFirstLists.flat())];
   const readFirst: string[] = [];
   const dropped: string[] = [];
   for (const entry of union) {
@@ -374,11 +378,27 @@ export async function deriveReview(opts: DeriveReviewOpts): Promise<DispatchResu
   const evidenceRelativePath = relative(targetDir, evidencePath.data);
 
   // WK-0270 Specification 4: union of every member's read_first (head first, then older members).
-  const { readFirst, dropped } = await buildFilteredReadFirst(
+  const { readFirst: memberReadFirst, dropped: memberDropped } = await buildFilteredReadFirst(
     reviewMembersNewestFirst.map((m) => m.handoff.read_first),
     deliveryBranch,
     targetDir,
   );
+
+  // kb's default, the repository's code_review standing docs and the work item's
+  // docs, after the member union above -- 'report' mode: a missing standing/docs entry is left
+  // out and named in droppedReadFirst rather than refusing, since the chain under review may
+  // itself delete or move a listed doc; kb's default missing is left out and never reported.
+  const readingList = await buildReadingList({
+    dir: targetDir,
+    kind: 'code_review',
+    work_item: implement.work_item,
+    base_ref: deliveryBranch,
+    already: memberReadFirst,
+    onMissing: 'report',
+  });
+  if (!readingList.ok) return readingList;
+  const readFirst = [...memberReadFirst, ...readingList.data.entries];
+  const dropped = [...memberDropped, ...readingList.data.dropped];
 
   // WK-0270 Specification 5: union of every member's acceptance, oldest first, each prefixed [HO-XXXX].
   const acceptance = reviewMembersOldestFirst.flatMap((m) => m.handoff.acceptance.map((c) => `[${m.hoId}] ${c}`));

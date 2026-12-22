@@ -5,8 +5,8 @@
  * delivered run with a delivery branch and records host validation evidence
  * (no registry here, so the host runs nothing). WK-0270 Slice 1: `validation`
  * is a fixed host-evidence sentence (never the implement's validation text);
- * `read_first` is the implement's list plus `AGENTS.md`, filtered through
- * admission's shared existence predicate against the delivery branch tree;
+ * `read_first` is the implement's list, filtered through admission's shared
+ * existence predicate against the delivery branch tree;
  * `work_item` is copied; `runtime_envs`/`web`/
  * `export_mounts` are set by the review mode, never copied, with the
  * implement's `export_mounts` appended to `data_mounts` read-only. WK-0270
@@ -252,10 +252,11 @@ describe('deriveReview — WK-0132 Slice 2', () => {
       expect(review.validation[0]).toContain('Host Validation Evidence');
       expect(review.validation.join(' ')).not.toContain('npm test -- slugify');
       expect(review.work_item).toBe('WK-0132');
-      // WK-0270 Specification 4: read_first is the implement's list plus AGENTS.md, filtered
+      // WK-0270 Specification 4: read_first is the implement's list, filtered
       // through admission's shared existence predicate (was the implement's list copied as-is);
-      // bootstrap() writes AGENTS.md into the fixture repo root, so it survives the filter here.
-      expect(review.read_first).toEqual(['README.md', 'wiki/issues/WK-0132.md', 'AGENTS.md', 'docs/engineering_guidelines.md']);
+      // bootstrap() writes docs/engineering_guidelines.md into the fixture repo root (a dispatch
+      // repo implies the planning layer), so the implement's own read_first already carries it.
+      expect(review.read_first).toEqual(['README.md', 'wiki/issues/WK-0132.md', 'docs/engineering_guidelines.md']);
       expect(review.title).toBe('Code review: Add a slugify utility');
 
       // WK-0270 Specification 2 (new): Objective and Expected Output are fixed sentences from
@@ -412,12 +413,12 @@ describe('deriveReview — WK-0132 Slice 2', () => {
     });
   });
 
-  describe('read_first union with AGENTS.md and the shared existence predicate (WK-0270 Specification 4)', () => {
-    it('keeps AGENTS.md when the delivery branch has it, drops a deleted implement read_first entry, and reports the drop', async () => {
+  describe('read_first union and the shared existence predicate (WK-0270 Specification 4)', () => {
+    it('drops a deleted implement read_first entry and reports the drop', async () => {
       await writeFile(join(tempDir, 'AGENTS.md'), '# rules\n', 'utf-8');
       await writeFile(join(tempDir, 'deleted-on-branch.md'), 'gone soon\n', 'utf-8');
       execFileSync('git', ['add', '-A'], { cwd: tempDir });
-      execFileSync('git', ['commit', '-m', 'add AGENTS.md and a file the implement deletes'], { cwd: tempDir });
+      execFileSync('git', ['commit', '-m', 'add AGENTS.md and a file the implement deletes'], { cwd: tempDir }); // AGENTS.md is incidental fixture noise now; the file the implement deletes is the point
 
       const created = await createFixtureHandoff(
         baseImplementOpts({ dir: tempDir, read_first: ['README.md', 'deleted-on-branch.md'] }),
@@ -452,17 +453,18 @@ describe('deriveReview — WK-0132 Slice 2', () => {
       const parsed = await parseHandoff(result.data.reviewPath);
       expect(parsed.ok).toBe(true);
       if (!parsed.ok) return;
-      expect(parsed.data.read_first).toEqual(['README.md', 'wiki/issues/WK-0132.md', 'AGENTS.md', 'docs/engineering_guidelines.md']);
+      expect(parsed.data.read_first).toEqual(['README.md', 'wiki/issues/WK-0132.md', 'docs/engineering_guidelines.md']);
 
       const admitted = await checkAdmission(parsed.data, tempDir);
       expect(admitted.ok).toBe(true);
     });
 
-    // The engineering rules doc rides the same union and existence filter as AGENTS.md
-    // (setupBootstrappedRepo's bootstrap() already writes it alongside AGENTS.md, since a
-    // dispatch repo implies the planning layer); deleting it before delivery shows the filter
-    // drops it like any other missing read_first entry, next to AGENTS.md.
-    it('drops docs/engineering_guidelines.md from read_first when the delivery branch does not have it', async () => {
+    // kb's default (docs/engineering_guidelines.md) is not a chain member's own read_first entry:
+    // setupBootstrappedRepo's bootstrap() writes it (a dispatch repo implies the planning layer),
+    // but deleting it before any handoff is authored means neither the implement nor the review
+    // ever lists it -- left out silently, never refused, never reported, the same rule a
+    // repository with no reading.json standing doc for the kind gets.
+    it('leaves kb\'s default out of read_first and droppedReadFirst, with no refusal, when the repository has no docs/engineering_guidelines.md', async () => {
       execFileSync('git', ['rm', '-q', 'docs/engineering_guidelines.md'], { cwd: tempDir });
       execFileSync('git', ['commit', '-q', '-m', 'remove the engineering guidelines doc'], { cwd: tempDir });
 
@@ -474,19 +476,65 @@ describe('deriveReview — WK-0132 Slice 2', () => {
       expect(result.ok).toBe(true);
       if (!result.ok) return;
 
-      expect(result.data.droppedReadFirst).toContain('docs/engineering_guidelines.md');
+      expect(result.data.droppedReadFirst).not.toContain('docs/engineering_guidelines.md');
 
       const parsed = await parseHandoff(result.data.reviewPath);
       expect(parsed.ok).toBe(true);
       if (!parsed.ok) return;
-      expect(parsed.data.read_first).toEqual(['README.md', 'wiki/issues/WK-0132.md', 'AGENTS.md']);
+      expect(parsed.data.read_first).not.toContain('docs/engineering_guidelines.md');
+      expect(parsed.data.read_first).toEqual(['README.md', 'wiki/issues/WK-0132.md']);
+    });
+
+    // A docs entry the chain deletes on its own delivery branch is left out and
+    // reported, like a chain member's own read_first entry is -- never refused, since the chain
+    // under review may itself delete or move a listed doc.
+    it('leaves a work item docs entry the chain deleted out of read_first, reported in droppedReadFirst, not refused', async () => {
+      await mkdir(join(tempDir, 'docs'), { recursive: true });
+      await writeFile(join(tempDir, 'docs', 'deleted-on-branch.md'), 'gone soon\n', 'utf-8');
+      execFileSync('git', ['add', '-A'], { cwd: tempDir });
+      execFileSync('git', ['commit', '-m', 'add a doc the implement deletes'], { cwd: tempDir });
+
+      const created = await createFixtureHandoff(baseImplementOpts({ dir: tempDir }));
+      if (!created.ok) throw new Error(created.message);
+      const wkPath = join(tempDir, 'wiki', 'issues', 'WK-0132.md');
+      const wkText = await readFile(wkPath, 'utf-8');
+      await writeFile(wkPath, wkText.replace(/^---\n/, '---\ndocs: [docs/deleted-on-branch.md]\n'), 'utf-8');
+      execFileSync('git', ['add', '-A'], { cwd: tempDir });
+      execFileSync('git', ['commit', '-m', 'add a docs field'], { cwd: tempDir });
+      await writeResponseDoc(tempDir, created.data.handoffId);
+
+      const branch = `dispatch/${created.data.handoffId}`;
+      execFileSync('git', ['checkout', '-q', '-b', branch], { cwd: tempDir });
+      execFileSync('git', ['rm', '-q', 'docs/deleted-on-branch.md'], { cwd: tempDir });
+      execFileSync('git', ['commit', '-q', '-m', `dispatch: ${created.data.handoffId}`], { cwd: tempDir });
+      execFileSync('git', ['checkout', '-q', '-'], { cwd: tempDir });
+
+      await writeRunState(join(tempDir, '.agent-runs', 'runs', created.data.handoffId, DELIVERED_RUN), {
+        run_id: DELIVERED_RUN,
+        handoff_id: created.data.handoffId,
+        status: 'delivered',
+        outcome: 'delivered',
+        branch,
+        completed_at: '2026-09-25T10:00:00.000Z',
+      });
+
+      const result = await deriveReview({ dir: tempDir, handoff_id: created.data.handoffId });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+
+      expect(result.data.droppedReadFirst).toContain('docs/deleted-on-branch.md');
+
+      const parsed = await parseHandoff(result.data.reviewPath);
+      expect(parsed.ok).toBe(true);
+      if (!parsed.ok) return;
+      expect(parsed.data.read_first).not.toContain('docs/deleted-on-branch.md');
     });
 
     // Why: HO-0258 F2 — every existing chain fixture gives each member the same read_first
     // list, so no test can distinguish "head first, then older members" from any other union
-    // order. This gives A and B distinct, non-overlapping entries (plus a shared README.md and
-    // AGENTS.md) and asserts the exact derived order (WK-0270 Specification 4).
-    it('two-HO chain (B on A) with distinct read_first lists: derives head (B) first, then A\'s entries not already present, then AGENTS.md, deduplicated', async () => {
+    // order. This gives A and B distinct, non-overlapping entries (plus a shared README.md)
+    // and asserts the exact derived order (WK-0270 Specification 4).
+    it('two-HO chain (B on A) with distinct read_first lists: derives head (B) first, then A\'s entries not already present, deduplicated', async () => {
       await writeFile(join(tempDir, 'AGENTS.md'), '# rules\n', 'utf-8');
       await mkdir(join(tempDir, 'docs'), { recursive: true });
       await writeFile(join(tempDir, 'docs', 'a-only.md'), 'a only\n', 'utf-8');
@@ -539,15 +587,15 @@ describe('deriveReview — WK-0132 Slice 2', () => {
       const parsed = await parseHandoff(result.data.reviewPath);
       expect(parsed.ok).toBe(true);
       if (!parsed.ok) return;
-      // Specification 4: head (B) first, then A's entries not already present, then AGENTS.md.
+      // Specification 4: head (B) first, then A's entries not already present; docs/engineering_guidelines.md
+      // sits where B's own read_first first carries it, not as a trailing addition.
       expect(parsed.data.read_first).toEqual([
         'README.md',
         'docs/b-only.md',
         'wiki/issues/WK-0002.md',
+        'docs/engineering_guidelines.md',
         'docs/a-only.md',
         'wiki/issues/WK-0001.md',
-        'AGENTS.md',
-        'docs/engineering_guidelines.md',
       ]);
     });
   });
@@ -1488,7 +1536,7 @@ describe('deriveReview: a review after a finished review covers only the fix-up'
     expect(content).toContain(`- ${f.id} (work_item WK-0132): ${a.sha}..${f.sha}`);
     expect(content).not.toContain(a.id + ' (work_item');
     expect(content).not.toContain(parentOfA);
-    expect(review.read_first).toEqual(['README.md', 'docs/f1-only.md', 'wiki/issues/WK-0132.md', 'AGENTS.md', 'docs/engineering_guidelines.md']);
+    expect(review.read_first).toEqual(['README.md', 'docs/f1-only.md', 'wiki/issues/WK-0132.md', 'docs/engineering_guidelines.md']);
     expect(review.acceptance).toEqual([
       `[${f.id}] AC-F1: digits kept`,
       `[${f.id}] Each finding in the findings section is fixed, with a test that fails before the fix and passes after it`,
@@ -1522,7 +1570,7 @@ describe('deriveReview: a review after a finished review covers only the fix-up'
     expect(content).toContain(`#### ${f1.id}\n\n\`\`\`\nfirst fix text\n\`\`\`\n\n#### ${f2.id}\n\n\`\`\`\nsecond fix text\n\`\`\``);
     expect(content).toContain(`- ${f1.id} (work_item WK-0132): ${a.sha}..${f1.sha}`);
     expect(content).toContain(`- ${f2.id} (work_item WK-0132): ${f1.sha}..${f2.sha}`);
-    expect(review.read_first).toEqual(['docs/f2-only.md', 'wiki/issues/WK-0132.md', 'docs/f1-only.md', 'AGENTS.md', 'docs/engineering_guidelines.md']);
+    expect(review.read_first).toEqual(['docs/f2-only.md', 'wiki/issues/WK-0132.md', 'docs/engineering_guidelines.md', 'docs/f1-only.md']);
   });
 
   it.each([
@@ -1758,5 +1806,29 @@ describe('walkChain refuses a salvage-subject commit in the range', () => {
     if (result.ok) return;
     expect(result.error).toBe('BAD_RECORD');
     expect(result.message).toContain(`salvage: ${handoffId} ${runId}`);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// derive-review.ts no longer hard-codes a reading list of its own
+// (the old RULES_READ_FIRST_ENTRIES, ['AGENTS.md', 'docs/engineering_guidelines.md']).
+// Every check here is shown to fail on a planted line, so the check itself is
+// proven, not merely a check that happens to pass today.
+// ---------------------------------------------------------------------------
+
+describe('derive-review.ts holds no hard-coded reading-list entry', () => {
+  const sourcePath = join(__dirname, '..', 'packages', 'dispatch-core', 'src', 'derive-review.ts');
+
+  /** A single- or double-quoted string literal ending in `.md`; a template literal (backticks) never matches. */
+  const MD_STRING_LITERAL = /(['"])(?:(?!\1).)*\.md\1/g;
+
+  it('has no single- or double-quoted string literal ending in ".md"', async () => {
+    const source = await readFile(sourcePath, 'utf-8');
+    expect(source.match(MD_STRING_LITERAL)).toBeNull();
+  });
+
+  it('the check fails on a planted ".md" string literal', () => {
+    const planted = "const RULES_READ_FIRST_ENTRIES = ['AGENTS.md', 'docs/engineering_guidelines.md'];";
+    expect(planted.match(MD_STRING_LITERAL)).not.toBeNull();
   });
 });

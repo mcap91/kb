@@ -459,7 +459,7 @@ describe('dispatch', () => {
       expect(parsed.data.web).toBe(true);
       expect(parsed.data.credentials).toEqual(['GITHUB_TOKEN']);
       expect(parsed.data.data_mounts).toEqual(['/data/models']);
-      expect(parsed.data.read_first).toEqual(['packages/dispatch-core/src/', 'wiki/issues/WK-0003.md']);
+      expect(parsed.data.read_first).toEqual(['packages/dispatch-core/src/', 'wiki/issues/WK-0003.md', 'docs/engineering_guidelines.md']);
       expect(parsed.data.vars).toEqual(['DEBUG=1']);
       expect(parsed.data.work_item).toBe('WK-0003');
       expect(parsed.data.slice).toBe(SLICE_ID);

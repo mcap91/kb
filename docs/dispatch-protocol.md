@@ -36,8 +36,11 @@ hand-specified `implement` handoff (explicit `title`, `acceptance`, `validation`
 authoring, and `dispatch` refuses one whose `slice` is not a row of its work item. The explicit-fields
 path stays for `redteam`, `research` and `explore_code`. `write_scope` and `validation` come from the
 row; `read_first` is the row's files that exist at generation time (a new slice's files do not exist
-yet, and admission refuses a missing `read_first` path) plus the work item path; `title` defaults to
-the row title and `mode` to `implement`; `work_item` and `slice` are recorded.
+yet, and admission refuses a missing `read_first` path) plus the work item path, then kb's default
+reading list, the repository's `implement` standing docs and the work item's `docs` entries
+("Reading lists" below) — each path once, in the order listed; `title` defaults to
+the row title and `mode` to `implement`; `work_item` and `slice` are recorded. A fix-up of the slice
+carries the same list, built the same way.
 
 For a slice that is not a fix-up, `dispatch` finds the work item's chain head itself: among
 unmerged `dispatch/` branches whose handoff is `mode: implement` and whose `work_item` matches, the one
@@ -666,6 +669,49 @@ is written only if absent):
 | `profiles.json` | credential profiles — see "Credentials" |
 | `validation.json` | optional, not scaffolded: commands the host runs against a delivery before review — see "Host Validation Evidence"; absent = no command; `merge-delivery` refuses `NO_VALIDATION_REGISTRY` unless an operator overrides |
 | `limits.json` | optional, not scaffolded: operator cap on a handoff's `timeout_secs`, plus an optional repo default applied when a handoff declares none — `{ "schema_version": 1, "max_worker_timeout_secs": <positive integer>, "default_worker_timeout_secs": <positive integer, optional, <= the cap> }`; absent = 3600s cap, no repo default |
+| `reading.json` | optional, not scaffolded: the repository's standing reading-list docs per kind and its menu of optional docs — see "Reading lists" below; absent = no standing docs, no menu |
+
+### Reading lists
+
+Every handoff `dispatch` writes carries the same reading list for its kind: kb's default standing doc
+(`docs/engineering_guidelines.md`, shipped in dispatch-core code, every kind), then the repository's
+standing docs for that kind from `wiki/.dispatch/reading.json`, then the work item's `docs` frontmatter
+entries, when a work item is given — each path once, at its first place, after the handoff's own first
+entries (a slice/fix-up's existing row files plus the work item path, a review's chain-member union, or
+a job's own declared `read_first`). `reading.json`'s `standing` table also accepts the three seat kinds
+(`planner`, `orchestrator`, `overseer`) alongside the five worker modes (`implement`, `code_review`,
+`redteam`, `research`, `explore_code`), ahead of a later seat-facing call reading the same table.
+
+`reading.json` holds `schema_version: 1`, an optional `standing` object (kind → a list of repo-relative
+paths) and an optional `menu` list (each entry a `path` and a one-line `use_when`); a planner or
+orchestrator picks a menu doc into a work item's `docs` field, the only model judgment in this scheme —
+the menu itself is not added to any handoff. An absent file, an empty `standing` and an empty `menu` are
+all valid and add nothing. Example:
+
+```json
+{
+  "schema_version": 1,
+  "standing": {
+    "implement": ["docs/style-guide.md"],
+    "code_review": ["docs/review-checklist.md"]
+  },
+  "menu": [
+    { "path": "docs/migration-notes.md", "use_when": "the slice touches a field this repo is migrating" }
+  ]
+}
+```
+
+Malformed JSON, an unknown top-level key, an unknown `standing` kind, or a `menu` entry missing `path`
+or `use_when` refuses `BAD_RECORD`, naming the file; so does a `standing` or `menu` path that looks like a
+host path (the same `refuseHostPaths` rule `models.json`/`backends.json`/`profiles.json` use) or that
+has a `..` path segment, split on both `/` and `\` (`a/../b` and `a\..\b` refuse; `a..b` does not).
+`use_when` text is prose, never scanned for either. A `standing` or `docs` entry missing at the base a
+slice, a fix-up or a job is written against refuses `MISSING_READ_FIRST` before any handoff file is
+written, naming the entry, where it is listed, and the base; kb's default missing there is left out with
+no refusal. A derived review looks every entry up at its delivery branch instead, and never refuses a
+missing one — the chain under review may itself delete or move a listed doc, so a missing `standing` or
+`docs` entry is left out and named in `droppedReadFirst` (kb's default missing there is left out and
+never reported). See "read_first (Specification 4)" above for the review's exact rule.
 
 A handoff may declare `timeout_secs` to override the pipeline's worker watchdog. The effective
 bound resolves in three steps, in order: the handoff's own `timeout_secs`; else `wiki/.dispatch/limits.json`'s
@@ -1190,10 +1236,16 @@ text is never copied. Unchanged: `title`, `subject`, `allowed_agents`, `mode`, `
 `reviewed_sha`, and the Host Validation Evidence in Context.
 
 **read_first (Specification 4).** The union of every chain member's `read_first` (head first, then older
-members), plus `AGENTS.md`, deduplicated, then filtered through `readFirstEntryExists` — the one
-existence predicate shared with admission's `checkMissingReadFirst` (the rule in "Where read_first resolves"). `DeriveReviewResult.droppedReadFirst`
-lists every entry the filter dropped (e.g. a file the implement deleted on its branch), so the derived
-review's own `read_first` never carries an entry admission would refuse.
+members), deduplicated and filtered through `readFirstEntryExists` — the one existence predicate
+shared with admission's `checkMissingReadFirst` (the rule in "Where read_first resolves") — then kb's
+default reading list, the repository's `code_review` standing docs and the work item's `docs` entries
+("Reading lists" below), with the member union as `already`. Unlike a slice, a fix-up or a job, a
+reading-list entry missing at the delivery branch is never refused here: the chain under review may
+itself delete or move a listed doc. `DeriveReviewResult.droppedReadFirst` lists every such entry —
+a chain member's own `read_first` entry the filter dropped (e.g. a file the implement deleted on its
+branch), or a `reading.json` standing doc or work item `docs` entry missing at the branch — so the
+derived review's own `read_first` never carries an entry admission would refuse. kb's default, missing
+at the branch, is left out and never reported, the same as on a slice.
 
 **Acceptance (Specification 5).** The union of every chain member's acceptance criteria, oldest member
 first, each criterion prefixed `[HO-XXXX] ` with its own HO id. Text is otherwise copied verbatim, never
@@ -1223,7 +1275,8 @@ sha is not an ancestor of the head, or is not a commit in the repository, is ign
   override.
 - `R` is before the head: a fix-up review. The range under review is `R..<head>`; only the chain members
   whose delivery commit is in that range are listed, and `read_first` and `acceptance` come from them
-  alone (`AGENTS.md` still added). The Objective keeps its fixed-text form and says that the review covers
+  alone (kb's default reading list, the `code_review` standing docs and the work item's `docs` entries
+  still added). The Objective keeps its fixed-text form and says that the review covers
   only the commits after review `<R id>`, that each finding under "Findings this fix-up was asked to fix"
   must be fixed with a test that fails before the fix and passes after it, that these commits must add
   no new defect, and that code outside the range is not re-reviewed except where these commits change

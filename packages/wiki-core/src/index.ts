@@ -191,6 +191,9 @@ export { archivePlan } from './archive-plan.js';
 // Lint
 export { lint } from './lint.js';
 
+// Frontmatter (shared with dispatch-core's reading-list.ts via the ratified one-way import)
+export { parseFrontmatter } from './frontmatter.js';
+
 // Shared body-table reader (WK-0211; `## Slices`, WK-0212's `## Resolutions` / `## Hardening`)
 export {
   readBodyTable,

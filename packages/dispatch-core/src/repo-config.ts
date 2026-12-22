@@ -164,9 +164,10 @@ function looksLikeHostPath(value: string): boolean {
  * first string value, at any depth, that looks like a host path -- secrets
  * and other host paths belong in the host config (host-config.ts), never in
  * a repo-tracked `wiki/.dispatch/` table. A value under a key named
- * `base_url` is skipped (URLs, not host paths). `validation.json` never
- * calls this: its `runtime_paths`/`data_mounts` are absolute host paths by
- * schema (Resolutions row 7).
+ * `base_url` or `use_when` is skipped (URLs and free prose, not host paths
+ * -- `reading.json` menu entries are not scanned for paths).
+ * `validation.json` never calls this: its `runtime_paths`/`data_mounts` are
+ * absolute host paths by schema (Resolutions row 7).
  */
 function refuseHostPaths(filename: string, node: unknown, path = ''): DispatchResult<void> {
   if (typeof node === 'string') {
@@ -188,7 +189,7 @@ function refuseHostPaths(filename: string, node: unknown, path = ''): DispatchRe
   }
   if (node !== null && typeof node === 'object') {
     for (const [key, child] of Object.entries(node as Record<string, unknown>)) {
-      if (key === 'base_url') continue;
+      if (key === 'base_url' || key === 'use_when') continue;
       const childPath = path.length === 0 ? key : `${path}.${key}`;
       const result = refuseHostPaths(filename, child, childPath);
       if (!result.ok) return result;
@@ -792,4 +793,131 @@ export function validationRegistryFingerprint(registry: ValidationRegistry | nul
           ...(registry.data_mounts.length > 0 ? { data_mounts: registry.data_mounts } : {}),
         };
   return `sha256:${createHash('sha256').update(JSON.stringify(canonical)).digest('hex')}`;
+}
+
+// ---------------------------------------------------------------------------
+// Reading list config: wiki/.dispatch/reading.json
+// ---------------------------------------------------------------------------
+
+/**
+ * The eight kinds a reading list is computed for (reading-list.ts): the five
+ * worker handoff modes and the three seats. Absent from `standing` is valid
+ * for every kind.
+ */
+export type ReadingListKind =
+  | 'implement'
+  | 'code_review'
+  | 'redteam'
+  | 'research'
+  | 'explore_code'
+  | 'planner'
+  | 'orchestrator'
+  | 'overseer';
+
+export const READING_LIST_KINDS: readonly ReadingListKind[] = [
+  'implement',
+  'code_review',
+  'redteam',
+  'research',
+  'explore_code',
+  'planner',
+  'orchestrator',
+  'overseer',
+];
+
+/** One `wiki/.dispatch/reading.json` `menu` entry: an optional doc plus its one-line "use when". */
+export interface ReadingMenuEntry {
+  path: string;
+  use_when: string;
+}
+
+export interface ReadingConfig {
+  /** Kind -> repo-relative standing doc paths. A kind absent from the table carries no repo standing docs. */
+  standing: Partial<Record<ReadingListKind, string[]>>;
+  /** Optional docs a planner/orchestrator may pick into a work item's `docs` field. Not read beyond validation here. */
+  menu: ReadingMenuEntry[];
+}
+
+const READING_FILE = 'reading.json';
+const READING_TOP_KEYS = new Set(['schema_version', 'standing', 'menu']);
+
+/**
+ * True when `value`, split on both `/` and `\`, has a segment that is exactly `..` --
+ * `a/../b` and `a\..\b` match; `a..b` (no separator) does not.
+ */
+function hasDotDotSegment(value: string): boolean {
+  return value.split(/[\\/]/).some((segment) => segment === '..');
+}
+
+/**
+ * Load `wiki/.dispatch/reading.json`: an optional `standing` table (kind ->
+ * repo-relative paths) and an optional `menu` (each entry a `path` and a one-line `use_when`).
+ * Absent file, an empty `standing` and an empty `menu` are all valid and add nothing. Strict
+ * like `profiles.json`/`validation.json`: an unknown top-level key, an unknown `standing` kind,
+ * or a `menu` entry missing either field refuses `BAD_RECORD` naming the file. Each `standing`
+ * path and each `menu` path is refused on a `..` path segment (`hasDotDotSegment`) and, via
+ * `refuseHostPaths`, on looking like a host path; `use_when` text is skipped by that walk (not a
+ * path) and is never scanned for `..` either.
+ */
+export async function loadReadingConfig(dir: string): Promise<DispatchResult<ReadingConfig>> {
+  const loaded = await loadJsonFile(dispatchConfigPath(dir, READING_FILE), READING_FILE);
+  if (!loaded.ok) return loaded;
+  if (loaded.data === undefined) return ok({ standing: {}, menu: [] });
+
+  const raw = loaded.data;
+  if (!isPlainObject(raw)) return fail('BAD_RECORD', `${READING_FILE} must be a JSON object.`);
+  for (const key of Object.keys(raw)) {
+    if (!READING_TOP_KEYS.has(key)) return fail('BAD_RECORD', `Unknown key "${key}" in ${READING_FILE}.`);
+  }
+  if (raw.schema_version !== 1) {
+    return fail('BAD_RECORD', `${READING_FILE} "schema_version" must be 1; got: ${JSON.stringify(raw.schema_version)}`);
+  }
+
+  const standing: Partial<Record<ReadingListKind, string[]>> = {};
+  if (raw.standing !== undefined) {
+    if (!isPlainObject(raw.standing)) return fail('BAD_RECORD', `${READING_FILE}: "standing" must be an object.`);
+    for (const [kind, value] of Object.entries(raw.standing)) {
+      if (!READING_LIST_KINDS.includes(kind as ReadingListKind)) {
+        return fail(
+          'BAD_RECORD',
+          `${READING_FILE}: "standing" has unknown kind "${kind}"; must be one of: ${READING_LIST_KINDS.join(', ')}.`,
+        );
+      }
+      if (!Array.isArray(value) || !value.every((entry) => typeof entry === 'string')) {
+        return fail('BAD_RECORD', `${READING_FILE}: "standing.${kind}" must be an array of strings.`);
+      }
+      for (const entry of value) {
+        if (hasDotDotSegment(entry)) {
+          return fail('BAD_RECORD', `${READING_FILE}: "standing.${kind}" entry "${entry}" has a ".." path segment.`);
+        }
+      }
+      standing[kind as ReadingListKind] = [...(value as string[])];
+    }
+  }
+
+  const menu: ReadingMenuEntry[] = [];
+  if (raw.menu !== undefined) {
+    if (!Array.isArray(raw.menu)) return fail('BAD_RECORD', `${READING_FILE}: "menu" must be an array.`);
+    for (const [i, entry] of raw.menu.entries()) {
+      if (!isPlainObject(entry)) return fail('BAD_RECORD', `${READING_FILE}: menu[${i}] must be an object.`);
+      const extraKeys = Object.keys(entry).filter((key) => key !== 'path' && key !== 'use_when');
+      if (extraKeys.length > 0) {
+        return fail('BAD_RECORD', `${READING_FILE}: menu[${i}] has unknown key "${extraKeys[0]}".`);
+      }
+      const entryPath = entry.path;
+      const useWhen = entry.use_when;
+      if (typeof entryPath !== 'string' || entryPath.length === 0 || typeof useWhen !== 'string' || useWhen.length === 0) {
+        return fail('BAD_RECORD', `${READING_FILE}: menu[${i}] must have both "path" and "use_when" as non-empty strings.`);
+      }
+      if (hasDotDotSegment(entryPath)) {
+        return fail('BAD_RECORD', `${READING_FILE}: menu[${i}].path "${entryPath}" has a ".." path segment.`);
+      }
+      menu.push({ path: entryPath, use_when: useWhen });
+    }
+  }
+
+  const pathCheck = refuseHostPaths(READING_FILE, raw);
+  if (!pathCheck.ok) return pathCheck;
+
+  return ok({ standing, menu });
 }
