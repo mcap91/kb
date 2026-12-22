@@ -281,11 +281,11 @@ export type { InitDispatchOpts, InitDispatchResult } from './init-dispatch.js';
 export { initDispatch } from './init-dispatch.js';
 
 // ---------------------------------------------------------------------------
-// Reading list (WK-0465 s1/s2) -- kb's default standing doc, the repo's
-// standing docs per kind (wiki/.dispatch/reading.json), and a work item's
-// docs frontmatter entries. buildReadingList is the writer-facing function
-// (an explicit base_ref and already entries); readingList is the read-only
-// seat-facing call (already: [], the working tree at HEAD, plus the menu).
+// Reading list -- kb's default standing doc, the repo's standing docs per
+// kind (wiki/.dispatch/reading.json), and a work item's docs frontmatter
+// entries. buildReadingList is the writer-facing function (an explicit
+// base_ref and already entries); readingList is the read-only seat-facing
+// call (already: [], the working tree at HEAD, plus the menu).
 // ---------------------------------------------------------------------------
 
 export type {

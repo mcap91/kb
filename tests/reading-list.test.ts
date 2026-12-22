@@ -591,3 +591,33 @@ describe('the role texts name the reading-list call and the menu', () => {
     expect(orchestratorText).not.toContain('docs/engineering_guidelines.md');
   });
 });
+
+describe('the reading-list exports hold no wiki record id or slice reference', () => {
+  const recordIdPattern = new RegExp('\\b(WK|IN|DEC|SRC|PLN|VAL|AREA|HO)-\\d{4}\\b');
+  const sliceRefPattern = new RegExp('\\b[Ss]lices?\\s+s\\d\\b');
+
+  function readingListExportBlock(): string {
+    const indexPath = path.join(repoRoot, 'packages/dispatch-core/src/index.ts');
+    const lines = fs.readFileSync(indexPath, 'utf-8').split('\n');
+    const startIdx = lines.findIndex((line) => /^\/\/ Reading list\b/.test(line));
+    expect(startIdx).toBeGreaterThanOrEqual(0);
+    let endIdx = -1;
+    for (let i = startIdx; i < lines.length; i += 1) {
+      if (/export .* from '\.\/reading-list\.js';/.test(lines[i])) endIdx = i;
+    }
+    expect(endIdx).toBeGreaterThanOrEqual(startIdx);
+    return lines.slice(startIdx, endIdx + 1).join('\n');
+  }
+
+  it('reading-list.ts holds no wiki record id and no slice reference', () => {
+    const text = fs.readFileSync(path.join(repoRoot, 'packages/dispatch-core/src/reading-list.ts'), 'utf-8');
+    expect(text).not.toMatch(recordIdPattern);
+    expect(text).not.toMatch(sliceRefPattern);
+  });
+
+  it("index.ts's reading-list export block holds no wiki record id and no slice reference", () => {
+    const block = readingListExportBlock();
+    expect(block).not.toMatch(recordIdPattern);
+    expect(block).not.toMatch(sliceRefPattern);
+  });
+});
