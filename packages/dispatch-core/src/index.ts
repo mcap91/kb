@@ -116,7 +116,6 @@ export { waitForRun } from './wait.js';
 
 // Wrapper (convenience functions)
 export {
-  createHandoffRecord,
   cleanupState,
   readDispatchStatus,
 } from './wrapper.js';
@@ -367,14 +366,6 @@ export { FINDING_JUDGMENTS, mergeDelivery } from './merge-delivery.js';
 
 export type { StopRunOpts, StopRunResult } from './stop-run.js';
 export { stopRun } from './stop-run.js';
-
-// ---------------------------------------------------------------------------
-// Restamp (WK-0175) — sets an HO's base_sha (and base_wiki_sha) to current
-// HEAD, mechanizing BASE_DRIFT remediation. Local only.
-// ---------------------------------------------------------------------------
-
-export type { RestampOpts, RestampResult } from './restamp.js';
-export { restamp } from './restamp.js';
 
 // ---------------------------------------------------------------------------
 // Abandon delivery — moves an unmerged implement delivery branch

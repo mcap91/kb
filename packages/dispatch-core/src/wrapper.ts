@@ -1,12 +1,9 @@
 import type {
   CleanupOpts,
   CleanupReport,
-  CreateHandoffOpts,
-  CreateHandoffResult,
   StatusResult,
 } from './types.js';
 import type { DispatchResult } from './errors.js';
-import { createHandoff } from './create-handoff.js';
 import { cleanup } from './cleanup.js';
 import { status } from './status.js';
 
@@ -19,15 +16,6 @@ import { status } from './status.js';
  *
  * Provides single-call entry points that the CLI layer can invoke directly.
  */
-
-/**
- * Create a repo-local HO handoff document.
- */
-export async function createHandoffRecord(
-  opts: CreateHandoffOpts,
-): Promise<DispatchResult<CreateHandoffResult>> {
-  return createHandoff(opts);
-}
 
 /**
  * Run cleanup on stale dispatch state.

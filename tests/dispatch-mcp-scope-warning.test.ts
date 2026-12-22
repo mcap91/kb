@@ -1,5 +1,5 @@
 /**
- * create-handoff warns, in its result's `warnings` array, when a handoff's write scope
+ * `dispatch` warns, in its result's `warnings` array, when a written handoff's write scope
  * overlaps one of the source directories a kb-dispatch MCP server fingerprinted at start.
  *
  * Drives the real server built by `createServer` through an MCP client over the SDK's
@@ -114,15 +114,15 @@ function callArgs(dir: string, slice: string = SLICE_ID): Record<string, unknown
 
 const OVERLAPPING_SCOPE = ['packages/dispatch-core/src/feature.ts', 'docs/note.md'];
 
-describe('create-handoff write-scope overlap warnings', () => {
+describe('dispatch write-scope overlap warnings (T1-T8, wk form)', () => {
   // T1: an overlapping entry warns, names the entry and the source dir it overlaps, says
   // SERVER_STALE and reconnect, and never names a non-overlapping entry. The handoff still
   // gets written: nothing is refused.
   it('T1: warns on an overlapping entry, naming it and the overlapped dir, not the clean entry', async () => {
     const { dir, srcDirs } = await setupRepo({ writeScope: OVERLAPPING_SCOPE });
-    const { server, client } = await connect(srcDirs);
+    const { server, client } = await connect(srcDirs, mockLaunch());
     try {
-      const body = parseBody(await client.callTool({ name: 'create-handoff', arguments: callArgs(dir) }));
+      const body = parseBody(await client.callTool({ name: 'dispatch', arguments: callArgs(dir) }));
       expect(body.ok).toBe(true);
       const warnings = body.warnings as string[];
       expect(warnings).toHaveLength(1);
@@ -142,9 +142,9 @@ describe('create-handoff write-scope overlap warnings', () => {
   // of them, and the warning names each.
   it('T2: a write_scope entry that is an ancestor of every source dir names all three', async () => {
     const { dir, srcDirs } = await setupRepo({ writeScope: ['packages/'] });
-    const { server, client } = await connect(srcDirs);
+    const { server, client } = await connect(srcDirs, mockLaunch());
     try {
-      const body = parseBody(await client.callTool({ name: 'create-handoff', arguments: callArgs(dir) }));
+      const body = parseBody(await client.callTool({ name: 'dispatch', arguments: callArgs(dir) }));
       expect(body.ok).toBe(true);
       const warnings = body.warnings as string[];
       expect(warnings).toHaveLength(1);
@@ -161,9 +161,9 @@ describe('create-handoff write-scope overlap warnings', () => {
   // into the handoff is reported back unchanged.
   it('T3: a write_scope with no overlap carries no warnings key', async () => {
     const { dir, srcDirs } = await setupRepo({ writeScope: ['docs/note.md'] });
-    const { server, client } = await connect(srcDirs);
+    const { server, client } = await connect(srcDirs, mockLaunch());
     try {
-      const body = parseBody(await client.callTool({ name: 'create-handoff', arguments: callArgs(dir) }));
+      const body = parseBody(await client.callTool({ name: 'dispatch', arguments: callArgs(dir) }));
       expect(body.ok).toBe(true);
       expect(body.warnings).toBeUndefined();
       expect((body.data as { writeScope: string[] }).writeScope).toEqual(['docs/note.md']);
@@ -178,9 +178,9 @@ describe('create-handoff write-scope overlap warnings', () => {
     const outsideRoot = await makeTempDir('kb-scope-warn-outside-');
     const { dir } = await setupRepo({ writeScope: OVERLAPPING_SCOPE, srcDirsRoot: outsideRoot });
     const srcDirs = await makeServerSrcDirs(outsideRoot);
-    const { server, client } = await connect(srcDirs);
+    const { server, client } = await connect(srcDirs, mockLaunch());
     try {
-      const body = parseBody(await client.callTool({ name: 'create-handoff', arguments: callArgs(dir) }));
+      const body = parseBody(await client.callTool({ name: 'dispatch', arguments: callArgs(dir) }));
       expect(body.ok).toBe(true);
       expect(body.warnings).toBeUndefined();
       expect((body.data as { writeScope: string[] }).writeScope).toEqual(OVERLAPPING_SCOPE);
@@ -195,9 +195,9 @@ describe('create-handoff write-scope overlap warnings', () => {
     const link = join(tmpdir(), `kb-scope-warn-link-${process.pid}-${Date.now()}`);
     await symlink(dir, link);
     cleanups.push(link);
-    const { server, client } = await connect(srcDirs);
+    const { server, client } = await connect(srcDirs, mockLaunch());
     try {
-      const body = parseBody(await client.callTool({ name: 'create-handoff', arguments: callArgs(link) }));
+      const body = parseBody(await client.callTool({ name: 'dispatch', arguments: callArgs(link) }));
       expect(body.ok).toBe(true);
       const warnings = body.warnings as string[];
       expect(warnings).toHaveLength(1);
@@ -215,9 +215,9 @@ describe('create-handoff write-scope overlap warnings', () => {
   // carries no warnings key, on the base commit and after this change alike.
   it('T6: a failed call carries no warnings key', async () => {
     const { dir, srcDirs } = await setupRepo({ writeScope: OVERLAPPING_SCOPE });
-    const { server, client } = await connect(srcDirs);
+    const { server, client } = await connect(srcDirs, mockLaunch());
     try {
-      const body = parseBody(await client.callTool({ name: 'create-handoff', arguments: callArgs(dir, 'no-such-slice') }));
+      const body = parseBody(await client.callTool({ name: 'dispatch', arguments: callArgs(dir, 'no-such-slice') }));
       expect(body.ok).toBe(false);
       expect(body.warnings).toBeUndefined();
     } finally {
@@ -240,9 +240,9 @@ describe('create-handoff write-scope overlap warnings', () => {
   it('T8: a dir relative to the process cwd produces the same warning as the absolute path', async () => {
     const { dir, srcDirs } = await setupRepo({ writeScope: OVERLAPPING_SCOPE });
     const relativeDir = relative(process.cwd(), dir);
-    const { server, client } = await connect(srcDirs);
+    const { server, client } = await connect(srcDirs, mockLaunch());
     try {
-      const body = parseBody(await client.callTool({ name: 'create-handoff', arguments: callArgs(relativeDir) }));
+      const body = parseBody(await client.callTool({ name: 'dispatch', arguments: callArgs(relativeDir) }));
       expect(body.ok).toBe(true);
       const warnings = body.warnings as string[];
       expect(warnings).toHaveLength(1);
@@ -296,6 +296,45 @@ describe('dispatch write-scope overlap warnings', () => {
       const body = parseBody(await client.callTool({ name: 'dispatch', arguments: { dir, wk: 'WK-0000' } }));
       expect(body.ok).toBe(false);
       expect(body.warnings).toBeUndefined();
+    } finally {
+      await Promise.all([client.close(), server.close()]);
+    }
+  });
+});
+
+describe('dispatch no longer takes a handoff path', () => {
+  // The MCP input schema drops the unknown `handoff` key (as for every kb tool), so a call
+  // naming neither `wk` nor a job `mode` is refused MISSING_FIELD, the same as a call with
+  // no input at all.
+  it('a call with only dir and a stray handoff is refused MISSING_FIELD', async () => {
+    const { dir, srcDirs } = await setupRepo({ writeScope: OVERLAPPING_SCOPE });
+    const { server, client } = await connect(srcDirs, mockLaunch());
+    try {
+      const body = parseBody(await client.callTool({
+        name: 'dispatch',
+        arguments: { dir, handoff: 'wiki/handoffs/HO-9999.md' },
+      }));
+      expect(body.ok).toBe(false);
+      expect(body.error).toBe('MISSING_FIELD');
+    } finally {
+      await Promise.all([client.close(), server.close()]);
+    }
+  });
+
+  // A stray `handoff` key given alongside `wk` is dropped, not refused by name: the call runs
+  // the `wk` form, which writes its own new handoff and starts that — never the given path.
+  it('a call with wk and a stray handoff writes a new handoff for the row, not the given path', async () => {
+    const { dir, srcDirs } = await setupRepo({ writeScope: ['docs/note.md'] });
+    const { server, client } = await connect(srcDirs, mockLaunch());
+    try {
+      const body = parseBody(await client.callTool({
+        name: 'dispatch',
+        arguments: { dir, wk: WK_ID, slice: SLICE_ID, handoff: 'wiki/handoffs/HO-9999.md' },
+      }));
+      expect(body.ok).toBe(true);
+      const data = body.data as { handoffRelativePath: string };
+      expect(data.handoffRelativePath).not.toBe('wiki/handoffs/HO-9999.md');
+      expect(existsSync(join(dir, data.handoffRelativePath))).toBe(true);
     } finally {
       await Promise.all([client.close(), server.close()]);
     }

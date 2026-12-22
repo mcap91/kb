@@ -21,7 +21,6 @@ import { createHandoff } from '../packages/dispatch-core/src/create-handoff.js';
 import { deriveReview } from '../packages/dispatch-core/src/derive-review.js';
 import type { Handoff } from '../packages/dispatch-core/src/ho.js';
 import { runDispatch } from '../packages/dispatch-core/src/pipeline.js';
-import { restamp } from '../packages/dispatch-core/src/restamp.js';
 import type { CreateHandoffInput, CreateHandoffOpts } from '../packages/dispatch-core/src/types.js';
 import { SLICE_ID, sliceWorkItemText } from './helpers/slice-fixture.js';
 import { writeHostConfig } from './helpers/host-config-fixture.js';
@@ -147,10 +146,11 @@ describe('WK-0272 admission — tracked wiki', () => {
     if (afterCommit.ok) return;
     expect(afterCommit.error).toBe('BASE_DRIFT');
 
-    const stamped = await restamp({ dir: repo, handoff: hoPath });
-    expect(stamped.ok).toBe(true);
-    if (!stamped.ok) return;
-    const result = await checkAdmission(makeHandoff({ base_sha: stamped.data.base_sha }), repo);
+    // The BASE_DRIFT remedy sets the HO's base_sha to current HEAD; the real `restamp`
+    // mechanism (admission.ts's own remedy text) is exercised elsewhere — here only the
+    // remedied value matters for checkAdmission.
+    const restampedSha = git(repo, 'rev-parse', 'HEAD');
+    const result = await checkAdmission(makeHandoff({ base_sha: restampedSha }), repo);
     expect(result.ok).toBe(true);
   });
 

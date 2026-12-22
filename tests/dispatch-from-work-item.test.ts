@@ -1,7 +1,7 @@
 /**
- * `dispatch`: the one function `wk` (or `handoff`) drives. With `wk` and no `fixup_context` it
+ * `dispatch`: the one function `wk` or a job `mode` drives. With `wk` and no `fixup_context` it
  * writes the handoff `createHandoff` would write for a work item's `## Slices` row, then starts
- * the run the same way `launchDispatchBackground` does for a caller-supplied handoff path. With
+ * the run the same way `launchDispatchBackground` does for a written handoff path. With
  * `wk` and `fixup_context` it is a fix-up of the work item's last unmerged delivery instead. With
  * `wk` and `mode: code_review` it finds the work item's own chain end, derives the review handoff
  * `deriveReview` would write for it, and starts that run instead.
@@ -671,14 +671,6 @@ describe('dispatch (wk + mode: code_review form)', () => {
       expect(withNoWk.error).toBe('MISSING_FIELD');
       expect(withNoWk.message).toContain('wk');
     }
-
-    const withHandoff = await dispatch({ dir: repo, wk: WK_ID, mode: 'code_review', handoff: 'wiki/handoffs/HO-0001.md' });
-    expect(withHandoff.ok).toBe(false);
-    if (!withHandoff.ok) {
-      expect(withHandoff.error).toBe('INVALID_HANDOFF');
-      expect(withHandoff.message).toContain('mode');
-      expect(withHandoff.message).toContain('handoff');
-    }
   });
 });
 
@@ -772,27 +764,24 @@ describe('dispatch (job form)', () => {
 });
 
 describe('dispatch form selection', () => {
-  it('handoff runs that file; neither handoff nor wk is refused MISSING_FIELD', async () => {
+  it('neither wk nor a job mode is refused MISSING_FIELD, naming wk and the job modes, and not handoff', async () => {
     const result = await dispatch({ dir: repo });
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error).toBe('MISSING_FIELD');
+    expect(result.message).toContain('wk');
+    expect(result.message).toContain('redteam');
+    expect(result.message).toContain('research');
+    expect(result.message).toContain('explore_code');
+    expect(result.message).not.toContain('handoff');
   });
 
-  it('fixup_context with handoff and no wk is refused INVALID_HANDOFF naming both', async () => {
-    const result = await dispatch({ dir: repo, handoff: 'wiki/handoffs/HO-0001.md', fixup_context: 'F1: fix it' });
+  it('fixup_context without wk is refused INVALID_HANDOFF naming both', async () => {
+    const result = await dispatch({ dir: repo, fixup_context: 'F1: fix it' });
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error).toBe('INVALID_HANDOFF');
     expect(result.message).toContain('fixup_context');
     expect(result.message).toContain('wk');
-  });
-
-  it('handoff with credentials is refused INVALID_HANDOFF naming credentials', async () => {
-    const result = await dispatch({ dir: repo, handoff: 'wiki/handoffs/HO-0001.md', credentials: ['prod'] });
-    expect(result.ok).toBe(false);
-    if (result.ok) return;
-    expect(result.error).toBe('INVALID_HANDOFF');
-    expect(result.message).toContain('credentials');
   });
 });

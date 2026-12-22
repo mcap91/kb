@@ -562,8 +562,8 @@ describe('shipped text names conflicts_with_head', () => {
     }
   });
 
-  it('the create-handoff, dispatch, derive-review and abandon-delivery tool descriptions contain conflicts_with_head', () => {
-    for (const name of ['create-handoff', 'dispatch', 'derive-review', 'abandon-delivery']) {
+  it('the dispatch and abandon-delivery tool descriptions contain conflicts_with_head', () => {
+    for (const name of ['dispatch', 'abandon-delivery']) {
       const tool = tools.find((candidate) => candidate.name === name);
       expect(tool, name).toBeTruthy();
       expect(tool?.description, name).toContain('conflicts_with_head');

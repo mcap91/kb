@@ -85,7 +85,7 @@ describe('kb-dispatch stale-server refusal', () => {
     const tree = await makeSourceTree();
     const { server, client } = await connect(tree.srcDirs);
     try {
-      const handoff = parseBody(await client.callTool({ name: 'create-handoff', arguments: callArgs(emptyDir) }));
+      const handoff = parseBody(await client.callTool({ name: 'dispatch', arguments: callArgs(emptyDir) }));
       expect(typeof handoff.error).toBe('string');
       expect(handoff.error).not.toBe('SERVER_STALE');
 
@@ -113,17 +113,14 @@ describe('kb-dispatch stale-server refusal', () => {
 
       const listed = await client.listTools();
       const names = listed.tools.map((tool) => tool.name);
-      expect(names).toContain('create-handoff');
+      expect(names).toContain('dispatch');
       for (const name of names) {
         if (name === 'status' || name === 'stop-run') continue;
-        // dispatch takes exactly one of handoff and wk; the shared superset carries both,
-        // so drop wk for this one tool's call.
-        const { wk: _wk, ...args } = callArgs(emptyDir);
-        const body = parseBody(await client.callTool({ name, arguments: name === 'dispatch' ? args : callArgs(emptyDir) }));
+        const body = parseBody(await client.callTool({ name, arguments: callArgs(emptyDir) }));
         expect(body, name).toMatchObject({ ok: false, error: 'SERVER_STALE' });
       }
 
-      const refused = await client.callTool({ name: 'create-handoff', arguments: callArgs(emptyDir) });
+      const refused = await client.callTool({ name: 'dispatch', arguments: callArgs(emptyDir) });
       expect(refused.isError).not.toBe(true);
       const message = String(parseBody(refused).message);
       expect(message).toContain(loadedPrefix);
@@ -166,7 +163,7 @@ describe('kb-dispatch stale-server refusal', () => {
       const dangling = join(tree.srcDirs[0]!, 'dangling.ts');
       await symlink(join(tree.root, 'missing-target.ts'), dangling);
 
-      const body = parseBody(await client.callTool({ name: 'create-handoff', arguments: callArgs(emptyDir) }));
+      const body = parseBody(await client.callTool({ name: 'dispatch', arguments: callArgs(emptyDir) }));
       expect(body.error).toBe('SERVER_STALE');
       expect(String(body.message)).toContain(dangling);
     } finally {

@@ -84,10 +84,11 @@ describe('dispatch MCP tool', () => {
     // (which zod v4 restructured under a `$Zod*` core namespace) — this is a
     // runtime introspection of the same z.object({...}) shape tools.ts builds.
     const shape = (dispatchTool?.inputSchema as unknown as { shape: Record<string, unknown> }).shape;
+    expect(Object.keys(shape)).not.toContain('handoff');
     expect(Object.keys(shape).sort()).toEqual(
       [
         'acceptance', 'backend', 'constraints', 'context', 'credentials', 'data_mounts', 'dir', 'effort',
-        'expected_output', 'export_mounts', 'fixup_context', 'handoff', 'mode', 'model', 'objective',
+        'expected_output', 'export_mounts', 'fixup_context', 'mode', 'model', 'objective',
         'preflight', 'read_first', 'runtime_envs', 'slice', 'timeout_secs', 'title', 'validation', 'vars',
         'verbose', 'web', 'wk', 'work_item',
       ].sort(),
@@ -99,7 +100,7 @@ describe('dispatch MCP tool', () => {
 
     const valid = dispatchTool.inputSchema.safeParse({
       dir: repoRoot,
-      handoff: 'wiki/handoffs/HO-0004.md',
+      wk: 'WK-0001',
       model: 'deepseek',
       backend: 'openrouter',
     });
@@ -110,24 +111,36 @@ describe('dispatch MCP tool', () => {
     // launchDispatchBackground, not a schema violation.
     const omittedModelAndBackend = dispatchTool.inputSchema.safeParse({
       dir: repoRoot,
-      handoff: 'wiki/handoffs/HO-0004.md',
+      wk: 'WK-0001',
     });
     expect(omittedModelAndBackend.success).toBe(true);
 
     const missingDir = dispatchTool.inputSchema.safeParse({
-      handoff: 'wiki/handoffs/HO-0004.md',
+      wk: 'WK-0001',
       model: 'deepseek',
       backend: 'openrouter',
     });
     expect(missingDir.success).toBe(false);
+
+    // The schema drops unknown keys, as for every kb tool — a stray `handoff`
+    // key (the removed call) is silently stripped, not refused by name.
+    const strayHandoff = dispatchTool.inputSchema.safeParse({
+      dir: repoRoot,
+      wk: 'WK-0001',
+      handoff: 'wiki/handoffs/HO-0004.md',
+    });
+    expect(strayHandoff.success).toBe(true);
+    if (strayHandoff.success) {
+      expect((strayHandoff.data as Record<string, unknown>).handoff).toBeUndefined();
+    }
   });
 
   // dispatch takes wk (writing the handoff from a work item's row, or, with fixup_context, a
-  // fix-up of its last unmerged delivery) in place of handoff. The schema itself no longer
-  // enforces "exactly one of handoff and wk" or any other cross-field combination — that moved
-  // to dispatch() itself (tests/dispatch-from-work-item.test.ts covers its refusals: neither
-  // handoff nor wk, handoff with another field, fixup_context without wk).
-  it('accepts wk (with slice or fixup_context) in place of handoff at the schema level', () => {
+  // fix-up of its last unmerged delivery) as one of its four forms. The schema itself enforces
+  // no cross-field combination — that lives in dispatch() itself
+  // (tests/dispatch-from-work-item.test.ts covers its refusals: neither wk nor a job mode,
+  // fixup_context without wk).
+  it('accepts wk (with slice or fixup_context) at the schema level', () => {
     const dispatchTool = tools.find((t) => t.name === 'dispatch')!;
 
     const byWk = dispatchTool.inputSchema.safeParse({
@@ -199,6 +212,42 @@ describe('dispatch MCP tool', () => {
       ]) {
         expect(dispatchSection, flag).toContain(flag);
       }
+    } finally {
+      errorSpy.mockRestore();
+      logSpy.mockRestore();
+    }
+  });
+
+  // The removed start calls leave no trace in the CLI help text.
+  it('the CLI help names no create-handoff, no restamp and no --handoff', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    try {
+      const runDispatchCli = await loadDispatchCliRun();
+      await runDispatchCli(['--help']);
+      const helpText = logSpy.mock.calls.map((call) => String(call[0])).join('\n');
+      expect(helpText).not.toContain('create-handoff');
+      expect(helpText).not.toContain('restamp');
+      expect(helpText).not.toContain('--handoff');
+    } finally {
+      errorSpy.mockRestore();
+      logSpy.mockRestore();
+    }
+  });
+
+  // dispatch() refuses MISSING_FIELD before any launch when neither wk nor a job mode is given;
+  // a stray --handoff flag (the removed call) is simply ignored, not read.
+  it('the CLI --handoff flag is ignored: dispatch exits non-zero with MISSING_FIELD and starts no run', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    try {
+      const runDispatchCli = await loadDispatchCliRun();
+      const exitCode = await runDispatchCli([
+        'dispatch', '--dir', repoRoot, '--handoff', 'wiki/handoffs/HO-0004.md', '--json',
+      ]);
+      expect(exitCode).not.toBe(0);
+      const stdoutJson = JSON.parse(String(logSpy.mock.calls.at(-1)?.[0]));
+      expect(stdoutJson).toMatchObject({ ok: false, error: 'MISSING_FIELD' });
     } finally {
       errorSpy.mockRestore();
       logSpy.mockRestore();

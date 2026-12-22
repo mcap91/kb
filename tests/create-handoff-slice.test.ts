@@ -8,7 +8,7 @@ import { describe, expect, it, beforeEach, afterEach } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import { bootstrap } from '@kb/wiki-core';
 import { checkAdmission } from '../packages/dispatch-core/src/admission.js';
@@ -17,13 +17,9 @@ import { createHandoff } from '../packages/dispatch-core/src/create-handoff.js';
 import { parseHandoff } from '../packages/dispatch-core/src/ho.js';
 import type { CreateHandoffInput } from '../packages/dispatch-core/src/types.js';
 import { readValidationEvidence, validationEvidencePath, type ValidationEvidence } from '../packages/dispatch-core/src/host-validation.js';
-import { tools } from '../packages/dispatch-mcp/src/tools.js';
 import { makeDeliveredHead } from './helpers/delivered-head.js';
 import { MAX_FIXUPS_PER_CHAIN } from '../packages/dispatch-core/src/work-item-chain.js';
 
-const ROOT = resolve(process.cwd());
-const TSX = resolve(ROOT, 'node_modules/.bin/tsx');
-const CLI = resolve(ROOT, 'packages/dispatch-cli/src/index.ts');
 
 function probeBwrapFunctional(): boolean {
   try {
@@ -300,16 +296,6 @@ describe('createHandoff from a slice row', () => {
     expect(await readFile(created.data.handoffPath, 'utf8')).not.toContain('timeout_secs');
   });
 
-  it('the CLI --timeout-secs flag writes it and refuses a bad value', async () => {
-    await setup(wkText(TWO_SLICES));
-    const base = [CLI, 'create-handoff', '--dir', repo, '--subject', 'kb:dispatch', '--allowed-agents', 'claude', '--wk', WK_ID, '--slice', 's1'];
-    execFileSync(TSX, [...base, '--timeout-secs', '600'], { cwd: ROOT, stdio: 'pipe' });
-    const parsed = await parseHandoff(join(repo, 'wiki', 'handoffs', 'HO-0001.md'));
-    if (!parsed.ok) throw new Error(parsed.message);
-    expect(parsed.data.timeout_secs).toBe(600);
-    expect(() => execFileSync(TSX, [...base, '--timeout-secs', '0'], { cwd: ROOT, stdio: 'pipe' })).toThrow();
-    expect(() => execFileSync(TSX, [...base, '--timeout-secs', 'abc'], { cwd: ROOT, stdio: 'pipe' })).toThrow();
-  });
 
   it('picks the requested row when the table has several', async () => {
     await setup(wkText(TWO_SLICES));
@@ -566,70 +552,6 @@ describe('createHandoff from a slice row', () => {
     expect(await readdir(join(repo, 'wiki', 'handoffs'))).toEqual(before);
   });
 
-  it('the CLI --wk and --slice flags write the handoff generated from the row', async () => {
-    await setup(wkText(TWO_SLICES));
-    execFileSync(TSX, [CLI, 'create-handoff', '--dir', repo, '--subject', 'kb:dispatch', '--allowed-agents', 'claude', '--wk', WK_ID, '--slice', 's2'], { cwd: ROOT, stdio: 'pipe' });
-    const parsed = await parseHandoff(join(repo, 'wiki', 'handoffs', 'HO-0001.md'));
-    if (!parsed.ok) throw new Error(parsed.message);
-    expect(parsed.data).toMatchObject({
-      title: 'Second slice',
-      work_item: WK_ID,
-      slice: 's2',
-      write_scope: ['src/other.ts'],
-      validation: ['npm run typecheck'],
-      acceptance: S2_ITEMS,
-    });
-  });
-
-  it('the MCP create-handoff tool takes wk and slice and writes the handoff generated from the row', async () => {
-    await setup(wkText(TWO_SLICES));
-    const tool = tools.find((t) => t.name === 'create-handoff')!;
-    const result = (await tool.handler({ dir: repo, subject: 'kb:dispatch', allowed_agents: ['claude'], wk: WK_ID, slice: 's2' })) as { ok: boolean };
-    expect(result.ok).toBe(true);
-    const parsed = await parseHandoff(join(repo, 'wiki', 'handoffs', 'HO-0001.md'));
-    if (!parsed.ok) throw new Error(parsed.message);
-    expect(parsed.data).toMatchObject({ work_item: WK_ID, slice: 's2', write_scope: ['src/other.ts'] });
-  });
-
-  // Why: a hand-specified implement handoff is the shape the slice rule removes; the CLI must refuse it, not write it.
-  it('the CLI refuses an explicit implement handoff, naming the slice rule, and writes nothing', async () => {
-    await setup(wkText(TWO_SLICES));
-    const run = () => execFileSync(
-      TSX,
-      [CLI, 'create-handoff', '--dir', repo, '--subject', 'kb:dispatch', '--allowed-agents', 'claude', '--title', 'T', '--mode', 'implement', '--work-item', WK_ID, '--acceptance', 'a', '--validation', 'v'],
-      { cwd: ROOT, stdio: 'pipe' },
-    );
-    expect(run).toThrow(/generated from a slice/);
-    await expect(readFile(join(repo, 'wiki', 'handoffs', 'HO-0001.md'), 'utf8')).rejects.toThrow();
-  });
-
-  it('the CLI still writes an explicit redteam, research and explore_code handoff', async () => {
-    await setup(wkText(TWO_SLICES));
-    for (const [index, mode] of (['redteam', 'research', 'explore_code'] as const).entries()) {
-      execFileSync(
-        TSX,
-        [CLI, 'create-handoff', '--dir', repo, '--subject', 'kb:dispatch', '--allowed-agents', 'claude', '--title', 'T', '--mode', mode, '--acceptance', 'a', '--validation', 'v'],
-        { cwd: ROOT, stdio: 'pipe' },
-      );
-      const parsed = await parseHandoff(join(repo, 'wiki', 'handoffs', `HO-000${index + 1}.md`));
-      if (!parsed.ok) throw new Error(parsed.message);
-      expect(parsed.data.mode).toBe(mode);
-    }
-  });
-
-  it('the MCP create-handoff tool refuses an explicit implement handoff and still takes the advisory modes', async () => {
-    await setup(wkText(TWO_SLICES));
-    const tool = tools.find((t) => t.name === 'create-handoff')!;
-    const explicit = { dir: repo, subject: 'kb:dispatch', allowed_agents: ['claude'], title: 'T', acceptance: ['a'], validation: ['v'] };
-    const refused = (await tool.handler({ ...explicit, mode: 'implement', work_item: WK_ID })) as { ok: boolean; error?: string; message?: string };
-    expect(refused.ok).toBe(false);
-    expect(refused.error).toBe('MISSING_FIELD');
-    expect(refused.message).toContain('generated from a slice');
-    for (const mode of ['redteam', 'research', 'explore_code']) {
-      const written = (await tool.handler({ ...explicit, mode })) as { ok: boolean };
-      expect(written.ok, mode).toBe(true);
-    }
-  });
 
   // Why: a chained clone is cut from base_ref, so a row file only on main is invisible to the worker.
   // A slice chains on the work item's last unmerged delivery; code sets base_ref, the
@@ -953,81 +875,6 @@ describe('createHandoff from a slice row — fix-up and drift', () => {
     expect(admitted.error).toBe('BASE_DRIFT');
   });
 
-  it('the CLI copies all seven grants from the original on a fix-up with no grant flags', async () => {
-    const originalId = await authorOriginalHandoff({
-      runtime_envs: ['envs/python'],
-      vars: ['KEY=value'],
-      data_mounts: ['data/one'],
-      export_mounts: ['export/one'],
-      credentials: ['cred-a'],
-      web: true,
-      timeout_secs: 900,
-    });
-    cutUnmergedDeliveryBranch(originalId);
-    execFileSync(TSX, [
-      CLI, 'create-handoff', '--dir', repo, '--subject', 'kb:dispatch', '--allowed-agents', 'claude',
-      '--wk', WK_ID, '--slice', 's1', '--base-ref', `dispatch/${originalId}`, '--fixup-context', 'F1: fix it',
-    ], { cwd: ROOT, stdio: 'pipe' });
-    // The original claims HO-0001, so this fix-up gets HO-0002.
-    const parsed = await parseHandoff(join(repo, 'wiki', 'handoffs', 'HO-0002.md'));
-    if (!parsed.ok) throw new Error(parsed.message);
-    expect(parsed.data).toMatchObject({
-      runtime_envs: ['envs/python'],
-      vars: ['KEY=value'],
-      data_mounts: ['data/one'],
-      export_mounts: ['export/one'],
-      credentials: ['cred-a'],
-      web: true,
-      timeout_secs: 900,
-    });
-  });
-
-  it('the CLI writes empty grants for a fresh slice handoff with no grant flags', async () => {
-    execFileSync(TSX, [
-      CLI, 'create-handoff', '--dir', repo, '--subject', 'kb:dispatch', '--allowed-agents', 'claude',
-      '--wk', WK_ID, '--slice', 's1',
-    ], { cwd: ROOT, stdio: 'pipe' });
-    const parsed = await parseHandoff(join(repo, 'wiki', 'handoffs', 'HO-0001.md'));
-    if (!parsed.ok) throw new Error(parsed.message);
-    expect(parsed.data).toMatchObject({
-      runtime_envs: [],
-      vars: [],
-      data_mounts: [],
-      export_mounts: [],
-      credentials: [],
-      web: false,
-    });
-  });
-
-  it('the CLI writes an explicit --vars flag whole on a fix-up, and still copies the other six grants', async () => {
-    const originalId = await authorOriginalHandoff({
-      runtime_envs: ['envs/python'],
-      vars: ['KEY=value'],
-      data_mounts: ['data/one'],
-      export_mounts: ['export/one'],
-      credentials: ['cred-a'],
-      web: true,
-      timeout_secs: 900,
-    });
-    cutUnmergedDeliveryBranch(originalId);
-    execFileSync(TSX, [
-      CLI, 'create-handoff', '--dir', repo, '--subject', 'kb:dispatch', '--allowed-agents', 'claude',
-      '--wk', WK_ID, '--slice', 's1', '--base-ref', `dispatch/${originalId}`, '--fixup-context', 'F1: fix it',
-      '--vars', 'A=1',
-    ], { cwd: ROOT, stdio: 'pipe' });
-    // The original claims HO-0001, so this fix-up gets HO-0002.
-    const parsed = await parseHandoff(join(repo, 'wiki', 'handoffs', 'HO-0002.md'));
-    if (!parsed.ok) throw new Error(parsed.message);
-    expect(parsed.data).toMatchObject({
-      runtime_envs: ['envs/python'],
-      vars: ['A=1'],
-      data_mounts: ['data/one'],
-      export_mounts: ['export/one'],
-      credentials: ['cred-a'],
-      web: true,
-      timeout_secs: 900,
-    });
-  });
 });
 
 describe('createHandoff chains a slice on the work item\'s last delivery', () => {

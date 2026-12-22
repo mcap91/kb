@@ -144,32 +144,12 @@ describe('fixup_context through createHandoff, the CLI and the MCP tool', () => 
     expect(parsed.ok && parsed.data.fixup_context).toBe(HARD_TEXT);
   });
 
-  it('the CLI --fixup-context flag reaches the file', async () => {
-    execFileSync(TSX, [CLI,
-      'create-handoff', '--dir', repo, '--subject', 's', '--allowed-agents', 'claude',
-      '--wk', 'WK-0001', '--slice', SLICE_ID, '--base-ref', 'dispatch/HO-0001',
-      '--fixup-context', HARD_TEXT,
-    ], { cwd: ROOT, stdio: 'pipe' });
-    const parsed = await parseHandoff(join(repo, 'wiki', 'handoffs', 'HO-0002.md'));
-    expect(parsed.ok && parsed.data.fixup_context).toBe(HARD_TEXT);
-  });
-
-  it('the MCP create-handoff tool accepts fixup_context and writes it', async () => {
-    const tool = tools.find((t) => t.name === 'create-handoff')!;
-    const shape = (tool.inputSchema as unknown as { shape: Record<string, unknown> }).shape;
-    expect(Object.keys(shape)).toContain('fixup_context');
-    const result = (await tool.handler({ dir: repo, subject: 'kb:dispatch', allowed_agents: ['claude'], wk: 'WK-0001', slice: SLICE_ID, base_ref: 'dispatch/HO-0001', fixup_context: HARD_TEXT })) as { ok: boolean };
-    expect(result.ok).toBe(true);
-    const text = await readFile(join(repo, 'wiki', 'handoffs', 'HO-0002.md'), 'utf8');
-    const parsed = parseHandoffContent(text, 'HO-0002.md');
-    expect(parsed.ok && parsed.data.fixup_context).toBe(HARD_TEXT);
-  });
 });
 
 describe('fixup authoring rules have one source', () => {
   // Why: two typed copies drift; the MCP description and the CLI help must carry the one constant.
   it('the MCP fixup_context description and the CLI help both carry FIXUP_AUTHORING_RULES', () => {
-    const tool = tools.find((t) => t.name === 'create-handoff')!;
+    const tool = tools.find((t) => t.name === 'dispatch')!;
     const shape = (tool.inputSchema as unknown as { shape: Record<string, { description?: string }> }).shape;
     expect(shape.fixup_context.description).toContain(FIXUP_AUTHORING_RULES);
     const help = execFileSync(TSX, [CLI, '--help'], { cwd: ROOT, stdio: 'pipe' }).toString().replace(/\s+/g, ' ');
