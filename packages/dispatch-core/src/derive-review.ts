@@ -62,7 +62,7 @@ import type { DispatchResult } from './errors.js';
 import { ok, fail } from './errors.js';
 import { evidenceForDelivery, renderValidationEvidence, summarizeValidation, validationEvidencePath, type HostValidationSummary } from './host-validation.js';
 import { loadValidationRegistry } from './repo-config.js';
-import { DISPATCH_COMMIT_SUBJECT, findWorkItemChainHead, latestDeliveredRun, refuseConflictsWithHead, undeliveredSlices, walkChain, type ChainMember } from './work-item-chain.js';
+import { checkUnfinishedTailBlocks, DISPATCH_COMMIT_SUBJECT, findWorkItemChainHead, latestDeliveredRun, peekUnfinishedTail, refuseConflictsWithHead, undeliveredSlices, walkChain, type ChainMember } from './work-item-chain.js';
 
 const execFile = promisify(execFileCb);
 
@@ -272,6 +272,15 @@ export async function deriveReview(opts: DeriveReviewOpts): Promise<DispatchResu
   }
   const deliveryBranch = head.data.branch;
   const deliverySha = head.data.sha;
+
+  // The unfinished-work gate: a review covers a chain end that is a delivery, never kept work —
+  // no action a code_review dispatch is for matches a non-empty tail. A lightweight peek at the
+  // tail alone, never the whole chain: the whole-chain walk below is the one place a corrupt
+  // commit elsewhere in the range is judged.
+  const tailPeek = await peekUnfinishedTail(targetDir, deliveryBranch);
+  if (!tailPeek.ok) return tailPeek;
+  const tailCheck = checkUnfinishedTailBlocks(tailPeek.data.tail, null, `A review of ${opts.work_item}`);
+  if (!tailCheck.ok) return tailCheck;
 
   const implementRelativePath = `wiki/handoffs/${head.data.hoId}.md`;
   const implementPath = join(targetDir, implementRelativePath);

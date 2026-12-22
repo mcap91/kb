@@ -1,0 +1,686 @@
+/**
+ * The work item's one branch can carry a stopped run's own kept work: an `unfinished:` commit,
+ * not yet a delivery. These tests cover the gates that read it — a fresh slice, a fix-up, a
+ * review and a merge all wait on an unfinished tail that does not match what they are for, and
+ * admission re-applies the same rule — plus a resumed chain reviewing and merging once its kept
+ * work is finished off by a delivery.
+ */
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { execFile as execFileCallback, execFileSync } from 'node:child_process';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { promisify } from 'node:util';
+
+import { bootstrap } from '@kb/wiki-core';
+import { checkAdmission } from '../packages/dispatch-core/src/admission.js';
+import { createHandoff } from '../packages/dispatch-core/src/create-handoff.js';
+import { deriveReview } from '../packages/dispatch-core/src/derive-review.js';
+import { parseHandoff } from '../packages/dispatch-core/src/ho.js';
+import { mergeDelivery } from '../packages/dispatch-core/src/merge-delivery.js';
+import type { CreateHandoffInput } from '../packages/dispatch-core/src/types.js';
+
+const execFile = promisify(execFileCallback);
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync('git', args, { cwd }).toString().trim();
+}
+
+// ---------------------------------------------------------------------------
+// Section A/B fixture: a work item with a real "## Slices" table, so createHandoff and
+// checkAdmission run the real slice-resolution and scope paths.
+// ---------------------------------------------------------------------------
+
+const WK_ID = 'WK-9301';
+
+function wkText(): string {
+  return [
+    '---',
+    `id: "${WK_ID}"`,
+    'title: "Fixture work item"',
+    'type: feature',
+    'status: todo',
+    '---',
+    '',
+    `# ${WK_ID}: Fixture work item`,
+    '',
+    '## Objective',
+    '',
+    'Make the fixture do the thing.',
+    '',
+    '## Slices',
+    '',
+    '| id | title | write_scope | depends_on | validation | status |',
+    '|----|-------|-------------|------------|------------|--------|',
+    '| s1 | First slice | src/s1.ts | | npm test | todo |',
+    '| s2 | Second slice | src/s2.ts | | npm test | todo |',
+    '',
+    '### Slice s1',
+    '',
+    'Build the S1 part.',
+    '',
+    '#### Acceptance',
+    '',
+    '- [ ] S1 works',
+    '',
+    '### Slice s2',
+    '',
+    'Build the S2 part.',
+    '',
+    '#### Acceptance',
+    '',
+    '- [ ] S2 works',
+    '',
+  ].join('\n');
+}
+
+async function setupWkRepo(dir: string): Promise<void> {
+  await mkdir(join(dir, 'wiki', '.dispatch'), { recursive: true });
+  const boot = await bootstrap({ dir, repo: 'test/repo' });
+  if (!boot.ok) throw new Error(boot.message);
+  await mkdir(join(dir, 'wiki', 'issues'), { recursive: true });
+  await mkdir(join(dir, 'src'), { recursive: true });
+  await writeFile(join(dir, 'wiki', 'issues', `${WK_ID}.md`), wkText());
+  await writeFile(join(dir, 'src', 's1.ts'), 'export const s1 = 1;\n');
+  await writeFile(join(dir, 'src', 's2.ts'), 'export const s2 = 1;\n');
+  git(dir, 'init', '-q');
+  git(dir, 'config', 'user.email', 't@example.com');
+  git(dir, 'config', 'user.name', 'T');
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-q', '-m', 'init');
+}
+
+/** Hand-builds and commits `wiki/handoffs/<hoId>.md` on the mother's current branch, as a delivery's own handoff is authored. */
+async function authorHandoff(dir: string, hoId: string, fields: { slice: string; fixupContext?: string }): Promise<void> {
+  const path = join(dir, 'wiki', 'handoffs', `${hoId}.md`);
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(
+    path,
+    [
+      '---',
+      `id: ${hoId}`,
+      `title: "Kept work fixture ${hoId}"`,
+      'mode: implement',
+      'write_scope: []',
+      'base_ref: null',
+      'web: false',
+      'credentials: []',
+      'read_first: []',
+      `work_item: ${WK_ID}`,
+      `slice: ${fields.slice}`,
+      'acceptance:',
+      '  - "AC-1: placeholder"',
+      'validation: ["true"]',
+      'status: draft',
+      ...(fields.fixupContext !== undefined ? [`fixup_context: ${JSON.stringify(fields.fixupContext)}`] : []),
+      '---',
+      '',
+      `# ${hoId}`,
+      '',
+    ].join('\n'),
+    'utf-8',
+  );
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-q', '-m', `author ${hoId}`);
+}
+
+/** Commits `subject` onto `dispatch/<WK_ID>` (creating it the first time), with the given file writes/removals, then returns to the branch checked out before. */
+function commitOnWorkItemBranch(
+  dir: string,
+  subject: string,
+  changes: { write?: Record<string, string>; remove?: string[] } = {},
+): string {
+  const branch = `dispatch/${WK_ID}`;
+  const current = git(dir, 'rev-parse', '--abbrev-ref', 'HEAD');
+  let exists = true;
+  try {
+    execFileSync('git', ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], { cwd: dir, stdio: 'ignore' });
+  } catch {
+    exists = false;
+  }
+  if (exists) {
+    git(dir, 'checkout', '-q', branch);
+  } else {
+    git(dir, 'checkout', '-q', '-b', branch);
+  }
+  for (const [rel, text] of Object.entries(changes.write ?? {})) {
+    const abs = join(dir, rel);
+    mkdirSync(dirname(abs), { recursive: true });
+    writeFileSync(abs, text);
+  }
+  for (const rel of changes.remove ?? []) {
+    rmSync(join(dir, rel));
+  }
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-q', '-m', subject);
+  const sha = git(dir, 'rev-parse', 'HEAD');
+  git(dir, 'checkout', '-q', current);
+  return sha;
+}
+
+describe('createHandoff resumes or waits on kept work', () => {
+  let repo: string;
+
+  beforeEach(async () => {
+    repo = await mkdtemp(join(tmpdir(), 'kb-kept-work-create-'));
+    await setupWkRepo(repo);
+  });
+
+  afterEach(async () => {
+    await rm(repo, { recursive: true, force: true });
+  });
+
+  function input(overrides: Partial<CreateHandoffInput> = {}): CreateHandoffInput {
+    return { dir: repo, work_item: WK_ID, slice: 's1', ...overrides };
+  }
+
+  it('an unfinished tail of s1 refuses a dispatch of s2, naming s1, the kind and the kept commit, writing no handoff', async () => {
+    await authorHandoff(repo, 'HO-9101', { slice: 's1' });
+    const kept = commitOnWorkItemBranch(repo, 'unfinished: HO-9101', { write: { 'src/s1.ts': 'export const s1 = 2;\n' } });
+    const before = await readdir(join(repo, 'wiki', 'handoffs'));
+
+    const result = await createHandoff(input({ slice: 's2' }));
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('SLICE_NOT_READY');
+    expect((result.detail as { reason: string }).reason).toBe('unfinished_work');
+    expect((result.detail as { slice: string }).slice).toBe('s1');
+    expect((result.detail as { kind: string }).kind).toBe('slice');
+    expect(result.message).toContain('s1');
+    expect(result.message).toContain(kept);
+
+    const after = await readdir(join(repo, 'wiki', 'handoffs'));
+    expect(after).toEqual(before);
+  });
+
+  it('an unfinished tail of s1 (slice) refuses a fix-up of s1 (the other kind), naming the kind', async () => {
+    // A clean delivery first, so the branch's chain head carries a delivery (fixupHead resolves);
+    // the kept work on top is slice s1, kind "slice" — the fix-up being dispatched is the other kind.
+    await authorHandoff(repo, 'HO-9150', { slice: 's1' });
+    commitOnWorkItemBranch(repo, 'dispatch: HO-9150', { write: { 'src/s1.ts': 'export const s1 = 2;\n' } });
+    await authorHandoff(repo, 'HO-9102', { slice: 's1' });
+    commitOnWorkItemBranch(repo, 'unfinished: HO-9102', { write: { 'src/s1.ts': 'export const s1 = 3;\n' } });
+
+    const result = await createHandoff(input({ slice: 's1', fixup_context: 'fix the thing' }));
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('SLICE_NOT_READY');
+    expect((result.detail as { reason: string }).reason).toBe('unfinished_work');
+    expect((result.detail as { kind: string }).kind).toBe('slice');
+  });
+
+  it('a dispatch of the matching slice writes its handoff on the branch and is not refused already_delivered', async () => {
+    await authorHandoff(repo, 'HO-9103', { slice: 's1' });
+    commitOnWorkItemBranch(repo, 'unfinished: HO-9103', { write: { 'src/s1.ts': 'export const s1 = 2;\n' } });
+
+    const result = await createHandoff(input({ slice: 's1' }));
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(`expected ok, got ${result.error}: ${result.message}`);
+
+    const parsed = await parseHandoff(result.data.handoffPath);
+    if (!parsed.ok) throw new Error(parsed.message);
+    expect(parsed.data.base_ref).toBe(`dispatch/${WK_ID}`);
+  });
+
+  it('a branch of only unfinished: commits of s1 lets a dispatch of s1 through with no head-evidence check', async () => {
+    await authorHandoff(repo, 'HO-9104', { slice: 's1' });
+    commitOnWorkItemBranch(repo, 'unfinished: HO-9104', { write: { 'src/s1.ts': 'export const s1 = 2;\n' } });
+
+    // No delivered run or evidence exists anywhere — a head-evidence check would refuse
+    // no_head_evidence. It does not run.
+    const result = await createHandoff(input({ slice: 's1' }));
+    expect(result.ok).toBe(true);
+  });
+
+  it('a branch of only unfinished: commits refuses a fix-up as for a work item with no unmerged delivery', async () => {
+    await authorHandoff(repo, 'HO-9105', { slice: 's1' });
+    commitOnWorkItemBranch(repo, 'unfinished: HO-9105', { write: { 'src/s1.ts': 'export const s1 = 2;\n' } });
+
+    const result = await createHandoff(input({ slice: 's1', fixup_context: 'fix the thing' }));
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('INVALID_HANDOFF');
+    expect(result.message).toContain('has none');
+  });
+
+  it('a resume whose kept work changes a path outside the current write_scope is refused unfinished_out_of_scope, naming the path', async () => {
+    await authorHandoff(repo, 'HO-9106', { slice: 's1' });
+    commitOnWorkItemBranch(repo, 'unfinished: HO-9106', { write: { 'src/other.ts': 'export const other = 1;\n' } });
+
+    const before = await readdir(join(repo, 'wiki', 'handoffs'));
+    const result = await createHandoff(input({ slice: 's1' }));
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('SLICE_NOT_READY');
+    expect((result.detail as { reason: string }).reason).toBe('unfinished_out_of_scope');
+    expect((result.detail as { paths: string[] }).paths).toContain('src/other.ts');
+    expect(result.message).toContain('src/other.ts');
+
+    const after = await readdir(join(repo, 'wiki', 'handoffs'));
+    expect(after).toEqual(before);
+  });
+
+  it('a resume whose kept work deletes an exact-file write_scope entry is refused unfinished_out_of_scope, naming the entry', async () => {
+    await authorHandoff(repo, 'HO-9107', { slice: 's1' });
+    commitOnWorkItemBranch(repo, 'unfinished: HO-9107', { remove: ['src/s1.ts'] });
+
+    const result = await createHandoff(input({ slice: 's1' }));
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('SLICE_NOT_READY');
+    expect((result.detail as { reason: string }).reason).toBe('unfinished_out_of_scope');
+    expect((result.detail as { paths: string[] }).paths).toContain('src/s1.ts');
+  });
+});
+
+describe('checkAdmission re-applies the unfinished-work gate', () => {
+  let repo: string;
+
+  beforeEach(async () => {
+    repo = await mkdtemp(join(tmpdir(), 'kb-kept-work-admission-'));
+    await setupWkRepo(repo);
+  });
+
+  afterEach(async () => {
+    await rm(repo, { recursive: true, force: true });
+  });
+
+  it('refuses unfinished_work when a kept commit of another slice lands after the handoff was written', async () => {
+    // HO-9201 is a fix-up of s1, built on a clean delivery (no tail at authoring time).
+    await authorHandoff(repo, 'HO-9200', { slice: 's1' });
+    commitOnWorkItemBranch(repo, 'dispatch: HO-9200', { write: { 'src/s1.ts': 'export const s1 = 2;\n' } });
+
+    const written = await createHandoff({ dir: repo, work_item: WK_ID, slice: 's1', fixup_context: 'fix the thing' });
+    expect(written.ok).toBe(true);
+    if (!written.ok) throw new Error(`expected ok, got ${written.error}: ${written.message}`);
+
+    // A different run of the work item ends and lands its own kept work — slice s2, not s1 — before this run's admission.
+    await authorHandoff(repo, 'HO-9202', { slice: 's2' });
+    commitOnWorkItemBranch(repo, 'unfinished: HO-9202', { write: { 'src/s2.ts': 'export const s2 = 2;\n' } });
+
+    const parsed = await parseHandoff(written.data.handoffPath);
+    if (!parsed.ok) throw new Error(parsed.message);
+    const result = await checkAdmission(parsed.data, repo);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('SLICE_NOT_READY');
+    expect((result.detail as { reason: string }).reason).toBe('unfinished_work');
+    expect((result.detail as { slice: string }).slice).toBe('s2');
+  });
+
+  it('refuses unfinished_out_of_scope when a later kept commit of the same slice lands out of scope before admission', async () => {
+    // The branch holds only unfinished work for s1 — no delivery, no head-evidence check.
+    await authorHandoff(repo, 'HO-9203', { slice: 's1' });
+    commitOnWorkItemBranch(repo, 'unfinished: HO-9203', { write: { 'src/s1.ts': 'export const s1 = 2;\n' } });
+
+    const written = await createHandoff({ dir: repo, work_item: WK_ID, slice: 's1' });
+    expect(written.ok).toBe(true);
+    if (!written.ok) throw new Error(`expected ok, got ${written.error}: ${written.message}`);
+
+    // A different run of the same slice lands more kept work, now touching a path outside scope.
+    await authorHandoff(repo, 'HO-9230', { slice: 's1' });
+    commitOnWorkItemBranch(repo, 'unfinished: HO-9230', { write: { 'src/other.ts': 'export const other = 1;\n' } });
+
+    const parsed = await parseHandoff(written.data.handoffPath);
+    if (!parsed.ok) throw new Error(parsed.message);
+    const result = await checkAdmission(parsed.data, repo);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('SLICE_NOT_READY');
+    expect((result.detail as { reason: string }).reason).toBe('unfinished_out_of_scope');
+    expect((result.detail as { paths: string[] }).paths).toContain('src/other.ts');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Section C/D fixture: no "## Slices" table at all (undeliveredSlices then requires nothing,
+// exactly as the rest of the merge-delivery suite relies on) — deriveReview and mergeDelivery,
+// and a resumed chain through both.
+// ---------------------------------------------------------------------------
+
+async function initMergeRepo(dir: string): Promise<void> {
+  await execFile('git', ['init', dir]);
+  await execFile('git', ['config', 'user.email', 'test@test.com'], { cwd: dir });
+  await execFile('git', ['config', 'user.name', 'Test'], { cwd: dir });
+  await mkdir(join(dir, 'wiki', 'handoffs'), { recursive: true });
+  await mkdir(join(dir, 'wiki', '.dispatch'), { recursive: true });
+  await writeFile(join(dir, 'dummy.txt'), 'seed\n');
+  await writeFile(join(dir, '.gitignore'), '.agent-runs/\n');
+  await writeFile(
+    join(dir, 'wiki', '.dispatch', 'validation.json'),
+    JSON.stringify({ schema_version: 1, commands: [{ name: 'test', argv: ['bash', '-c', 'exit 0'], timeout_ms: 30000 }] }),
+  );
+  await execFile('git', ['add', '-A'], { cwd: dir });
+  await execFile('git', ['commit', '-m', 'init'], { cwd: dir });
+}
+
+async function headSha(dir: string): Promise<string> {
+  const { stdout } = await execFile('git', ['rev-parse', 'HEAD'], { cwd: dir });
+  return stdout.trim();
+}
+
+async function workItemOf(dir: string, handoffId: string): Promise<string> {
+  const content = await readFile(join(dir, 'wiki', 'handoffs', `${handoffId}.md`), 'utf8');
+  const match = content.match(/^work_item:\s*"?([^"\n]+)"?\s*$/m);
+  if (!match) throw new Error(`${handoffId}.md has no work_item field`);
+  return match[1]!;
+}
+
+async function writeAndCommit(dir: string, files: Record<string, string>, message: string): Promise<void> {
+  for (const [relPath, content] of Object.entries(files)) {
+    await writeFile(join(dir, relPath), content);
+  }
+  await execFile('git', ['add', '-A'], { cwd: dir });
+  await execFile('git', ['commit', '-m', message], { cwd: dir });
+}
+
+function makeImplementHO(id: string, title: string, workItem: string, fixupContext?: string, slice?: string): string {
+  return [
+    '---',
+    'schema_version: 1',
+    `id: "${id}"`,
+    `title: "${title}"`,
+    'mode: implement',
+    'write_scope:',
+    '  - packages/',
+    'acceptance:',
+    '  - Tests pass',
+    'validation:',
+    '  - npm test',
+    'status: draft',
+    `work_item: "${workItem}"`,
+    'base_ref:',
+    ...(slice !== undefined ? [`slice: "${slice}"`] : []),
+    ...(fixupContext !== undefined ? [`fixup_context: ${JSON.stringify(fixupContext)}`] : []),
+    '---',
+    '',
+    `# ${id}: ${title}`,
+    '',
+  ].join('\n');
+}
+
+const REVIEWED_RUN = 'RUN-00000000-0000-4000-8000-000000000001';
+const REVIEWED_SHA_STAMP = '__REVIEWED_SHA__';
+
+function makeReviewHO(id: string, title: string, baseRef: string, workItem: string): string {
+  return [
+    '---',
+    'schema_version: 1',
+    `id: "${id}"`,
+    `title: "${title}"`,
+    'mode: code_review',
+    'write_scope:',
+    '  - packages/',
+    'acceptance:',
+    '  - Tests pass',
+    'validation:',
+    '  - npm test',
+    'status: draft',
+    `work_item: "${workItem}"`,
+    `base_ref: ${baseRef}`,
+    `reviewed_run: "${REVIEWED_RUN}"`,
+    `reviewed_sha: "${REVIEWED_SHA_STAMP}"`,
+    '---',
+    '',
+    `# ${id}: ${title}`,
+    '',
+  ].join('\n');
+}
+
+function makeReviewResponse(subject: string): string {
+  const payload = {
+    schema_version: 'kb-dispatch-recovery.v1',
+    reported_role: 'reviewer',
+    reported_subject: subject,
+    reported_outcome: 'no_findings',
+    summary: 'Review complete',
+    findings: [],
+    finding_counts: { total: 0, blocking: 0, critical: 0, high: 0, medium: 0, low: 0, info: 0 },
+    reviewed_controls: [],
+    kind: null,
+  };
+  return [
+    '---',
+    `handoff_id: ${subject}`,
+    'outcome: delivered',
+    'recovery_outcome: no_findings',
+    'recovery_valid: true',
+    'worker_report_chars: 500',
+    '---',
+    '',
+    '# Response: Code review',
+    '',
+    '## Outcome',
+    'Delivered.',
+    '',
+    '## Worker Report (evidence, not verdict)',
+    '',
+    'Some review narration text.',
+    '',
+    '```kb-dispatch-recovery.v1',
+    JSON.stringify(payload, null, 2),
+    '```',
+    '',
+    '## Recovery Signal',
+    '',
+    '**Reported outcome:** no_findings',
+    '',
+    'Review complete',
+    '',
+  ].join('\n');
+}
+
+async function writeDeliveredRun(dir: string, handoffId: string): Promise<void> {
+  const workItem = await workItemOf(dir, handoffId);
+  const stateDir = join(dir, '.agent-runs', 'runs', handoffId, REVIEWED_RUN);
+  await mkdir(stateDir, { recursive: true });
+  await writeFile(
+    join(stateDir, 'state.json'),
+    JSON.stringify({ schema_version: 2, outcome: 'delivered', branch: `dispatch/${workItem}`, completed_at: '2026-11-09T00:00:01.000Z' }),
+  );
+}
+
+function passingTestStepResult(): Record<string, unknown> {
+  return {
+    name: 'test',
+    argv: ['bash', '-c', 'exit 0'],
+    network: false,
+    exit_code: 0,
+    signal: null,
+    timed_out: false,
+    duration_ms: 1,
+    stdout_tail: '',
+    stderr_tail: '',
+    output_truncated: false,
+    result: 'pass',
+  };
+}
+
+async function writeEvidence(dir: string, handoffId: string): Promise<void> {
+  const { loadValidationRegistry, validationRegistryFingerprint } = await import('../packages/dispatch-core/src/repo-config.js');
+  const workItem = await workItemOf(dir, handoffId);
+  const { stdout } = await execFile('git', ['rev-parse', `dispatch/${workItem}`], { cwd: dir });
+  const path = join(dir, '.agent-runs', 'runs', handoffId, REVIEWED_RUN, 'validation-evidence.json');
+  await mkdir(join(path, '..'), { recursive: true });
+  const loaded = await loadValidationRegistry(dir);
+  const registryFingerprint = validationRegistryFingerprint(loaded.ok ? loaded.data : null);
+  await writeFile(
+    path,
+    JSON.stringify({
+      schema_version: 1,
+      handoff_id: handoffId,
+      run_id: REVIEWED_RUN,
+      delivery_branch: `dispatch/${workItem}`,
+      delivery_sha: stdout.trim(),
+      registry_fingerprint: registryFingerprint,
+      started_at: '2026-11-09T00:00:00.000Z',
+      completed_at: '2026-11-09T00:00:01.000Z',
+      setup: null,
+      commands: [passingTestStepResult()],
+      outcome: 'pass',
+    }),
+  );
+}
+
+/**
+ * Lands `handoffId`'s delivery commit (subject `dispatch: <handoffId>`) on `dispatch/<work item>`,
+ * stamps any review HO whose `base_ref` marks it as reviewing this handoff with the real delivery
+ * sha, and writes a delivered run + passing evidence for it — as `createDeliveryBranch` does in
+ * the rest of this suite's sibling file, trimmed to what this file's fixtures need.
+ */
+async function deliverChainCommit(
+  dir: string,
+  handoffId: string,
+  files: Record<string, string>,
+): Promise<void> {
+  const workItem = await workItemOf(dir, handoffId);
+  const branchName = `dispatch/${workItem}`;
+  const { stdout } = await execFile('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: dir });
+  const baseBranch = stdout.trim();
+  let exists = true;
+  try {
+    await execFile('git', ['rev-parse', '--verify', '--quiet', `refs/heads/${branchName}`], { cwd: dir });
+  } catch {
+    exists = false;
+  }
+  if (exists) {
+    await execFile('git', ['checkout', branchName], { cwd: dir });
+  } else {
+    await execFile('git', ['checkout', '-b', branchName], { cwd: dir });
+  }
+  for (const [relPath, content] of Object.entries(files)) {
+    await mkdir(join(dir, relPath, '..'), { recursive: true });
+    await writeFile(join(dir, relPath), content);
+  }
+  await execFile('git', ['add', '-A'], { cwd: dir });
+  await execFile('git', ['commit', '-m', `dispatch: ${handoffId}`], { cwd: dir });
+  const deliverySha = (await execFile('git', ['rev-parse', 'HEAD'], { cwd: dir })).stdout.trim();
+  await execFile('git', ['checkout', baseBranch], { cwd: dir });
+
+  const handoffsDir = join(dir, 'wiki', 'handoffs');
+  const reviewMarker = `dispatch/${handoffId}`;
+  for (const file of await readdir(handoffsDir)) {
+    const content = await readFile(join(handoffsDir, file), 'utf8');
+    if (content.includes(`base_ref: ${reviewMarker}\n`) && content.includes(REVIEWED_SHA_STAMP)) {
+      await writeFile(join(handoffsDir, file), content.replace(REVIEWED_SHA_STAMP, deliverySha));
+    }
+  }
+  if ((await execFile('git', ['status', '--porcelain'], { cwd: dir })).stdout.trim() !== '') {
+    await execFile('git', ['commit', '-a', '-m', `derive-review stamps for ${handoffId}`], { cwd: dir });
+  }
+  await writeDeliveredRun(dir, handoffId);
+  await writeEvidence(dir, handoffId);
+}
+
+/** Lands a kept commit (subject `unfinished: <handoffId>`) on `dispatch/<work item>` — never delivered, never reviewed. */
+async function keepChainCommit(dir: string, handoffId: string, files: Record<string, string>): Promise<void> {
+  const workItem = await workItemOf(dir, handoffId);
+  const branchName = `dispatch/${workItem}`;
+  const { stdout } = await execFile('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: dir });
+  const baseBranch = stdout.trim();
+  let exists = true;
+  try {
+    await execFile('git', ['rev-parse', '--verify', '--quiet', `refs/heads/${branchName}`], { cwd: dir });
+  } catch {
+    exists = false;
+  }
+  if (exists) {
+    await execFile('git', ['checkout', branchName], { cwd: dir });
+  } else {
+    await execFile('git', ['checkout', '-b', branchName], { cwd: dir });
+  }
+  for (const [relPath, content] of Object.entries(files)) {
+    await mkdir(join(dir, relPath, '..'), { recursive: true });
+    await writeFile(join(dir, relPath), content);
+  }
+  await execFile('git', ['add', '-A'], { cwd: dir });
+  await execFile('git', ['commit', '-m', `unfinished: ${handoffId}`], { cwd: dir });
+  await execFile('git', ['checkout', baseBranch], { cwd: dir });
+}
+
+describe('deriveReview and mergeDelivery wait on kept work', () => {
+  let repoDir: string;
+
+  beforeEach(async () => {
+    repoDir = await mkdtemp(join(tmpdir(), 'kb-kept-work-review-'));
+    await initMergeRepo(repoDir);
+  });
+
+  afterEach(async () => {
+    await rm(repoDir, { recursive: true, force: true });
+  });
+
+  it('dispatch with mode: code_review refuses unfinished_work while the branch has an unfinished tail', async () => {
+    await writeAndCommit(repoDir, { 'wiki/handoffs/HO-0001.md': makeImplementHO('HO-0001', 'Implement thing', 'WK-9302', undefined, 's1') }, 'add implement HO');
+    await deliverChainCommit(repoDir, 'HO-0001', { 's1.ts': 'export const s1 = 1;\n' });
+    await writeAndCommit(repoDir, { 'wiki/handoffs/HO-0002.md': makeImplementHO('HO-0002', 'Fix thing', 'WK-9302', undefined, 's2') }, 'add implement HO');
+    await keepChainCommit(repoDir, 'HO-0002', { 's2-kept.ts': 'export const kept = 1;\n' });
+
+    const result = await deriveReview({ dir: repoDir, work_item: 'WK-9302' });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('SLICE_NOT_READY');
+    expect((result.detail as { reason: string }).reason).toBe('unfinished_work');
+  });
+
+  it('mergeDelivery refuses unfinished_work while the branch has an unfinished tail', async () => {
+    await writeAndCommit(repoDir, { 'wiki/handoffs/HO-0003.md': makeImplementHO('HO-0003', 'Implement thing', 'WK-9303', undefined, 's1') }, 'add implement HO');
+    await deliverChainCommit(repoDir, 'HO-0003', { 's1.ts': 'export const s1 = 1;\n' });
+    await writeAndCommit(repoDir, { 'wiki/handoffs/HO-0004.md': makeImplementHO('HO-0004', 'Fix thing', 'WK-9303', undefined, 's2') }, 'add implement HO');
+    await keepChainCommit(repoDir, 'HO-0004', { 's2-kept.ts': 'export const kept = 1;\n' });
+
+    const beforeHead = await headSha(repoDir);
+    const result = await mergeDelivery({ dir: repoDir, work_item: 'WK-9303' });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('SLICE_NOT_READY');
+    expect((result.detail as { reason: string }).reason).toBe('unfinished_work');
+    expect(await headSha(repoDir)).toBe(beforeHead);
+  });
+});
+
+describe('a resumed chain reviews and merges', () => {
+  let repoDir: string;
+
+  beforeEach(async () => {
+    repoDir = await mkdtemp(join(tmpdir(), 'kb-kept-work-merge-'));
+    await initMergeRepo(repoDir);
+  });
+
+  afterEach(async () => {
+    await rm(repoDir, { recursive: true, force: true });
+  });
+
+  it('absorbs a kept commit into the delivery that finishes it, and merges a later kept-then-fixed-up commit', async () => {
+    const workItem = 'WK-9304';
+    await writeAndCommit(
+      repoDir,
+      {
+        'wiki/handoffs/HO-0001.md': makeImplementHO('HO-0001', 'Slice one', workItem, undefined, 's1'),
+        'wiki/handoffs/HO-0002.md': makeImplementHO('HO-0002', 'Slice two', workItem, undefined, 's2'),
+        'wiki/handoffs/HO-0003.md': makeReviewHO('HO-0003', 'Code review', 'dispatch/HO-0002', workItem),
+        'wiki/handoffs/HO-0003.response.md': makeReviewResponse('HO-0002'),
+        'wiki/handoffs/HO-0004.md': makeImplementHO('HO-0004', 'Fix slice two', workItem, 'fix the thing', 's2'),
+      },
+      'add handoffs',
+    );
+
+    await deliverChainCommit(repoDir, 'HO-0001', { 's1.ts': 'export const s1 = 1;\n' });
+    await keepChainCommit(repoDir, 'HO-0002', { 's2-kept.ts': 'export const kept = 1;\n' });
+    await deliverChainCommit(repoDir, 'HO-0002', { 's2.ts': 'export const s2 = 1;\n' });
+    // A kept commit landing after the governing review (HO-0003, reviewed_sha = HO-0002's
+    // delivery) is allowed once a fix-up delivery (HO-0004) follows it.
+    await keepChainCommit(repoDir, 'HO-0004', { 's2-fix-kept.ts': 'export const fixKept = 1;\n' });
+    await deliverChainCommit(repoDir, 'HO-0004', { 's2-fix.ts': 'export const fix = 1;\n' });
+
+    const result = await mergeDelivery({ dir: repoDir, work_item: workItem });
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(`expected ok, got: ${result.error}: ${result.message}`);
+    expect(result.data.reviewId).toBe('HO-0003');
+    // Three deliveries (HO-0001, HO-0002, HO-0004) — the same count as a chain with no kept
+    // commits at all: a kept commit is never a member, so it never inflates this count.
+    expect(result.data.implementDeliveries).toBe(3);
+    await execFile('git', ['cat-file', '-e', 'HEAD:s2-fix.ts'], { cwd: repoDir });
+  });
+});

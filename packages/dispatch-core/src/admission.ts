@@ -31,7 +31,15 @@ import { checkWriteScopeEntryKind, validateWriteScopeChain } from './write-scope
 import { checkDataMountEntry, isMountableRoot, isWithinRoot } from './mountability.js';
 import { MOUNT_NAME, getHostConfigPath, loadHostConfig, type HostConfig } from './host-config.js';
 import { loadLimitsConfig } from './repo-config.js';
-import { findActiveWorkItemRun, findWorkItemChainHead, refuseConflictsWithHead } from './work-item-chain.js';
+import {
+  checkUnfinishedTailBlocks,
+  checkUnfinishedTailScope,
+  findActiveWorkItemRun,
+  findWorkItemChainHead,
+  peekUnfinishedTail,
+  refuseConflictsWithHead,
+  type ChainCommitKind,
+} from './work-item-chain.js';
 
 const execFile = promisify(execFileCb);
 
@@ -916,6 +924,52 @@ export async function checkWorkItemChain(handoff: Handoff, repoRoot: string, exc
         `with stop-run, then dispatch again.`,
       { handoffId: activeRun.data.hoId, runId: activeRun.data.runId },
     );
+  }
+
+  // The unfinished-work gate, applied again: a run of the work item that was still active when
+  // this handoff was written can end and land its own kept work before this admission runs. A
+  // lightweight peek at the tail alone, never the whole chain.
+  if (chainEnd !== null) {
+    const tailPeek = await peekUnfinishedTail(repoRoot, chainEnd);
+    if (!tailPeek.ok) return tailPeek;
+    const { tail: unfinishedTail, keptWorkBaseSha } = tailPeek.data;
+    const kind: ChainCommitKind = (handoff.fixup_context ?? '').trim() !== '' ? 'fixup' : 'slice';
+
+    const tailCheck = checkUnfinishedTailBlocks(unfinishedTail, { slice: handoff.slice ?? '', kind }, `Handoff ${handoff.id}`);
+    if (!tailCheck.ok) return tailCheck;
+
+    if (unfinishedTail.length > 0) {
+      const workItemRelativePath = `wiki/issues/${handoff.work_item}.md`;
+      let workItemText: string;
+      try {
+        workItemText = await readFile(join(resolve(repoRoot), workItemRelativePath), 'utf-8');
+      } catch (err) {
+        return fail(
+          'BAD_RECORD',
+          `Handoff ${handoff.id} declares work_item "${handoff.work_item}", but ${workItemRelativePath} cannot be read.`,
+          err,
+        );
+      }
+      const slices = readSlices(workItemText);
+      if (!slices.ok) return fail('BAD_RECORD', `Handoff ${handoff.id}: ${workItemRelativePath} ${slices.message}`, slices);
+      const row = slices.data.find((candidate) => candidate.id === handoff.slice);
+      if (row === undefined) {
+        return fail(
+          'BAD_RECORD',
+          `Handoff ${handoff.id} declares slice "${handoff.slice}" of ${handoff.work_item}, but ${workItemRelativePath} has no such row in its "## Slices" table.`,
+        );
+      }
+
+      const scopeCheck = await checkUnfinishedTailScope(
+        repoRoot,
+        unfinishedTail,
+        keptWorkBaseSha!,
+        head.data!.sha,
+        row.write_scope,
+        `Handoff ${handoff.id}`,
+      );
+      if (!scopeCheck.ok) return scopeCheck;
+    }
   }
 
   return ok(null);

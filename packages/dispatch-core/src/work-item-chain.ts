@@ -12,6 +12,7 @@ import { promisify } from 'node:util';
 
 import { buildDependencyProjection, readSlices, TERMINAL_PREDECESSOR_STATUSES, type DependencyProjection, type SliceRow } from '@kb/wiki-core';
 
+import { checkWriteScope } from './delivery.js';
 import type { DispatchResult } from './errors.js';
 import { ok, fail } from './errors.js';
 import { parseHandoff, type Handoff } from './ho.js';
@@ -20,8 +21,31 @@ import { isRunActive } from './run-state.js';
 
 const execFile = promisify(execFileCb);
 
-/** The only commit subject a chain member may carry. */
+/** The subject a delivery commit carries. */
 export const DISPATCH_COMMIT_SUBJECT = /^dispatch: (HO-\d{4,})$/;
+
+/** The subject a kept-work commit carries: a stopped run's work, not yet delivered. */
+export const UNFINISHED_COMMIT_SUBJECT = /^unfinished: (HO-\d{4,})$/;
+
+/** `slice` for an ordinary build, `fixup` when the handoff's `fixup_context` is not blank. */
+export type ChainCommitKind = 'slice' | 'fixup';
+
+/** One kept commit at the end of the branch, after its newest delivery (or, with no delivery, from the branch's base). */
+export interface UnfinishedTailEntry {
+  commitSha: string;
+  hoId: string;
+  slice: string;
+  kind: ChainCommitKind;
+}
+
+function kindOf(handoff: Pick<Handoff, 'fixup_context'>): ChainCommitKind {
+  return (handoff.fixup_context ?? '').trim() !== '' ? 'fixup' : 'slice';
+}
+
+/** `"fix-up"` or `"slice"`, for a message. */
+function kindLabel(kind: ChainCommitKind): string {
+  return kind === 'fixup' ? 'fix-up' : 'slice';
+}
 
 /** A `git merge-tree --write-tree` tree id: SHA-1 (40 hex) or SHA-256 (64 hex), lowercase. */
 const TREE_ID = /^[0-9a-f]{40}$|^[0-9a-f]{64}$/;
@@ -102,7 +126,7 @@ export async function refuseConflictsWithHead(dir: string, branch: string, label
   );
 }
 
-/** One commit in the reviewed chain, and the implement HO its subject names. */
+/** One delivery commit in the reviewed chain, and the implement HO its subject names. */
 export interface ChainMember {
   hoId: string;
   commitSha: string;
@@ -113,20 +137,29 @@ export interface ChainMember {
 /**
  * Walk `HEAD..deliveryBranch` in the mother checkout — exactly the range `merge-delivery`
  * merges (`mergeDelivery` moves the current branch by fast-forward to the gated sha or to a merge
- * commit of it). Every commit must
- * be linear (one parent — a merge commit refuses) with subject `dispatch: HO-XXXX`, whose
- * named HO parses from disk with `mode: implement` (the wiki layer is read live, never from
- * the commit's own git tree: a chained HO's own `.md` file is authored on the mother's
- * current branch, never on the dispatch/ branches themselves). Its head handoff is the newest
- * commit's — `deliveryBranch` names the work item's one chain, so there is no separate
- * handoff id to check the newest commit against. An empty range (already merged) refuses.
- * Returns members newest-first (head first, then older) plus `rangeBase`, the parent of the
- * oldest member's commit.
+ * commit of it). Every commit must be linear (one parent — a merge commit refuses) with subject
+ * `dispatch: HO-XXXX` (a delivery) or `unfinished: HO-XXXX` (a kept commit), whose named HO parses
+ * from disk with `mode: implement` (the wiki layer is read live, never from the commit's own git
+ * tree: a chained HO's own `.md` file is authored on the mother's current branch, never on the
+ * dispatch/ branches themselves). A missing or unparseable handoff, or one that is not
+ * `mode: implement`, refuses the same way for either commit kind. Any other subject refuses.
+ *
+ * A kept commit is never a member. The leading run of kept commits at the tip, before any
+ * delivery, is the unfinished tail (`unfinishedTail`, newest first) — present with no member when
+ * the whole range is kept work, and never a cause to refuse or throw on its own. A kept commit
+ * that instead sits directly below a delivery, with the same slice and kind as that delivery, is
+ * absorbed into it: that delivery's own `parentSha` is pushed back to cover it (and any further
+ * matching kept commit below it), so the member's range starts where the kept work starts. A kept
+ * commit below a delivery whose slice or kind does not match refuses `BAD_RECORD`.
+ *
+ * Returns members newest-first (head first, then older), the unfinished tail (newest first), and
+ * `rangeBase` — the parent of the oldest commit of the whole range, kept or delivered. An empty
+ * range (already merged) refuses.
  */
 export async function walkChain(
   targetDir: string,
   deliveryBranch: string,
-): Promise<DispatchResult<{ membersNewestFirst: ChainMember[]; rangeBase: string }>> {
+): Promise<DispatchResult<{ membersNewestFirst: ChainMember[]; unfinishedTail: UnfinishedTailEntry[]; rangeBase: string }>> {
   let rangeOut: string;
   try {
     const { stdout } = await execFile('git', ['rev-list', '--topo-order', `HEAD..${deliveryBranch}`], { cwd: targetDir });
@@ -146,6 +179,11 @@ export async function walkChain(
   }
 
   const members: ChainMember[] = [];
+  const unfinishedTail: UnfinishedTailEntry[] = [];
+  let nearestNewerDelivery: { slice: string; kind: ChainCommitKind } | null = null;
+  let extendingMember: ChainMember | null = null;
+  let rangeBase = '';
+
   for (const commitSha of shas) {
     let parentsLine: string;
     let subject: string;
@@ -165,15 +203,18 @@ export async function walkChain(
         `Commit ${commitSha} in range HEAD..${deliveryBranch} has ${parentShas.length} parents; the chain must be a linear sequence of dispatch deliveries, not a merge commit.`,
       );
     }
+    const parentSha = parentShas[0]!;
+    rangeBase = parentSha;
 
-    const subjectMatch = DISPATCH_COMMIT_SUBJECT.exec(subject);
-    if (!subjectMatch) {
+    const deliveryMatch = DISPATCH_COMMIT_SUBJECT.exec(subject);
+    const unfinishedMatch = deliveryMatch ? null : UNFINISHED_COMMIT_SUBJECT.exec(subject);
+    if (!deliveryMatch && !unfinishedMatch) {
       return fail(
         'BAD_RECORD',
-        `Commit ${commitSha} in range HEAD..${deliveryBranch} has subject "${subject}"; every commit in the chain must have the subject "dispatch: HO-XXXX".`,
+        `Commit ${commitSha} in range HEAD..${deliveryBranch} has subject "${subject}"; every commit in the chain must have the subject "dispatch: HO-XXXX" or "unfinished: HO-XXXX".`,
       );
     }
-    const hoId = subjectMatch[1]!;
+    const hoId = (deliveryMatch ?? unfinishedMatch)![1]!;
 
     const memberPath = join(targetDir, 'wiki', 'handoffs', `${hoId}.md`);
     const memberParsed = await parseHandoff(memberPath);
@@ -189,12 +230,34 @@ export async function walkChain(
         `Commit ${commitSha} in range HEAD..${deliveryBranch} names ${hoId} (mode=${memberParsed.data.mode}); every member of the chain must be mode=implement.`,
       );
     }
+    const handoff = memberParsed.data;
+    const slice = handoff.slice ?? '';
+    const kind = kindOf(handoff);
 
-    members.push({ hoId, commitSha, parentSha: parentShas[0]!, handoff: memberParsed.data });
+    if (deliveryMatch) {
+      const member: ChainMember = { hoId, commitSha, parentSha, handoff };
+      members.push(member);
+      nearestNewerDelivery = { slice, kind };
+      extendingMember = member;
+      continue;
+    }
+
+    // A kept commit.
+    if (nearestNewerDelivery === null) {
+      unfinishedTail.push({ commitSha, hoId, slice, kind });
+      continue;
+    }
+    if (nearestNewerDelivery.slice === slice && nearestNewerDelivery.kind === kind) {
+      extendingMember!.parentSha = parentSha;
+      continue;
+    }
+    return fail(
+      'BAD_RECORD',
+      `Commit ${commitSha} in range HEAD..${deliveryBranch} is "unfinished: ${hoId}" (slice ${slice || '(none)'}, ${kindLabel(kind)}), but the nearest later delivery in the chain is slice ${nearestNewerDelivery.slice || '(none)'} (${kindLabel(nearestNewerDelivery.kind)}); a kept commit must match the delivery that finishes it.`,
+    );
   }
 
-  const rangeBase = members[members.length - 1]!.parentSha;
-  return ok({ membersNewestFirst: members, rangeBase });
+  return ok({ membersNewestFirst: members, unfinishedTail, rangeBase });
 }
 
 /**
@@ -233,7 +296,8 @@ export async function latestDeliveredRun(targetDir: string, handoffId: string): 
 
 /** The work item's chain head: the unmerged `dispatch/<work item>` branch, when it carries one. */
 export interface WorkItemChainHead {
-  hoId: string;
+  /** The newest delivery's handoff id, or undefined when the branch holds only `unfinished:` commits. */
+  hoId?: string;
   branch: string;
   sha: string;
 }
@@ -242,11 +306,13 @@ export interface WorkItemChainHead {
  * The work item's chain head: `dispatch/<work item>`, when it exists and carries at least one
  * commit not reachable from `HEAD` (a branch whose commits are all reachable from `HEAD` counts
  * as no branch). One branch per work item means there is nothing left to scan or compare: no
- * branch is `ok(null)`; an unmerged branch is `ok` with the work item id used to name it, the
- * branch itself, its tip sha, and `hoId` — the implement handoff that delivered the tip, read
- * from the tip commit's own `dispatch: HO-XXXX` subject (never from the wiki layer: the subject
- * is what the chain itself is built from). A tip whose subject does not match that grammar means
- * the chain is corrupt and fails closed with `BAD_RECORD`.
+ * branch is `ok(null)`; an unmerged branch is `ok` with the branch itself, its tip sha, and
+ * `hoId` — the newest delivery's implement handoff, read from commit subjects in `HEAD..branch`
+ * (never from the wiki layer: the subject is what the chain itself is built from), or undefined
+ * when the branch holds only `unfinished:` commits (no delivery yet, so the next build of this
+ * work item's chain runs with no head-evidence check, same as a work item with no branch). A tip
+ * whose subject is neither `dispatch: HO-XXXX` nor `unfinished: HO-XXXX` means the chain is
+ * corrupt and fails closed with `BAD_RECORD`.
  */
 export async function findWorkItemChainHead(
   dir: string,
@@ -283,16 +349,40 @@ export async function findWorkItemChainHead(
   } catch (err) {
     return fail('LOOKUP_FAILED', `Failed to read ${branch}'s tip commit subject in ${dir}.`, err);
   }
-  const match = DISPATCH_COMMIT_SUBJECT.exec(subject);
-  if (!match) {
+
+  const deliveryMatch = DISPATCH_COMMIT_SUBJECT.exec(subject);
+  if (deliveryMatch) {
+    return ok({ hoId: deliveryMatch[1]!, branch, sha });
+  }
+
+  const unfinishedMatch = UNFINISHED_COMMIT_SUBJECT.exec(subject);
+  if (!unfinishedMatch) {
     return fail(
       'BAD_RECORD',
-      `${branch}'s tip commit (${sha}) has subject "${subject}", not "dispatch: HO-XXXX"; the chain is corrupt.`,
+      `${branch}'s tip commit (${sha}) has subject "${subject}", not "dispatch: HO-XXXX" or "unfinished: HO-XXXX"; the chain is corrupt.`,
       { branch, sha, subject },
     );
   }
 
-  return ok({ hoId: match[1]!, branch, sha });
+  // The tip is a kept commit: the newest delivery, if any, is the newest commit in HEAD..branch
+  // whose subject is a delivery — the branch holds only this work item's own unmerged commits.
+  let subjectsOut: string;
+  try {
+    const { stdout } = await execFile('git', ['log', '--topo-order', '--format=%s', `HEAD..${branch}`], { cwd: dir });
+    subjectsOut = stdout;
+  } catch (err) {
+    return fail('LOOKUP_FAILED', `Failed to list commits HEAD..${branch} in ${dir}.`, err);
+  }
+  let newestDelivery: string | undefined;
+  for (const line of subjectsOut.split('\n')) {
+    const match = DISPATCH_COMMIT_SUBJECT.exec(line.trim());
+    if (match) {
+      newestDelivery = match[1]!;
+      break;
+    }
+  }
+
+  return ok({ hoId: newestDelivery, branch, sha });
 }
 
 /**
@@ -510,4 +600,178 @@ export async function undeliveredSlices(
   }
 
   return ok(entries);
+}
+
+/**
+ * While a branch's unfinished tail is non-empty, everything else on its work item waits: another
+ * slice, a fix-up, a code_review dispatch, and merge-delivery all refuse until the tail's own
+ * slice and kind is dispatched again. `allow` is the action being attempted — the slice and kind a
+ * fresh dispatch call is for — or `null` for an action that is not for one slice (a review, a
+ * merge): `null` never matches, so any non-empty tail blocks it. A tail whose kept commits are not
+ * all the same slice and kind refuses `BAD_RECORD`, naming each commit, before the slice/kind
+ * comparison runs.
+ */
+export function checkUnfinishedTailBlocks(
+  tail: readonly UnfinishedTailEntry[],
+  allow: { slice: string; kind: ChainCommitKind } | null,
+  label: string,
+): DispatchResult<null> {
+  if (tail.length === 0) return ok(null);
+
+  const first = tail[0]!;
+  const mixed = tail.find((entry) => entry.slice !== first.slice || entry.kind !== first.kind);
+  if (mixed) {
+    return fail(
+      'BAD_RECORD',
+      `${label}: the branch's unfinished tail mixes slice and kind across its kept commits: ` +
+        `${tail.map((entry) => `${entry.commitSha} (${entry.hoId}, slice ${entry.slice || '(none)'}, ${kindLabel(entry.kind)})`).join(', ')}.`,
+      { tail },
+    );
+  }
+
+  if (allow !== null && allow.slice === first.slice && allow.kind === first.kind) return ok(null);
+
+  return fail(
+    'SLICE_NOT_READY',
+    `${label}: the branch has unfinished work for slice ${first.slice} (${kindLabel(first.kind)}): ` +
+      `${tail.map((entry) => `${entry.commitSha} (${entry.hoId})`).join(', ')}. Next step: dispatch slice ${first.slice} again` +
+      `${first.kind === 'fixup' ? ' (with fixup_context)' : ''}.`,
+    { reason: 'unfinished_work', slice: first.slice, kind: first.kind, tail },
+  );
+}
+
+/**
+ * Paths changed between two revisions, each with its one-letter git status (`A`, `M`, `D`, …);
+ * `--no-renames` so a rename is always an add+delete pair, never a third status letter.
+ */
+export async function changedPathsWithStatus(
+  dir: string,
+  a: string,
+  b: string,
+): Promise<DispatchResult<{ path: string; status: string }[]>> {
+  let stdout: string;
+  try {
+    const result = await execFile('git', ['diff', '--name-status', '--no-renames', '-z', `${a}..${b}`], {
+      cwd: dir,
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    stdout = result.stdout;
+  } catch (err) {
+    return fail('LOOKUP_FAILED', `Failed to diff ${a}..${b} in ${dir}.`, err);
+  }
+  const fields = stdout.split('\0').filter((field) => field.length > 0);
+  const paths: { path: string; status: string }[] = [];
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    paths.push({ status: fields[i]!, path: fields[i + 1]! });
+  }
+  return ok(paths);
+}
+
+/**
+ * Only runs when `tail` is non-empty (the caller has already matched the tail's slice and kind
+ * against the action being taken — `checkUnfinishedTailBlocks`). The kept work is the diff from
+ * `keptWorkBaseSha` (the newest delivery's commit, or the branch's base when it has none) to
+ * `headSha` (the branch tip). A changed path outside `writeScope`, or a deleted path that
+ * `writeScope` names as an exact file, refuses `SLICE_NOT_READY` with `detail.reason`
+ * `unfinished_out_of_scope`, naming the paths.
+ */
+export async function checkUnfinishedTailScope(
+  dir: string,
+  tail: readonly UnfinishedTailEntry[],
+  keptWorkBaseSha: string,
+  headSha: string,
+  writeScope: readonly string[],
+  label: string,
+): Promise<DispatchResult<null>> {
+  if (tail.length === 0) return ok(null);
+
+  const changed = await changedPathsWithStatus(dir, keptWorkBaseSha, headSha);
+  if (!changed.ok) return changed;
+
+  const scopeCheck = checkWriteScope(changed.data.map((entry) => entry.path), [...writeScope]);
+  if (!scopeCheck.ok) {
+    return fail(
+      'SLICE_NOT_READY',
+      `${label}: the kept work on its branch changes ${scopeCheck.offendingPaths.join(', ')}, outside the slice row's current write_scope. Next step: restore the row's write_scope.`,
+      { reason: 'unfinished_out_of_scope', paths: scopeCheck.offendingPaths },
+    );
+  }
+
+  const exactFiles = new Set(writeScope.filter((entry) => !entry.endsWith('/')));
+  const deletedExactFiles = changed.data.filter((entry) => entry.status === 'D' && exactFiles.has(entry.path)).map((entry) => entry.path);
+  if (deletedExactFiles.length > 0) {
+    return fail(
+      'SLICE_NOT_READY',
+      `${label}: the kept work on its branch deletes ${deletedExactFiles.join(', ')}, an exact-file write_scope entry. Next step: restore the row's write_scope.`,
+      { reason: 'unfinished_out_of_scope', paths: deletedExactFiles },
+    );
+  }
+
+  return ok(null);
+}
+
+/**
+ * The branch's unfinished tail alone — the leading run of `unfinished:` commits at its tip,
+ * before any other commit — without validating the rest of the chain; that full validation is
+ * `walkChain`'s own job, run separately wherever a caller already needs it. Stops at the first
+ * commit whose subject is not `unfinished: HO-XXXX` (a delivery, or a corrupt commit — either one
+ * left for `walkChain` to judge) and never inspects anything older than that. A kept commit's
+ * handoff missing or unparseable, or not `mode: implement`, refuses `BAD_RECORD` the same way
+ * `walkChain` does. `keptWorkBaseSha` is the parent of the oldest tail commit (what the tail's
+ * own diff is measured from); `null` when the tail is empty.
+ */
+export async function peekUnfinishedTail(
+  dir: string,
+  branch: string,
+): Promise<DispatchResult<{ tail: UnfinishedTailEntry[]; keptWorkBaseSha: string | null }>> {
+  let rangeOut: string;
+  try {
+    const { stdout } = await execFile('git', ['rev-list', '--topo-order', `HEAD..${branch}`], { cwd: dir });
+    rangeOut = stdout;
+  } catch (err) {
+    return fail('LOOKUP_FAILED', `Failed to compute HEAD..${branch} in ${dir}.`, err);
+  }
+  const shas = rangeOut
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+
+  const tail: UnfinishedTailEntry[] = [];
+  let keptWorkBaseSha: string | null = null;
+  for (const commitSha of shas) {
+    let parentsLine: string;
+    let subject: string;
+    try {
+      const parentsOut = await execFile('git', ['log', '-1', '--format=%P', commitSha], { cwd: dir });
+      parentsLine = parentsOut.stdout.trim();
+      const subjectOut = await execFile('git', ['log', '-1', '--format=%s', commitSha], { cwd: dir });
+      subject = subjectOut.stdout.trim();
+    } catch (err) {
+      return fail('LOOKUP_FAILED', `Failed to read commit ${commitSha} in ${dir}.`, err);
+    }
+
+    const match = UNFINISHED_COMMIT_SUBJECT.exec(subject);
+    if (!match) break;
+
+    const hoId = match[1]!;
+    const memberPath = join(dir, 'wiki', 'handoffs', `${hoId}.md`);
+    const memberParsed = await parseHandoff(memberPath);
+    if (!memberParsed.ok) {
+      return fail(
+        'BAD_RECORD',
+        `Commit ${commitSha} on ${branch} names ${hoId}, whose handoff could not be parsed: ${memberParsed.message}`,
+      );
+    }
+    if (memberParsed.data.mode !== 'implement') {
+      return fail(
+        'BAD_RECORD',
+        `Commit ${commitSha} on ${branch} names ${hoId} (mode=${memberParsed.data.mode}); every member of the chain must be mode=implement.`,
+      );
+    }
+    const handoff = memberParsed.data;
+    tail.push({ commitSha, hoId, slice: handoff.slice ?? '', kind: kindOf(handoff) });
+    keptWorkBaseSha = parentsLine.split(/\s+/).filter((p) => p.length > 0)[0] ?? null;
+  }
+
+  return ok({ tail, keptWorkBaseSha });
 }

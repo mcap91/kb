@@ -16,7 +16,7 @@ import { parseHandoff } from './ho.js';
 import { buildReadingList } from './reading-list.js';
 import { allFailedStepsTimedOut, evidenceForDelivery, readValidationEvidence, validationEvidencePath, type ValidationEvidence } from './host-validation.js';
 import { loadLimitsConfig, loadValidationRegistry } from './repo-config.js';
-import { findWorkItemChainHead, latestDeliveredRun, mergedSliceDeliveries, refuseConflictsWithHead, sliceChainState, walkChain, MAX_FIXUPS_PER_CHAIN, type WorkItemChainHead } from './work-item-chain.js';
+import { checkUnfinishedTailBlocks, checkUnfinishedTailScope, findWorkItemChainHead, latestDeliveredRun, mergedSliceDeliveries, refuseConflictsWithHead, sliceChainState, walkChain, MAX_FIXUPS_PER_CHAIN, type WorkItemChainHead } from './work-item-chain.js';
 import { probeWikiSource } from './wiki-source.js';
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
@@ -350,7 +350,7 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
   let fixupGrants: Pick<CreateHandoffOpts, GrantField> | undefined;
   let fixupHead: WorkItemChainHead | undefined;
   if (isFixup) {
-    if (head.data === null) {
+    if (head.data === null || head.data.hoId === undefined) {
       return fail(
         'INVALID_HANDOFF',
         `A fix-up repairs the last unmerged delivery of ${workItem}, and it has none. Next step: stop and report ` +
@@ -458,6 +458,22 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
     const chainResult = head.data ? await walkChain(targetDir, head.data.branch) : null;
     if (chainResult !== null && !chainResult.ok) return chainResult;
     const membersNewestFirst = chainResult !== null ? chainResult.data.membersNewestFirst : [];
+    const unfinishedTail = chainResult !== null ? chainResult.data.unfinishedTail : [];
+
+    const tailCheck = checkUnfinishedTailBlocks(unfinishedTail, { slice, kind: 'slice' }, `Slice ${slice} of ${workItem}`);
+    if (!tailCheck.ok) return tailCheck;
+
+    if (chainResult !== null) {
+      const scopeCheck = await checkUnfinishedTailScope(
+        targetDir,
+        unfinishedTail,
+        membersNewestFirst.length > 0 ? membersNewestFirst[0]!.commitSha : chainResult.data.rangeBase,
+        head.data!.sha,
+        row.write_scope,
+        `Slice ${slice} of ${workItem}`,
+      );
+      if (!scopeCheck.ok) return scopeCheck;
+    }
 
     const merged = await mergedSliceDeliveries(targetDir, workItem);
     if (!merged.ok) return merged;
@@ -493,68 +509,73 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
     }
 
     if (head.data !== null) {
-      const headHoId = head.data.hoId;
       const headSha = head.data.sha;
       const headBranch = head.data.branch;
 
       const conflictCheck = await refuseConflictsWithHead(targetDir, headBranch, `Slice ${slice} of ${workItem}`);
       if (!conflictCheck.ok) return conflictCheck;
 
-      const runId = await latestDeliveredRun(targetDir, headHoId);
-      if (runId === undefined) {
-        return fail(
-          'SLICE_NOT_READY',
-          `Slice ${slice} of ${workItem} chains on ${headHoId}'s last delivery, but this machine holds no delivered run of ${headHoId}, so its host validation can be neither read nor produced. This needs the operator.`,
-          { reason: 'no_head_evidence' },
-        );
-      }
-      const pathCheck = validationEvidencePath(targetDir, headHoId, runId);
-      if (!pathCheck.ok) return pathCheck;
-      const stored = await readValidationEvidence(pathCheck.data);
-      // A stored red for the head is read and never run again,
-      // except when every one of its failed steps only timed out — a timeout claims nothing
-      // about the code, so it is run again once, the same way as when nothing is stored.
-      const storedForHead = stored.ok && stored.data !== null && stored.data.delivery_sha === headSha ? stored.data : null;
-      const rerunNeeded = storedForHead === null || (storedForHead.outcome === 'fail' && allFailedStepsTimedOut(storedForHead));
-      let evidence: ValidationEvidence;
-      if (!rerunNeeded) {
-        evidence = storedForHead;
-      } else {
-        const registry = await loadValidationRegistry(targetDir);
-        if (!registry.ok) return registry;
-        const produced = await evidenceForDelivery({
-          dir: targetDir,
-          handoffId: headHoId,
-          runId,
-          deliveryBranch: headBranch,
-          deliverySha: headSha,
-          registry: registry.data,
-        });
-        if (!produced.ok) {
+      // A branch with no delivery yet (only unfinished: commits) runs with no head-evidence
+      // check, the same as a work item with no branch at all.
+      if (head.data.hoId !== undefined) {
+        const headHoId = head.data.hoId;
+
+        const runId = await latestDeliveredRun(targetDir, headHoId);
+        if (runId === undefined) {
           return fail(
             'SLICE_NOT_READY',
-            `Slice ${slice} of ${workItem} chains on ${headHoId}, but its host validation evidence could not be produced: ${produced.message}`,
+            `Slice ${slice} of ${workItem} chains on ${headHoId}'s last delivery, but this machine holds no delivered run of ${headHoId}, so its host validation can be neither read nor produced. This needs the operator.`,
             { reason: 'no_head_evidence' },
           );
         }
-        evidence = produced.data;
-      }
-      if (evidence.outcome !== 'pass') {
-        if (allFailedStepsTimedOut(evidence)) {
-          const timedOutNames = [...(evidence.setup === null ? [] : [evidence.setup]), ...evidence.commands]
-            .filter((s) => s.result === 'fail' && s.timed_out)
-            .map((s) => s.name);
+        const pathCheck = validationEvidencePath(targetDir, headHoId, runId);
+        if (!pathCheck.ok) return pathCheck;
+        const stored = await readValidationEvidence(pathCheck.data);
+        // A stored red for the head is read and never run again,
+        // except when every one of its failed steps only timed out — a timeout claims nothing
+        // about the code, so it is run again once, the same way as when nothing is stored.
+        const storedForHead = stored.ok && stored.data !== null && stored.data.delivery_sha === headSha ? stored.data : null;
+        const rerunNeeded = storedForHead === null || (storedForHead.outcome === 'fail' && allFailedStepsTimedOut(storedForHead));
+        let evidence: ValidationEvidence;
+        if (!rerunNeeded) {
+          evidence = storedForHead;
+        } else {
+          const registry = await loadValidationRegistry(targetDir);
+          if (!registry.ok) return registry;
+          const produced = await evidenceForDelivery({
+            dir: targetDir,
+            handoffId: headHoId,
+            runId,
+            deliveryBranch: headBranch,
+            deliverySha: headSha,
+            registry: registry.data,
+          });
+          if (!produced.ok) {
+            return fail(
+              'SLICE_NOT_READY',
+              `Slice ${slice} of ${workItem} chains on ${headHoId}, but its host validation evidence could not be produced: ${produced.message}`,
+              { reason: 'no_head_evidence' },
+            );
+          }
+          evidence = produced.data;
+        }
+        if (evidence.outcome !== 'pass') {
+          if (allFailedStepsTimedOut(evidence)) {
+            const timedOutNames = [...(evidence.setup === null ? [] : [evidence.setup]), ...evidence.commands]
+              .filter((s) => s.result === 'fail' && s.timed_out)
+              .map((s) => s.name);
+            return fail(
+              'SLICE_NOT_READY',
+              `Slice ${slice} of ${workItem} chains on ${headHoId}, whose last delivery's host validation timed out (${timedOutNames.join(', ')}). A timeout is not a test failure. Next step: call dispatch again (work_item and slice); it runs the validation again. If it times out again, raise timeout_ms in wiki/.dispatch/validation.json, or report to the operator.`,
+              { reason: 'head_not_green' },
+            );
+          }
           return fail(
             'SLICE_NOT_READY',
-            `Slice ${slice} of ${workItem} chains on ${headHoId}, whose last delivery's host validation timed out (${timedOutNames.join(', ')}). A timeout is not a test failure. Next step: call dispatch again (work_item and slice); it runs the validation again. If it times out again, raise timeout_ms in wiki/.dispatch/validation.json, or report to the operator.`,
+            `Slice ${slice} of ${workItem} chains on ${headHoId}, whose last delivery's host validation failed. Next step: dispatch a fix-up of it (work_item, slice and fixup_context).`,
             { reason: 'head_not_green' },
           );
         }
-        return fail(
-          'SLICE_NOT_READY',
-          `Slice ${slice} of ${workItem} chains on ${headHoId}, whose last delivery's host validation failed. Next step: dispatch a fix-up of it (work_item, slice and fixup_context).`,
-          { reason: 'head_not_green' },
-        );
       }
     }
   }
@@ -562,9 +583,24 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
   let fixupChainEnd: string | undefined;
   if (isFixup) {
     fixupChainEnd = fixupHead!.branch;
-    const chainResult = await walkChain(targetDir, fixupHead!.branch);
+    const chainResult = await walkChain(targetDir, fixupChainEnd);
     if (!chainResult.ok) return chainResult;
-    const fixups = chainResult.data.membersNewestFirst.filter((member) => (member.handoff.fixup_context ?? '').trim() !== '');
+    const { membersNewestFirst, unfinishedTail, rangeBase } = chainResult.data;
+
+    const tailCheck = checkUnfinishedTailBlocks(unfinishedTail, { slice, kind: 'fixup' }, `A fix-up of slice ${slice} of ${workItem}`);
+    if (!tailCheck.ok) return tailCheck;
+
+    const scopeCheck = await checkUnfinishedTailScope(
+      targetDir,
+      unfinishedTail,
+      membersNewestFirst.length > 0 ? membersNewestFirst[0]!.commitSha : rangeBase,
+      fixupHead!.sha,
+      row.write_scope,
+      `A fix-up of slice ${slice} of ${workItem}`,
+    );
+    if (!scopeCheck.ok) return scopeCheck;
+
+    const fixups = membersNewestFirst.filter((member) => (member.handoff.fixup_context ?? '').trim() !== '');
     const limitsConfig = await loadLimitsConfig(targetDir);
     if (!limitsConfig.ok) return limitsConfig;
     const fixupLimit = limitsConfig.data.maxFixupsPerChain ?? MAX_FIXUPS_PER_CHAIN;

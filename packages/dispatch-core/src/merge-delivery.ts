@@ -140,11 +140,14 @@ import { setSliceStatus } from '@kb/wiki-core';
 import { porcelainPaths } from './admission.js';
 import { commitPaths, hostPathRoots, redactHostPaths } from './commit-artifacts.js';
 import {
+  checkUnfinishedTailBlocks,
   DISPATCH_COMMIT_SUBJECT,
   findActiveWorkItemRun,
   findWorkItemChainHead,
   latestDeliveredRun,
+  peekUnfinishedTail,
   trialMerge,
+  UNFINISHED_COMMIT_SUBJECT,
   undeliveredSlices,
   walkChain,
   type ChainMember,
@@ -438,7 +441,7 @@ async function checkCommitsAfterReview(
 
   const after = await listUnmergedCommits(dir, `${review.sha}..${branchSha}`);
   if (!after.ok) return after;
-  const offender = after.data.find((c) => !DISPATCH_COMMIT_SUBJECT.test(c.subject));
+  const offender = after.data.find((c) => !DISPATCH_COMMIT_SUBJECT.test(c.subject) && !UNFINISHED_COMMIT_SUBJECT.test(c.subject));
   if (offender !== undefined) {
     return moved(`commit ${offender.sha} "${offender.subject}" is not a dispatch implement delivery`);
   }
@@ -1282,9 +1285,19 @@ export async function mergeDelivery(opts: MergeDeliveryOpts): Promise<DispatchRe
       `${work_item} has nothing unmerged to merge: no implement delivery of this work item is still unmerged.`,
     );
   }
-  const handoff_id = head.data.hoId;
   const branchName = head.data.branch;
   const branchSha = head.data.sha;
+
+  // New gate: an unfinished tail blocks merge-delivery entirely — no action it is for matches it.
+  // A lightweight peek at the tail alone, never the whole chain: the whole-chain validation below
+  // (step 4, walkChain) stays the one place a corrupt commit elsewhere in the range is judged.
+  const tailPeek = await peekUnfinishedTail(dir, branchName);
+  if (!tailPeek.ok) return tailPeek;
+  const unfinishedTailCheck = checkUnfinishedTailBlocks(tailPeek.data.tail, null, `Merging ${work_item}`);
+  if (!unfinishedTailCheck.ok) return unfinishedTailCheck;
+
+  // The tail checked above is empty, so the branch tip is a delivery and hoId is defined.
+  const handoff_id = head.data.hoId!;
 
   const activeRun = await findActiveWorkItemRun(dir, work_item);
   if (!activeRun.ok) return activeRun;

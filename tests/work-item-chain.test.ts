@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 
 import type { SliceRow } from '@kb/wiki-core';
 
-import { findActiveWorkItemRun, findWorkItemChainHead, mergedSliceDeliveries, sliceChainState, undeliveredSlices, type SliceDeliveryMember } from '../packages/dispatch-core/src/work-item-chain.js';
+import { findActiveWorkItemRun, findWorkItemChainHead, mergedSliceDeliveries, sliceChainState, undeliveredSlices, walkChain, type SliceDeliveryMember } from '../packages/dispatch-core/src/work-item-chain.js';
 
 function row(overrides: Partial<SliceRow> & { id: string }): SliceRow {
   return { title: 'Fixture row', write_scope: [], depends_on: [], validation: 'npm test', status: 'todo', ...overrides };
@@ -619,5 +619,219 @@ describe('findActiveWorkItemRun', () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.data).toEqual({ hoId: 'HO-0002', runId: 'RUN-0002' });
+  });
+});
+
+/** Like `cutOntoWorkItemBranch`, but commits with subject `unfinished: <hoId>` — a stopped run's kept work, not a delivery. */
+function cutUnfinishedOntoWorkItemBranch(dir: string, workItem: string, hoId: string, fromRef: string): string {
+  const current = git(dir, 'rev-parse', '--abbrev-ref', 'HEAD');
+  const branch = `dispatch/${workItem}`;
+  let exists = true;
+  try {
+    execFileSync('git', ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], { cwd: dir, stdio: 'ignore' });
+  } catch {
+    exists = false;
+  }
+  if (exists) {
+    git(dir, 'checkout', '-q', branch);
+  } else {
+    git(dir, 'checkout', '-q', '-b', branch, fromRef);
+  }
+  execFileSync('bash', ['-c', `echo kept > ${JSON.stringify(`${hoId}.kept`)}`], { cwd: dir });
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-q', '-m', `unfinished: ${hoId}`);
+  const sha = git(dir, 'rev-parse', 'HEAD');
+  git(dir, 'checkout', '-q', current);
+  return sha;
+}
+
+describe('findWorkItemChainHead with a kept-work tip', () => {
+  let repo: string;
+
+  beforeEach(async () => {
+    repo = await mkdtemp(join(tmpdir(), 'kb-chain-head-kept-'));
+    await initRepo(repo);
+  });
+
+  afterEach(async () => {
+    await rm(repo, { recursive: true, force: true });
+  });
+
+  it('a branch of only unfinished: commits has no delivery: hoId is undefined', async () => {
+    await writeHandoff(repo, 'HO-9001', { workItem: WK, slice: 's1' });
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'author HO-9001');
+    const sha = cutUnfinishedOntoWorkItemBranch(repo, WK, 'HO-9001', 'HEAD');
+
+    const result = await findWorkItemChainHead(repo, WK);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data).toEqual({ hoId: undefined, branch: `dispatch/${WK}`, sha });
+  });
+
+  it('a branch with a delivery, then kept work on top, reports the delivery as hoId and the tip sha', async () => {
+    await writeHandoff(repo, 'HO-9002', { workItem: WK, slice: 's1' });
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'author HO-9002');
+    cutOntoWorkItemBranch(repo, WK, 'HO-9002', 'HEAD');
+
+    await writeHandoff(repo, 'HO-9003', { workItem: WK, slice: 's2' });
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'author HO-9003');
+    const sha = cutUnfinishedOntoWorkItemBranch(repo, WK, 'HO-9003', `dispatch/${WK}`);
+
+    const result = await findWorkItemChainHead(repo, WK);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data).toEqual({ hoId: 'HO-9002', branch: `dispatch/${WK}`, sha });
+  });
+
+  it('a tip commit whose subject is neither dispatch: nor unfinished: still fails BAD_RECORD', async () => {
+    const current = git(repo, 'rev-parse', '--abbrev-ref', 'HEAD');
+    git(repo, 'checkout', '-q', '-b', `dispatch/${WK}`);
+    await writeFile(join(repo, 'marker.txt'), 'x\n', 'utf-8');
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'salvage: HO-9004 RUN-abc');
+    git(repo, 'checkout', '-q', current);
+
+    const result = await findWorkItemChainHead(repo, WK);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('BAD_RECORD');
+    expect(result.message).toContain('dispatch: HO-XXXX');
+    expect(result.message).toContain('unfinished: HO-XXXX');
+  });
+});
+
+describe('walkChain with kept work', () => {
+  let repo: string;
+
+  beforeEach(async () => {
+    repo = await mkdtemp(join(tmpdir(), 'kb-walk-kept-'));
+    await initRepo(repo);
+  });
+
+  afterEach(async () => {
+    await rm(repo, { recursive: true, force: true });
+  });
+
+  it('a range of only unfinished: commits returns no member, the tail newest-first, and rangeBase with no refusal', async () => {
+    await writeHandoff(repo, 'HO-9010', { workItem: WK, slice: 's1' });
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'author HO-9010');
+    const base = git(repo, 'rev-parse', 'HEAD');
+    cutUnfinishedOntoWorkItemBranch(repo, WK, 'HO-9010', 'HEAD');
+
+    await writeHandoff(repo, 'HO-9011', { workItem: WK, slice: 's1' });
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'author HO-9011');
+    const tipSha = cutUnfinishedOntoWorkItemBranch(repo, WK, 'HO-9011', `dispatch/${WK}`);
+
+    const result = await walkChain(repo, `dispatch/${WK}`);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data.membersNewestFirst).toEqual([]);
+    expect(result.data.rangeBase).toBe(base);
+    expect(result.data.unfinishedTail.map((t) => t.hoId)).toEqual(['HO-9011', 'HO-9010']);
+    expect(result.data.unfinishedTail.every((t) => t.slice === 's1' && t.kind === 'slice')).toBe(true);
+    expect(result.data.unfinishedTail[0]!.commitSha).toBe(tipSha);
+  });
+
+  it('a delivery with a kept commit after it returns the delivery as the one member and the kept commit as the tail', async () => {
+    await writeHandoff(repo, 'HO-9012', { workItem: WK, slice: 's1' });
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'author HO-9012');
+    cutOntoWorkItemBranch(repo, WK, 'HO-9012', 'HEAD');
+
+    await writeHandoff(repo, 'HO-9013', { workItem: WK, slice: 's2' });
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'author HO-9013');
+    cutUnfinishedOntoWorkItemBranch(repo, WK, 'HO-9013', `dispatch/${WK}`);
+
+    const result = await walkChain(repo, `dispatch/${WK}`);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data.membersNewestFirst.map((m) => m.hoId)).toEqual(['HO-9012']);
+    expect(result.data.unfinishedTail.map((t) => t.hoId)).toEqual(['HO-9013']);
+  });
+
+  it('a delivery that follows matching kept work of its own slice absorbs it: its range starts where the kept work starts', async () => {
+    await writeHandoff(repo, 'HO-9014', { workItem: WK, slice: 's1' });
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'author HO-9014');
+    cutOntoWorkItemBranch(repo, WK, 'HO-9014', 'HEAD');
+    const afterS1 = git(repo, 'rev-parse', `dispatch/${WK}`);
+
+    await writeHandoff(repo, 'HO-9015', { workItem: WK, slice: 's2' });
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'author HO-9015');
+    cutUnfinishedOntoWorkItemBranch(repo, WK, 'HO-9015', `dispatch/${WK}`);
+
+    cutOntoWorkItemBranch(repo, WK, 'HO-9015', `dispatch/${WK}`);
+
+    const result = await walkChain(repo, `dispatch/${WK}`);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data.membersNewestFirst.map((m) => m.hoId)).toEqual(['HO-9015', 'HO-9014']);
+    expect(result.data.unfinishedTail).toEqual([]);
+    // HO-9015's delivery absorbs the kept commit below it: its range starts at HO-9014's delivery.
+    expect(result.data.membersNewestFirst[0]!.parentSha).toBe(afterS1);
+  });
+
+  it('a kept commit below a delivery whose slice does not match that delivery fails BAD_RECORD', async () => {
+    await writeHandoff(repo, 'HO-9016', { workItem: WK, slice: 's1' });
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'author HO-9016');
+    cutOntoWorkItemBranch(repo, WK, 'HO-9016', 'HEAD');
+
+    await writeHandoff(repo, 'HO-9017', { workItem: WK, slice: 's2' });
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'author HO-9017');
+    cutUnfinishedOntoWorkItemBranch(repo, WK, 'HO-9017', `dispatch/${WK}`);
+
+    // HO-9018 delivers a different slice (s3) than the kept commit below it (s2) — mismatched.
+    await writeHandoff(repo, 'HO-9018', { workItem: WK, slice: 's3' });
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'author HO-9018');
+    cutOntoWorkItemBranch(repo, WK, 'HO-9018', `dispatch/${WK}`);
+
+    const result = await walkChain(repo, `dispatch/${WK}`);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('BAD_RECORD');
+    expect(result.message).toContain('HO-9017');
+  });
+
+  it('a tail with no delivery below it is returned even when its kept commits mix slices — walkChain never judges tail uniformity', async () => {
+    await writeHandoff(repo, 'HO-9019', { workItem: WK, slice: 's1' });
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'author HO-9019');
+    cutUnfinishedOntoWorkItemBranch(repo, WK, 'HO-9019', 'HEAD');
+
+    await writeHandoff(repo, 'HO-9020', { workItem: WK, slice: 's2' });
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'author HO-9020');
+    cutUnfinishedOntoWorkItemBranch(repo, WK, 'HO-9020', `dispatch/${WK}`);
+
+    const result = await walkChain(repo, `dispatch/${WK}`);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data.membersNewestFirst).toEqual([]);
+    expect(result.data.unfinishedTail.map((t) => t.slice)).toEqual(['s2', 's1']);
+  });
+
+  it('a kept commit whose handoff is missing fails BAD_RECORD, the same as a delivery', async () => {
+    const current = git(repo, 'rev-parse', '--abbrev-ref', 'HEAD');
+    git(repo, 'checkout', '-q', '-b', `dispatch/${WK}`);
+    await writeFile(join(repo, 'marker.txt'), 'x\n', 'utf-8');
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'unfinished: HO-9021');
+    git(repo, 'checkout', '-q', current);
+
+    const result = await walkChain(repo, `dispatch/${WK}`);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('BAD_RECORD');
+    expect(result.message).toContain('HO-9021');
   });
 });
