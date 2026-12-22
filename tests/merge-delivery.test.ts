@@ -2357,7 +2357,7 @@ describe('mergeDelivery judgments', () => {
     const message = await refusal(repoDir, 'HO-0001', [{ finding: 'F1', judgment: 'fix' }]);
     expect(message).toContain('HO-0002/F1 judged fix, but no delivery follows review HO-0002');
     expect(message).toContain('dispatch a fix-up handoff with base_ref dispatch/HO-0001');
-    expect(message).toContain('dismiss or defer with a reason');
+    expect(message).toContain('judge it dismiss only when a read of the code refutes it, with that read as the reason');
   });
 
   it('refuses a fix when the review carries no reviewed_sha stamp', async () => {
@@ -2392,7 +2392,7 @@ describe('mergeDelivery judgments', () => {
     await createDeliveryBranch(repoDir, 'HO-0001');
     const message = await refusal(repoDir, 'HO-0001', [{ review: 'HO-0002', finding: 'F1', judgment: 'fix' }]);
     expect(message).toContain(`HO-0002/F1 judged fix, but review HO-0002 reviewed ${stray}, which is not part of dispatch/HO-0001`);
-    expect(message).toContain('judge it dismiss or defer with a reason');
+    expect(message).toContain('judge this finding dismiss, naming that review in the reason');
   });
 
   it('refuses a missing judgment, listing the finding with severity and title, and commits nothing', async () => {

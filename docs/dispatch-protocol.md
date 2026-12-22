@@ -1258,9 +1258,10 @@ rewritten.
 **Reviewer framing — the rules line (Specification 6).** `assemble.ts`'s `code_review` framing is fixed
 text that never parses the Objective; it points the reviewer at the Objective's own
 `Range under review:` line (defaulting to `git diff HEAD~1 HEAD` when an HO, derived or hand-authored,
-names no such line) and tells the reviewer to check the change against the repository's AGENTS.md rules
-as well as the acceptance criteria, naming the specific rule in each finding that cites a rule violation.
-This applies to every `code_review` HO, not only derived ones.
+names no such line) and tells the reviewer to check the change against the acceptance criteria and the
+rules written in the docs of its reading list, naming the specific rule in each finding that cites a rule
+violation, and to report every real defect with a concrete failing case, or the rule it breaks quoted with
+its doc. This applies to every `code_review` HO, not only derived ones.
 
 **Coverage: a review after a finished review covers only what follows it.** A chain review is
 *finished* when it is a `code_review` HO whose `base_ref` is a chain member's branch, it has a
@@ -1597,6 +1598,8 @@ is reported in the result's `sliceStatus: { written, commit, error }`; no dispat
 from these cells either way.
 
 **Judgments.** Judgments cover `code_review` findings only; `redteam` handoffs are not judged at merge.
+Which judgment a finding gets follows the judgment rule in the server instructions; the gate here checks
+only that each finding has a judgment.
 The findings to judge are the findings of every finished `code_review` on the chain (its `base_ref` is a
 chain member's branch) whose response has a valid structured block. Deriving another review hides
 nothing: the findings of every finished review still need judgments. Capture stamps them
@@ -1608,8 +1611,10 @@ doc, a run that did not complete, an empty report, or no valid block adds no fin
   exactly one review on the chain has findings.
 - A `fix` needs that review's `reviewed_sha` to be part of the branch (an ancestor of the head) and at
   least one implement delivery of the chain after it. If the sha is not on the branch or not a commit in the repository (the branch was
-  reset or delivered again, or the stamp was edited), judge the finding `dismiss` or `defer` with a reason. If no delivery follows, dispatch a fix-up with `base_ref: dispatch/<handoff_id>`, or judge the finding `dismiss` or
-  `defer` with a reason. A review with no `reviewed_sha` cannot back a `fix`.
+  reset or delivered again, or the stamp was edited), or if the review carries no `reviewed_sha`, start a new
+  review of the chain, then judge the finding `dismiss`, naming that review in the reason. If no delivery
+  follows, dispatch a fix-up with `base_ref: dispatch/<handoff_id>`, or judge the finding `dismiss` only when
+  a read of the code refutes it, with that read as the reason.
 - The merge refuses, with nothing committed, when a finding has no judgment (the message lists each as
   `<review id>/<finding id> [<severity>] <title>`), when a judgment names an unknown review or finding or
   repeats one, or when a rule above fails. A judgment passed when no review has findings is an unknown
@@ -1747,7 +1752,7 @@ pipeline auto-commits artifacts  → automatic
 orchestrator reads result        → HO-XXXX.response.md (the orchestrator never runs tests)
 orchestrator chains next slice   → back to the first line, on a green delivery; a red one gets a fix-up first, a timed-out one gets the gate called again
 orchestrator reviews the chain    → dispatch --wk --mode code_review, once, after the last slice (derives the review handoff and starts it in one call, reusing the delivery's evidence)
-orchestrator judges each finding → fix | dismiss | defer (reason required for dismiss and defer)
+orchestrator judges each finding → fix | dismiss | defer, per the judgment rule in the server instructions (reason required for dismiss and defer)
 orchestrator sends one fix-up    → dispatch --wk --fixup-context (the findings to fix); writes the fix-up handoff on the chain end automatically and starts the run in one call
 orchestrator reviews the fix-up  → dispatch --wk --mode code_review (covers only the fix-up)
 orchestrator merges the chain    → merge-delivery on the last HO, once, with a judgment for every finding of every review on the chain

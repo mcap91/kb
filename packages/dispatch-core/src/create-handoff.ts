@@ -572,8 +572,8 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
       return fail(
         'FIXUP_LIMIT',
         `The chain of ${wk} already holds ${fixups.length} fix-up(s) (the limit is ${MAX_FIXUPS_PER_CHAIN}): ${fixups.map((m) => m.hoId).join(', ')}. ` +
-          'One more is refused. Next step: report to the operator, the slice or the spec is wrong. The chain can still merge with ' +
-          'each open finding judged dismiss or defer while its last delivery is green, or be given up with abandon-delivery.',
+          'One more is refused. Next step: report to the operator, the slice or the spec is wrong. The chain can still merge, ' +
+          "on the operator's ruling, while its last delivery is green, or be given up with abandon-delivery.",
         { fixups: fixups.map((m) => m.hoId), limit: MAX_FIXUPS_PER_CHAIN },
       );
     }

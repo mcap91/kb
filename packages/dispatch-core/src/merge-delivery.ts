@@ -1060,12 +1060,12 @@ async function judgeFindings(
     if (fixes.length === 0) continue;
     const names = fixes.map((f) => `${review.id}/${f.id}`).join(', ');
     if (review.sha === undefined) {
-      problems.push(`${names} judged fix, but review ${review.id} carries no reviewed_sha stamp, so no delivery can be shown to follow it; judge dismiss or defer with a reason`);
+      problems.push(`${names} judged fix, but review ${review.id} carries no reviewed_sha stamp, so no delivery can be shown to follow it; dispatch with wk and mode: code_review to start a new review of the chain, then judge this finding dismiss, naming that review in the reason`);
       continue;
     }
     const notOnBranch = (): void => {
       problems.push(
-        `${names} judged fix, but review ${review.id} reviewed ${review.sha}, which is not part of ${branchName} (the branch was reset or delivered again), so no delivery can be shown to follow it; judge it dismiss or defer with a reason`,
+        `${names} judged fix, but review ${review.id} reviewed ${review.sha}, which is not part of ${branchName} (the branch was reset or delivered again), so no delivery can be shown to follow it; dispatch with wk and mode: code_review to start a new review of the chain, then judge this finding dismiss, naming that review in the reason`,
       );
     };
     const known = await commitExists(dir, review.sha);
@@ -1086,7 +1086,7 @@ async function judgeFindings(
     const delivered = after.data.some((c) => deliveredShas.has(c.sha) && DISPATCH_COMMIT_SUBJECT.test(c.subject));
     if (!delivered) {
       problems.push(
-        `${names} judged fix, but no delivery follows review ${review.id} (reviewed ${review.sha}); dispatch a fix-up handoff with base_ref ${branchName}, or judge it dismiss or defer with a reason`,
+        `${names} judged fix, but no delivery follows review ${review.id} (reviewed ${review.sha}); dispatch a fix-up handoff with base_ref ${branchName}, or judge it dismiss only when a read of the code refutes it, with that read as the reason`,
       );
     }
   }
