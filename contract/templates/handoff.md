@@ -11,7 +11,7 @@ credentials: []
 data_mounts: []
 read_first: []
 acceptance: []
-validation: ["npm test -- path/to/file.test.ts"]
+validation: ["npm test -- path/to/file.test.ts; npm test"]
 status: draft
 created: "{{date}}"
 updated: "{{date}}"

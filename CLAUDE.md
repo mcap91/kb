@@ -16,7 +16,7 @@ This file is the compatibility entrypoint for Claude Code sessions. The full age
 npm run check:lockfile && npm run typecheck && npm test
 ```
 
-A dispatch worker runs the commands its handoff names instead, because the host runs this gate on every delivery.
+A dispatch worker runs `npm test` once on its final diff instead, because `check:lockfile` and `typecheck` cannot run in its jail; the host runs this whole gate on every delivery.
 
 ### Key Commands
 

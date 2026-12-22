@@ -1,7 +1,7 @@
 # Parallel tests
 
-Test time dominates a dispatch run: the host runs the registered validation on every delivery, and CI,
-where the repo has it, runs the same suite. On an 8-vCPU host, one full suite took 514 s serial (1,264 tests) and 133 s with 4 workers
+Test time dominates a dispatch run: the worker runs the full suite once before it delivers, the host runs
+the registered validation on every delivery, and CI, where the repo has it, runs the same suite. On an 8-vCPU host, one full suite took 514 s serial (1,264 tests) and 133 s with 4 workers
 (1,383 tests passed, a later suite revision with more tests); the registered validation went from 587 s
 to 129 s. Before that change, suite runs were about 27 of a 35-minute implement run. The fix is to run
 the full suite in parallel everywhere it runs, from one setting.
@@ -11,8 +11,8 @@ the full suite in parallel everywhere it runs, from one setting.
 The worker count lives once, in the suite's own config file. Never in a handoff, never in a registered
 validation command's `argv` or `env` (`wiki/.dispatch/validation.json`), never in a CI file. The host
 runs each registered command's `argv` as written, directly and not through a shell, and kb adds no
-flags; the host's registered validation, the merge-result run, the hand run after a merge, CI where the
-repository has it, and a worker whose task names the full suite all run the same suite, so a value in the
+flags; the worker's full run before it delivers, the host's registered validation, the merge-result run, the
+hand run after a merge, and CI where the repository has it all run the same suite, so a value in the
 suite config reaches every runner of the full suite and a value anywhere else reaches one.
 
 ## Suite runs in a build chain
@@ -22,7 +22,7 @@ only it catches.
 
 | Run | Who starts it | Where it runs | When | What only it catches |
 |-----|----------------|----------------|------|------------------------|
-| Worker's focused commands | The worker | The worker jail | Every implement delivery and fix-up | A failure in the code the worker changed, repaired inside its own run |
+| Worker's run | The worker | The worker jail | Focused tests while it edits; the full test command once, on its final diff, before every implement delivery and fix-up | Nothing the host validation misses; a failure it catches is repaired inside the worker's own run and costs no fix-up |
 | Host validation | The host | The validation jail | Every implement delivery and fix-up | A red delivery, which is never merged; when it is red, the same steps also run on the delivery's base commit, to tell whether the delivery introduced the failure |
 | Merge-result run | The host | The validation jail | Only when the merge is not a fast-forward and the target branch changed more than wiki record files since the branch was cut | Two branches green alone and red together |
 | Hand run after a merge | The orchestrator | The host, no jail | After a merge | Green in the jail and red on the host |
@@ -100,6 +100,7 @@ the worker count in that runner's own config file, and cap it by the lane rule a
 
 ## Worker cadence
 
-The worker runs the commands its task's Validation section names, while it edits and before it delivers.
-It runs the full suite only when its task names the full suite. The host runs the registered validation
-on every delivery.
+While it edits, the worker runs the focused tests for the code it changes. Before it delivers, it runs
+the full test command once, on its final diff, not after every edit, even when its task's Validation
+section names only focused tests. A failure this run catches is repaired inside the worker's own run and
+costs no fix-up. The host runs the registered validation on every delivery.

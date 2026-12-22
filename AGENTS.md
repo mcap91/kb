@@ -483,7 +483,7 @@ Before declaring any work complete, run:
 npm run check:lockfile && npm run typecheck && npm test
 ```
 
-All three must pass. The gate must be green on Linux (WSL2 ext4). A dispatch worker runs the commands its handoff names instead of this command, because the host runs this gate on every delivery.
+All three must pass. The gate must be green on Linux (WSL2 ext4). A dispatch worker runs the focused tests its handoff names while it edits and `npm test` once on its final diff before it delivers, not this whole command: `check:lockfile` and `typecheck` cannot run in its jail, and the host runs this gate on every delivery.
 
 ## Test Consuming Repo
 
