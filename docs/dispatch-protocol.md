@@ -177,11 +177,12 @@ table has one row); `dispatch` finds the `base_ref` it repairs itself (the work 
 never takes it as an input. The written handoff carries the
 slice row's write scope. Its objective says the slice is already built on `base_ref`, that the task is
 to fix what the handoff's `fixup_context` lists (the worker's prompt shows it under a "Findings to fix"
-heading) (each fix with a test that fails before the fix and passes after it), and that the branch must
-still satisfy the slice text, which follows as the standing spec. One acceptance item is appended to the
-slice's own list: each finding is fixed with such a test. The findings section does not widen the write
-scope or grant any other authority. A fix-up that must touch a file outside the row needs the row
-widened first.
+heading) (each fix with a test that fails before the fix and passes after it), carries the authoring
+rules' sentence on a stale test, and says that the branch must still satisfy the slice text, which
+follows as the standing spec. Two acceptance items are appended to the slice's own list instead of one:
+each finding is fixed with such a test, and each changed assertion is listed old and new in the report.
+The findings section does not widen the write scope or grant any other authority. A fix-up that must
+touch a file outside the row needs the row widened first.
 
 A fix-up's `base_ref` always matches `dispatch/HO-NNNN`, the work item's chain end; `dispatch` reads that
 id's `wiki/handoffs/HO-NNNN.md` from the working tree and copies `runtime_envs`, `vars`, `data_mounts`,
@@ -220,7 +221,7 @@ say) is refused at dispatch, same as any other handoff.
 | `runtime_envs` | string[] | Absolute paths to pre-installed runtime env roots (e.g. a conda/mamba env), implement-mode only — see "Runtime Env Projection" below |
 | `read_first` | string[] | Repo-relative paths; each must exist where the worker reads it at dispatch time (`MISSING_READ_FIRST`; see "Where read_first resolves") |
 | `vars` | string[] | `"KEY=value"` non-secret literal env for the worker |
-| `fixup_context` | string | The review findings (or red-test failure) a fix-up repairs, injected verbatim; needs `base_ref`. An implement handoff renders them as the task of the fix-up; they grant no write scope or other authority. `dispatch --fixup-context` writes it as a one-line JSON string, so any text survives. State each fix as a property of the whole branch with the command that proves it; restate every standing property of the tests the fix-up touches |
+| `fixup_context` | string | The review findings (or red-test failure) a fix-up repairs, injected verbatim; needs `base_ref`. An implement handoff renders them as the task of the fix-up; they grant no write scope or other authority. `dispatch --fixup-context` writes it as a one-line JSON string, so any text survives. The rules for writing it are in the `fixup_context` input description of the `dispatch` tool and in `dispatch --help` |
 | `work_item` | string | `WK-####`; required for `mode: implement`, and its `wiki/issues/<id>.md` must exist and declare the HO's `slice` |
 | `timeout_secs` | integer | Positive integer; overrides the pipeline's worker watchdog. Absent = the repo's `limits.json` `default_worker_timeout_secs`, else the built-in 3600s default. Refused above the operator cap (`WORKER_TIMEOUT_EXCEEDS_CAP`; see "Model and Backend Configuration") — never clamped |
 

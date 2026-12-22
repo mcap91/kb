@@ -1537,9 +1537,11 @@ describe('deriveReview: a review after a finished review covers only the fix-up'
     expect(content).not.toContain(a.id + ' (work_item');
     expect(content).not.toContain(parentOfA);
     expect(review.read_first).toEqual(['README.md', 'docs/f1-only.md', 'wiki/issues/WK-0132.md', 'docs/engineering_guidelines.md']);
+    // Why: a fix-up's acceptance now ends with the stale-assertion item after the findings item.
     expect(review.acceptance).toEqual([
       `[${f.id}] AC-F1: digits kept`,
       `[${f.id}] Each finding in the findings section is fixed, with a test that fails before the fix and passes after it`,
+      `[${f.id}] Each test assertion changed because it encoded a defect being fixed is listed in the report, with its old and new text`,
     ]);
     expect(review.reviewed_sha).toBe(f.sha);
     expect(review.reviewed_run).toBe(DELIVERED_RUN);

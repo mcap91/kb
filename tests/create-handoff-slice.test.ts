@@ -13,7 +13,7 @@ import { dirname, join } from 'node:path';
 import { bootstrap } from '@kb/wiki-core';
 import { checkAdmission } from '../packages/dispatch-core/src/admission.js';
 import { FIXUP_FINDINGS_HEADING } from '../packages/dispatch-core/src/assemble.js';
-import { createHandoff } from '../packages/dispatch-core/src/create-handoff.js';
+import { createHandoff, STALE_TEST_RULE } from '../packages/dispatch-core/src/create-handoff.js';
 import { parseHandoff } from '../packages/dispatch-core/src/ho.js';
 import type { CreateHandoffInput } from '../packages/dispatch-core/src/types.js';
 import { readValidationEvidence, validationEvidencePath, type ValidationEvidence } from '../packages/dispatch-core/src/host-validation.js';
@@ -654,6 +654,8 @@ describe('createHandoff from a slice row — fix-up and drift', () => {
       `Your task is to fix what this handoff's \`fixup_context\` lists, shown to you under "${FIXUP_FINDINGS_HEADING}".`,
     );
     expect(lead).toContain('fails before the fix and passes after it');
+    // Why: the fix-up worker must be told a stale test is migrated, not left to forbid the fix.
+    expect(lead).toContain(STALE_TEST_RULE);
     expect(objective).not.toContain('Build this slice only');
     expect(rest.join('\n\n')).toBe(
       `Slice text, the standing spec and not a to-do list:\n${S1_TASK}\n\nWork item objective, for context only:\nMake the fixture do the thing.`,
@@ -663,6 +665,7 @@ describe('createHandoff from a slice row — fix-up and drift', () => {
     expect(parsed.data.acceptance).toEqual([
       ...S1_ITEMS,
       'Each finding in the findings section is fixed, with a test that fails before the fix and passes after it',
+      'Each test assertion changed because it encoded a defect being fixed is listed in the report, with its old and new text',
     ]);
   });
 
@@ -675,6 +678,8 @@ describe('createHandoff from a slice row — fix-up and drift', () => {
     if (!plain.ok || !blank.ok) throw new Error('create failed');
     expect(await objectiveOf(blank.data.handoffPath)).toBe(await objectiveOf(plain.data.handoffPath));
     expect(await objectiveOf(plain.data.handoffPath)).toContain('Build this slice only');
+    // Why: the stale-test migration rule is fix-up-only; a plain slice build must not carry it.
+    expect(await objectiveOf(plain.data.handoffPath)).not.toContain(STALE_TEST_RULE);
     const parsed = await parseHandoff(blank.data.handoffPath);
     if (!parsed.ok) throw new Error(parsed.message);
     expect(parsed.data.acceptance).toEqual(S1_ITEMS);

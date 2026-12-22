@@ -23,10 +23,20 @@ const THIS_DIR = dirname(fileURLToPath(import.meta.url));
 const KB_ROOT = resolve(THIS_DIR, '..', '..', '..');
 const execFile = promisify(execFileCb);
 
+/**
+ * A test whose assertion encodes the defect a fix-up repairs is stale: the builder migrates it
+ * rather than leaving it to forbid the very change the fix-up exists to make.
+ */
+export const STALE_TEST_RULE =
+  'A test whose assertion encodes the defect being fixed is stale, and the builder migrates it, listing each old ' +
+  'and new assertion in its report, even where the findings say that test passes unchanged.';
+
 /** How a fix-up's `fixup_context` is written; shown in the CLI help and the MCP tool description. */
 export const FIXUP_AUTHORING_RULES =
   'State each fix as a property of the whole branch with the command that proves it. ' +
-  'Restate every standing property of the tests the fix-up touches. ' +
+  'Restate each standing property the fix-up must keep as a behavior with the command that checks it: a standing ' +
+  'property is a behavior, not a test name, so never write that a named test passes unchanged. ' +
+  `${STALE_TEST_RULE} ` +
   'Each fix adds a test that fails before the fix and passes after it.';
 
 /** The seven fields a fix-up copies from the handoff `base_ref` names, when the caller omits them. */
@@ -247,6 +257,9 @@ const IMPLEMENT_FROM_SLICE =
 const FIXUP_TASK_LABEL = 'Slice text, the standing spec and not a to-do list:';
 const FIXUP_ACCEPTANCE_ITEM =
   'Each finding in the findings section is fixed, with a test that fails before the fix and passes after it';
+/** Appended to a fix-up's acceptance right after FIXUP_ACCEPTANCE_ITEM. */
+export const FIXUP_STALE_ASSERTION_ITEM =
+  'Each test assertion changed because it encoded a defect being fixed is listed in the report, with its old and new text';
 
 const SLICE_DERIVED_FIELDS = ['read_first', 'objective', 'acceptance', 'validation'] as const;
 
@@ -396,7 +409,7 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
   const fixupLead =
     `This handoff is a fix-up of slice ${slice} (${row.title}) of ${wk}, on branch \`dispatch/${fixupHead?.hoId}\`. ` +
     `The slice is already built on that branch. Your task is to fix what this handoff's \`fixup_context\` lists, shown to you under "${FIXUP_FINDINGS_HEADING}". ` +
-    `Each fix adds a test that fails before the fix and passes after it. The branch must still satisfy the slice text below.`;
+    `Each fix adds a test that fails before the fix and passes after it. ${STALE_TEST_RULE} The branch must still satisfy the slice text below.`;
   const section = readSliceSection(wkText, slice);
   let sliceObjective: string;
   let acceptance: string[];
@@ -437,7 +450,7 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
         `write "${sliceHeading}" with the task text and a "#### Acceptance" list.`,
     );
   }
-  if (isFixup) acceptance = [...acceptance, FIXUP_ACCEPTANCE_ITEM];
+  if (isFixup) acceptance = [...acceptance, FIXUP_ACCEPTANCE_ITEM, FIXUP_STALE_ASSERTION_ITEM];
   if (row.validation === '') {
     return fail('MISSING_FIELD', `Slice ${slice} of ${wk} has an empty validation cell.`);
   }

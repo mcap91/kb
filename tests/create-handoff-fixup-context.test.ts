@@ -10,7 +10,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 import { bootstrap } from '@kb/wiki-core';
-import { FIXUP_AUTHORING_RULES, createHandoff, renderHandoff } from '../packages/dispatch-core/src/create-handoff.js';
+import { FIXUP_AUTHORING_RULES, STALE_TEST_RULE, createHandoff, renderHandoff } from '../packages/dispatch-core/src/create-handoff.js';
+import { REFERENCE } from '../packages/dispatch-mcp/src/create-server.js';
 import { parseHandoff, parseHandoffContent } from '../packages/dispatch-core/src/ho.js';
 import type { CreateHandoffOpts } from '../packages/dispatch-core/src/types.js';
 import { tools } from '../packages/dispatch-mcp/src/tools.js';
@@ -152,5 +153,45 @@ describe('fixup authoring rules have one source', () => {
     expect(shape.fixup_context.description).toContain(FIXUP_AUTHORING_RULES);
     const help = execFileSync(TSX, [CLI, '--help'], { cwd: ROOT, stdio: 'pipe' }).toString().replace(/\s+/g, ' ');
     expect(help).toContain(FIXUP_AUTHORING_RULES);
+  });
+
+  // Why: a standing property used to be written as a named test that "passes unchanged", which forbids
+  // the very change a fix-up exists to make; the rule must say a standing property is a behavior, carry
+  // the stale-test migration rule, and keep the per-fix test sentence, with the old wording gone.
+  it('FIXUP_AUTHORING_RULES is built from STALE_TEST_RULE, says a standing property is a behavior, keeps the per-fix test sentence, and drops "standing property of the tests"', () => {
+    expect(FIXUP_AUTHORING_RULES).toContain(STALE_TEST_RULE);
+    expect(FIXUP_AUTHORING_RULES).toContain('a behavior, not a test name');
+    expect(FIXUP_AUTHORING_RULES).toContain('Each fix adds a test that fails before the fix and passes after it.');
+    expect(FIXUP_AUTHORING_RULES).not.toContain('standing property of the tests');
+  });
+
+  // Why: the server reference used to hold its own typed copy of the authoring rules, which could drift
+  // from FIXUP_AUTHORING_RULES; it must now reuse the one constant instead of retyping it.
+  it('REFERENCE carries FIXUP_AUTHORING_RULES', () => {
+    expect(REFERENCE).toContain(FIXUP_AUTHORING_RULES);
+  });
+
+  // Why: the protocol doc used to copy the authoring rule sentences into the fixup_context row; it must
+  // now point at the dispatch tool description and --help instead of holding its own copy to drift.
+  it('the fixup_context row of docs/dispatch-protocol.md copies no sentence of FIXUP_AUTHORING_RULES and points at dispatch --help', async () => {
+    const doc = await readFile(resolve(ROOT, 'docs/dispatch-protocol.md'), 'utf-8');
+    const row = doc.split('\n').find((line) => line.startsWith('| `fixup_context` |'));
+    expect(row).toBeDefined();
+    for (const sentence of FIXUP_AUTHORING_RULES.split(/(?<=\.) /)) {
+      expect(row).not.toContain(sentence.replace(/\.$/, ''));
+    }
+    expect(row).toContain('dispatch --help');
+  });
+
+  // Why: the old "standing property of the tests" wording must not survive anywhere kb ships text from.
+  it('no file under packages/, contract/ or docs/, nor README.md, contains "standing property of the tests"', async () => {
+    const files = execFileSync('git', ['ls-files', 'packages', 'contract', 'docs', 'README.md'], { cwd: ROOT })
+      .toString()
+      .split('\n')
+      .filter(Boolean);
+    for (const file of files) {
+      const text = await readFile(resolve(ROOT, file), 'utf-8');
+      expect(text).not.toContain('standing property of the tests');
+    }
   });
 });
