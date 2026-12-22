@@ -1,5 +1,23 @@
-import { describe, expect, it } from 'vitest';
-import { looksBusy, pickPane, reconnected, step, type PaneRow, type Watch } from '../scripts/reconnect-watch.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { spawnSync } from 'node:child_process';
+import {
+  looksBusy,
+  main,
+  pickPane,
+  reconnected,
+  SERVERS,
+  step,
+  watchedServer,
+  type PaneRow,
+  type Watch,
+} from '../scripts/reconnect-watch.js';
+import { fingerprintSources as fingerprintDispatchSources } from '../packages/dispatch-mcp/src/code-freshness.js';
+import { fingerprintSources as fingerprintWikiSources } from '@kb/wiki-mcp/src/code-freshness.js';
+
+vi.mock('node:child_process', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:child_process')>();
+  return { ...actual, spawnSync: vi.fn() };
+});
 
 const fresh: Watch = { baseline: 'aaa', seen: 'aaa', changedAt: null };
 const GRACE = 90;
@@ -76,5 +94,84 @@ describe('reconnect-watch', () => {
     expect(pickPane([shell, app], '%0')).toHaveProperty('error');
     expect(pickPane([shell, app], '')).toHaveProperty('error');
     expect(pickPane([shell, app], '%3')).toEqual({ id: '%3' });
+  });
+
+  it('reads each watched server with that server\'s own fingerprint function', () => {
+    const wikiResult = fingerprintWikiSources();
+    expect(wikiResult.ok).toBe(true);
+    if (!wikiResult.ok) throw new Error('unreachable');
+    expect(SERVERS['kb-wiki'].read()).toEqual({ fingerprint: wikiResult.data.fingerprint });
+
+    const dispatchResult = fingerprintDispatchSources();
+    expect(SERVERS['kb-dispatch'].read()).toEqual({ fingerprint: dispatchResult.fingerprint });
+
+    expect(wikiResult.data.fingerprint).not.toBe(dispatchResult.fingerprint);
+  });
+
+  it('looks up a watched server only by its own key, never an inherited one', () => {
+    expect(watchedServer('kb-wiki')).toBe(SERVERS['kb-wiki']);
+    expect(watchedServer('kb-dispatch')).toBe(SERVERS['kb-dispatch']);
+    expect(watchedServer('kb-nope')).toBeNull();
+    expect(watchedServer('')).toBeNull();
+    expect(watchedServer('constructor')).toBeNull();
+    expect(watchedServer('toString')).toBeNull();
+  });
+
+  describe('main refuses an unknown server before any tmux call', () => {
+    afterEach(() => {
+      vi.mocked(spawnSync).mockClear();
+    });
+
+    it('refuses an unknown --server value', async () => {
+      const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        const code = await main(['--server', 'kb-nope']);
+        expect(code).toBe(2);
+        expect(spy).toHaveBeenCalledTimes(2);
+        expect(spy.mock.calls[0][0]).toMatch(/^Usage: npm run reconnect-watch/);
+        expect(spy.mock.calls[1][0]).toContain('unknown server');
+        expect(spy.mock.calls[1][0]).toContain('kb-nope');
+        expect(spawnSync).not.toHaveBeenCalled();
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it('refuses an empty --server value', async () => {
+      const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        const code = await main(['--server']);
+        expect(code).toBe(2);
+        expect(spy).toHaveBeenCalledTimes(2);
+        expect(spy.mock.calls[0][0]).toMatch(/^Usage: npm run reconnect-watch/);
+        expect(spy.mock.calls[1][0]).toContain('unknown server');
+        expect(spawnSync).not.toHaveBeenCalled();
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it('refuses an inherited-key --server value', async () => {
+      const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        const code = await main(['--server', 'constructor']);
+        expect(code).toBe(2);
+        expect(spy).toHaveBeenCalledTimes(2);
+        expect(spy.mock.calls[0][0]).toMatch(/^Usage: npm run reconnect-watch/);
+        expect(spy.mock.calls[1][0]).toContain('unknown server');
+        expect(spy.mock.calls[1][0]).toContain('constructor');
+        expect(spawnSync).not.toHaveBeenCalled();
+      } finally {
+        spy.mockRestore();
+      }
+    });
+  });
+
+  it('wakes kb-dispatch with the status line, and kb-wiki without it', () => {
+    expect(SERVERS['kb-dispatch'].wake).toBe(
+      "Automated line from the operator's reconnect watcher: kb-dispatch was reconnected. Call its status tool, then continue.",
+    );
+    expect(SERVERS['kb-wiki'].wake.startsWith("Automated line from the operator's reconnect watcher: kb-wiki was reconnected.")).toBe(true);
+    expect(SERVERS['kb-wiki'].wake).not.toContain('status');
   });
 });
