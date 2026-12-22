@@ -143,7 +143,7 @@ describe('the repo-owned fix-up limit (max_fixups_per_chain)', () => {
   });
 
   describe('with no repo override', () => {
-    it('with no limits.json, a chain at MAX_FIXUPS_PER_CHAIN refuses the next fix-up as today', async () => {
+    it('with no limits.json, a chain at MAX_FIXUPS_PER_CHAIN refuses the next fix-up as today, with no false claim that the key set the limit', async () => {
       await setupChainRepo();
       await buildChainWithFixups(MAX_FIXUPS_PER_CHAIN);
       const fixup = await createHandoff({
@@ -154,6 +154,7 @@ describe('the repo-owned fix-up limit (max_fixups_per_chain)', () => {
       if (fixup.ok) return;
       expect(fixup.error).toBe('FIXUP_LIMIT');
       expect((fixup.detail as { limit: number }).limit).toBe(MAX_FIXUPS_PER_CHAIN);
+      expect(fixup.message).not.toContain('set by');
     });
 
     it('with a limits.json that sets no max_fixups_per_chain key, a chain at MAX_FIXUPS_PER_CHAIN refuses the next fix-up as today', async () => {

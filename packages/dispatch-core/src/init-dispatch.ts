@@ -200,11 +200,13 @@ written by \`init-dispatch\` or by a worker. A derived review HO carries no \`wo
 own, so it takes the repo default (or the built-in default) like any other handoff that omits it.
 
 The same file also caps how many fix-ups a work item's unmerged chain may hold, with its own key,
-\`max_fixups_per_chain\`:
+\`max_fixups_per_chain\`; \`max_worker_timeout_seconds\` stays required whenever the file exists, so this
+key is set alongside it, not alone:
 
 \`\`\`json
 {
   "schema_version": 1,
+  "max_worker_timeout_seconds": 7200,
   "max_fixups_per_chain": 5
 }
 \`\`\`

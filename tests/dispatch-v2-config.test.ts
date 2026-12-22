@@ -21,6 +21,7 @@ import {
   DEFAULT_WORKER_TIMEOUT_SECONDS,
 } from '../packages/dispatch-core/src/repo-config.js';
 import { parseHandoffContent } from '../packages/dispatch-core/src/ho.js';
+import { initDispatch } from '../packages/dispatch-core/src/init-dispatch.js';
 import { REFERENCE } from '../packages/dispatch-mcp/src/create-server.js';
 
 async function createTempDir(prefix: string): Promise<string> {
@@ -1199,6 +1200,26 @@ describe('repo-config.ts — wiki/.dispatch/ table loaders', () => {
       expect(result.error).toBe('BAD_RECORD');
       expect(result.message).toContain('limits.json');
       expect(result.message).toContain('max_fixups_per_chain');
+    });
+
+    it('every JSON example in the scaffolded README\'s limits.json section loads through loadLimitsConfig', async () => {
+      const init = await initDispatch({ dir });
+      expect(init.ok).toBe(true);
+
+      const readme = await readFile(join(dir, 'wiki', '.dispatch', 'README.md'), 'utf8');
+      const sectionStart = readme.indexOf('## limits.json');
+      expect(sectionStart).toBeGreaterThanOrEqual(0);
+      const nextSectionStart = readme.indexOf('\n## ', sectionStart + 1);
+      const section = nextSectionStart === -1 ? readme.slice(sectionStart) : readme.slice(sectionStart, nextSectionStart);
+
+      const jsonBlocks = [...section.matchAll(/```json\n([\s\S]*?)```/g)].map((m) => m[1]);
+      expect(jsonBlocks.length).toBeGreaterThan(0);
+
+      for (const block of jsonBlocks) {
+        await writeDispatchConfig(dir, 'limits.json', block);
+        const result = await loadLimitsConfig(dir);
+        expect(result.ok).toBe(true);
+      }
     });
   });
 });

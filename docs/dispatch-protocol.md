@@ -751,7 +751,7 @@ chain may hold: a fix-up call that would add one more is refused `FIXUP_LIMIT`, 
 fix-up and the limit in force. Absent file, or the key absent, the limit is `MAX_FIXUPS_PER_CHAIN`
 (three, work-item-chain.ts), as today. A value that is not a positive integer — zero, negative, a
 fraction, or a string — refuses at config load (`BAD_RECORD`, naming the file and the key), which
-blocks every dispatch in the repo, same as a bad `max_worker_timeout_seconds`.
+blocks every dispatch in the repo, same as a bad `max_worker_timeout_seconds`. `max_worker_timeout_seconds` stays required whenever `limits.json` exists, whether or not `max_fixups_per_chain` is also set.
 
 Independently of a watchdog kill, every v2 run's `state.json` also carries `worker_limit_seconds`: the
 effective watchdog bound resolved by the same three-step order above, written once a run starts and

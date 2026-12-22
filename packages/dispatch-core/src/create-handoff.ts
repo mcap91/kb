@@ -571,7 +571,7 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
     if (fixups.length >= fixupLimit) {
       return fail(
         'FIXUP_LIMIT',
-        `The chain of ${workItem} already holds ${fixups.length} fix-up(s) (the limit is ${fixupLimit}, set by "max_fixups_per_chain" in wiki/.dispatch/limits.json): ${fixups.map((m) => m.hoId).join(', ')}. ` +
+        `The chain of ${workItem} already holds ${fixups.length} fix-up(s) (the limit is ${fixupLimit}; raise it with "max_fixups_per_chain" in wiki/.dispatch/limits.json): ${fixups.map((m) => m.hoId).join(', ')}. ` +
           'One more is refused. Next step: report to the operator, the slice or the spec is wrong. The chain can still merge, ' +
           "on the operator's ruling, while its last delivery is green, or be given up with abandon-delivery.",
         { fixups: fixups.map((m) => m.hoId), limit: fixupLimit },
