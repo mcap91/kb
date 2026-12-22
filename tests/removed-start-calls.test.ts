@@ -332,7 +332,7 @@ describe('re-running a run: docs/dispatch-protocol.md does not tell a caller to 
   });
 });
 
-describe('the fix-up form in contract/roles/orchestrator.md and docs/dispatch-protocol.md names wk, slice and fixup_context', () => {
+describe('the fix-up form in contract/roles/orchestrator.md and docs/dispatch-protocol.md names work_item, slice and fixup_context', () => {
   const ORCHESTRATOR_RELPATH = 'contract/roles/orchestrator.md';
 
   function readOrchestrator(): string {
@@ -344,9 +344,9 @@ describe('the fix-up form in contract/roles/orchestrator.md and docs/dispatch-pr
     expect(readProtocolDoc()).not.toContain('in place of `slice`');
   });
 
-  it('each file names wk, slice and fixup_context for a fix-up', () => {
+  it('each file names work_item, slice and fixup_context for a fix-up', () => {
     for (const text of [readOrchestrator(), readProtocolDoc()]) {
-      expect(text).toContain('`wk`');
+      expect(text).toContain('`work_item`');
       expect(text).toContain('`slice`');
       expect(text).toContain('`fixup_context`');
     }

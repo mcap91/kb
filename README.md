@@ -403,7 +403,7 @@ npm run dispatch -- check-environment
 
 # write the handoff from a work item's Slices row and start the run, in one call
 # (admission -> clone -> jail -> worker -> delivery -> capture)
-npm run dispatch -- dispatch --dir ../my-project --wk WK-0001 --slice s1
+npm run dispatch -- dispatch --dir ../my-project --work-item WK-0001 --slice s1
 
 # wait for the run to reach a terminal status
 npm run dispatch -- wait-for-run --dir ../my-project --run-id RUN-<uuid>

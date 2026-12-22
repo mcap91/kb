@@ -34,22 +34,22 @@ async function dispatchCliHelpText(): Promise<string> {
 }
 
 const DISPATCH_BLOCK_SENTENCE =
-  '`dispatch` also takes `wk` (+ optional `slice`) in place of `handoff`: for a work item whose `## Slices` ' +
+  '`dispatch` also takes `work_item` (+ optional `slice`): for a work item whose `## Slices` ' +
   'table has one row, it writes the handoff from that row and starts the run in the same call — a direct ' +
   'build, through the same gates as a slice chain. On a table with several rows and no `slice` it refuses ' +
   '`MISSING_FIELD` and lists the rows; a refusal after the write removes the handoff file.';
 
 const PROTOCOL_SENTENCE =
-  '`dispatch` (CLI and MCP) takes one of four forms: `wk` alone for a slice; `wk` with ' +
-  '`fixup_context` for a fix-up; `wk` with `mode: code_review` for a review; or a job `mode` (`redteam`, ' +
+  '`dispatch` (CLI and MCP) takes one of four forms: `work_item` alone for a slice; `work_item` with ' +
+  '`fixup_context` for a fix-up; `work_item` with `mode: code_review` for a review; or a job `mode` (`redteam`, ' +
   '`research` or `explore_code`) with `title`, `acceptance` and `validation` for a job with no work item of ' +
   'its own.';
 
 const MCP_TOOLS_SENTENCE =
-  '`dispatch` takes one of four forms: `wk` alone for a slice; `wk` with `fixup_context` for a ' +
-  'fix-up; `wk` with `mode: code_review` for a review; or a job `mode` (`redteam`, `research` or ' +
+  '`dispatch` takes one of four forms: `work_item` alone for a slice; `work_item` with `fixup_context` for a ' +
+  'fix-up; `work_item` with `mode: code_review` for a review; or a job `mode` (`redteam`, `research` or ' +
   '`explore_code`) with `title`, `acceptance` and `validation` for a job with no work item of its own. ' +
-  '`wk` alone writes the handoff from the work item\'s `## Slices` row first — the table\'s one row when ' +
+  '`work_item` alone writes the handoff from the work item\'s `## Slices` row first — the table\'s one row when ' +
   '`slice` is omitted, a direct build in one call';
 
 const EXACTLY_ONE_SENTENCE = 'exactly one of `handoff` and `wk`';

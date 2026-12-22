@@ -30,7 +30,7 @@ pipeline after the run (see "Capture and Provenance").
 ### Generating an HO from a slice row
 
 An `implement` handoff is always generated from a slice of a work item, and a work item that is built
-declares a `## Slices` table; one row is enough. `dispatch --wk WK-NNNN --slice s1` (MCP: `wk`,
+declares a `## Slices` table; one row is enough. `dispatch --work-item WK-NNNN --slice s1` (MCP: `work_item`,
 `slice`) reads the row and the work item, writes the HO, and starts the run in the same call. A
 hand-specified `implement` handoff (explicit `title`, `acceptance`, `validation`) is refused at
 authoring, and `dispatch` refuses one whose `slice` is not a row of its work item. The explicit-fields
@@ -87,13 +87,13 @@ is refused, because a row alone does not say which part of the work item the sli
 
 ### Starting a direct build with one call
 
-`dispatch` (CLI and MCP) takes one of four forms: `wk` alone for a slice; `wk` with
-`fixup_context` for a fix-up; `wk` with `mode: code_review` for a review; or a job `mode` (`redteam`,
+`dispatch` (CLI and MCP) takes one of four forms: `work_item` alone for a slice; `work_item` with
+`fixup_context` for a fix-up; `work_item` with `mode: code_review` for a review; or a job `mode` (`redteam`,
 `research` or `explore_code`) with `title`, `acceptance` and `validation` for a job with no work item of
-its own. Every form writes a brand-new handoff and starts its run in the same call; neither `wk` nor a
+its own. Every form writes a brand-new handoff and starts its run in the same call; neither `work_item` nor a
 job `mode` given is refused `MISSING_FIELD`, naming the four forms.
 
-With `wk` alone, it reads the work item's `## Slices` table the same way the slice-row generation above
+With `work_item` alone, it reads the work item's `## Slices` table the same way the slice-row generation above
 describes, writes the handoff from the named row (or the table's one row when `slice` is omitted), then
 starts the run — one call builds a one-row work item end to end, through the same gates a slice chain
 passes: the jail, host validation, a code review, a judgment per finding, the fix-up count,
@@ -101,23 +101,23 @@ passes: the jail, host validation, a code review, a judgment per finding, the fi
 table has several rows and no `slice` is given, listing the row ids; `SLICE_NOT_READY` when the row is
 already delivered. A refusal after the handoff is written (an unknown model, `ACTIVE_RUN_EXISTS`, an
 admission refusal) removes the file; `allocate` can hand the handoff id it used out again. A job-only field (`title`,
-`acceptance`, `validation`, `objective`, `context`, `constraints`, `expected_output`, `read_first`,
-`work_item`) given on `wk` or `mode: code_review` is refused `INVALID_HANDOFF`, naming every one given.
+`acceptance`, `validation`, `objective`, `context`, `constraints`, `expected_output`, `read_first`)
+given on `work_item` or `mode: code_review` is refused `INVALID_HANDOFF`, naming every one given.
 
-`wk` with `fixup_context` is a fix-up of the work item's last unmerged delivery instead of a new slice
+`work_item` with `fixup_context` is a fix-up of the work item's last unmerged delivery instead of a new slice
 build: `dispatch` finds the `base_ref` it repairs itself (the work item's chain end,
 `findWorkItemChainHead`) and never takes it as an input; a work item with no unmerged delivery is
 refused `INVALID_HANDOFF`, the message saying it has no unmerged delivery to fix. Every other fix-up
 refusal comes from the same slice-writing path, with the same code — `FIXUP_LIMIT`; `SLICE_NOT_READY`,
 including `conflicts_with_head` and `two_chain_heads`; `MISSING_FIELD` when the table has several rows
-and no `slice` is given. `fixup_context` without `wk` is refused `INVALID_HANDOFF`, naming both; a blank
+and no `slice` is given. `fixup_context` without `work_item` is refused `INVALID_HANDOFF`, naming both; a blank
 `fixup_context` is refused `MISSING_FIELD`, naming it. Grants (`credentials`, `web`, `runtime_envs`,
-`data_mounts`, `export_mounts`, `timeout_secs`) follow one rule for a fix-up: one given here, even empty
+`data_mounts`, `export_mounts`, `worker_timeout_seconds`) follow one rule for a fix-up: one given here, even empty
 or false, replaces the copied value whole; one omitted is copied from the handoff the fix-up repairs.
 `vars` is written into a slice or fix-up handoff the same way: a fix-up copies it from the handoff it
 repairs when omitted, and a slice build (no `fixup_context`) takes it directly.
 
-`wk` with `mode: code_review` starts a code review of the work item's own chain end instead of a slice or
+`work_item` with `mode: code_review` starts a code review of the work item's own chain end instead of a slice or
 fix-up build: `dispatch` finds the chain end itself (`findWorkItemChainHead`), derives the review handoff
 for it, then starts that run in the same call — one call where writing the review and starting it took
 two before this slice. The whole-chain/fix-up split, the range, the evidence, and the
@@ -130,17 +130,17 @@ waits for its own validation run — reusing the delivery's stored passing evide
 registered commands when none matches, bounded by the registry's own limits (the setup's and each
 command's `timeout_ms` in `wiki/.dispatch/validation.json`) — before the review handoff is written and
 its run started; the reviewer starts whether that evidence is green or red. `mode: code_review`'s only
-other inputs are `wk`, `model`, `backend`, `effort`, `preflight` and `verbose`: `slice`, `fixup_context`,
+other inputs are `work_item`, `model`, `backend`, `effort`, `preflight` and `verbose`: `slice`, `fixup_context`,
 `vars`, or any grant given with it is refused `INVALID_HANDOFF`, naming every one given, because a
-review's envelope comes from the implement handoff it reviews, never from this call. No `wk` is refused
-`MISSING_FIELD`, naming `wk`. A refusal after the review handoff is written removes it, the same as any
+review's envelope comes from the implement handoff it reviews, never from this call. No `work_item` is refused
+`MISSING_FIELD`, naming `work_item`. A refusal after the review handoff is written removes it, the same as any
 other form; a second call writes a new review handoff.
 
 A job `mode` (`redteam`, `research` or `explore_code`) writes the handoff for the same `title`,
 `acceptance`, `validation` and optional fields (`objective`, `context`, `constraints`, `expected_output`,
-`read_first`, `work_item`, `vars`, the grants), then starts it the same way. It takes no `wk`, `slice` or
+`read_first`, `work_item`, `vars`, the grants), then starts it the same way. It takes no `slice` or
 `fixup_context`: any given is refused `INVALID_HANDOFF`, naming every one given; a job names a linked
-work item, if any, with `work_item`, never `wk`. A job `mode` missing `title`, `acceptance` or
+work item, if any, with `work_item`. A job `mode` missing `title`, `acceptance` or
 `validation` is refused `MISSING_FIELD`, naming the missing inputs; every other refusal admission gives
 for it (for example `ENVELOPE_EXCEEDS_MODE` for `web: true` on `explore_code`, or for `runtime_envs`) is
 given here too, with the same code. A refusal after the write removes the handoff file, as for every
@@ -153,7 +153,7 @@ derivation itself returns besides the handoff identifiers: `hostValidation`, `ev
 `kind`, `range`, `earlierReviewId` when there is one, and `droppedReadFirst`. The MCP server adds its
 scope-overlap warnings to a `writeScope` result under the same `warnings` key.
 
-`--timeout-secs <n>` (MCP: `timeout_secs`) writes the `timeout_secs` field on either path; it must be
+`--worker-timeout-seconds <n>` (MCP: `worker_timeout_seconds`) writes the `worker_timeout_seconds` field on either path; it must be
 a positive integer, and `dispatch` refuses anything else.
 
 An acceptance item, in a slice section or the work item list, is a top-level list entry (`-`, `*`, `1.` or `1)`, with an optional `[ ]`/`[x]`
@@ -161,18 +161,18 @@ box). The lines indented under it (wrapped text, sub-bullets, a fenced block) be
 joined with single spaces; a sub-bullet loses its marker. Lines inside a fenced block are never
 items. Any other non-blank text in the section is refused, naming the line.
 
-`dispatch` refuses, writing nothing, when `mode` is `implement` and `wk` and `slice` are not both
-given, when `wk` or `slice` is given without the other, the work
+`dispatch` refuses, writing nothing, when `mode` is `implement` and `work_item` and `slice` are not both
+given, when `work_item` or `slice` is given without the other, the work
 item or the slice id does not exist, the work item has no `## Slices` table, the work item has no
 `## Objective` text, the slice has no section and the table has several rows, a slice section has no
 task text, no `#### Acceptance` heading or no items, the criteria text is not parseable (a one-row
 table reads the `## Acceptance criteria` items), the row has an empty validation
-cell, `work_item` is given and differs from `wk`, or any derived field (`write_scope`, `read_first`,
+cell, or any derived field (`write_scope`, `read_first`,
 `objective`, `acceptance`, `validation`) is also passed. Editing the work item or the row after
 generation trips the Base Drift Gate at the next `dispatch` call; it always writes a fresh handoff
 rather than reusing the old one.
 
-A fix-up is `dispatch` with `wk`, `slice` and `fixup_context` (`slice` may be left out only when the
+A fix-up is `dispatch` with `work_item`, `slice` and `fixup_context` (`slice` may be left out only when the
 table has one row); `dispatch` finds the `base_ref` it repairs itself (the work item's chain end) and
 never takes it as an input. The written handoff carries the
 slice row's write scope. Its objective says the slice is already built on `base_ref`, that the task is
@@ -186,7 +186,7 @@ touch a file outside the row needs the row widened first.
 
 A fix-up's `base_ref` always matches `dispatch/HO-NNNN`, the work item's chain end; `dispatch` reads that
 id's `wiki/handoffs/HO-NNNN.md` from the working tree and copies `runtime_envs`, `vars`, `data_mounts`,
-`export_mounts`, `credentials`, `web` and `timeout_secs` from it, field by field, for every one of those
+`export_mounts`, `credentials`, `web` and `worker_timeout_seconds` from it, field by field, for every one of those
 seven fields the fix-up call leaves unset. A field the call does give — including `[]` or `false` — is
 written whole instead, never merged with the original's value. A chain end of the wrong shape, or naming
 a handoff file that does not exist or fails to parse, is refused before any id is allocated or file
@@ -212,7 +212,7 @@ say) is refused at dispatch, same as any other handoff.
 |-------|------|-------|
 | `base_ref` | string \| null | `null` = fresh HEAD; otherwise must start with `dispatch/` and name an existing ref (chained review/fix-up HOs) |
 | `base_sha` / `base_wiki_sha` | string | Authoring-time commit stamps — see "Base Drift Gate" |
-| `slice` | string | Slice row id (e.g. `s1`) of the work item's `## Slices` table this HO was generated from; set by `dispatch --wk --slice`; required for `mode: implement`, and admission refuses an `implement` HO whose `slice` is not a row of its work item |
+| `slice` | string | Slice row id (e.g. `s1`) of the work item's `## Slices` table this HO was generated from; set by `dispatch --work-item --slice`; required for `mode: implement`, and admission refuses an `implement` HO whose `slice` is not a row of its work item |
 | `reviewed_run` | string | Run id a `code_review` HO targets. Must be a dispatch run id (`RUN-<uuid>`); anything else is `BAD_RECORD` at parse |
 | `reviewed_sha` | string | Delivery-branch commit a derived `code_review` HO was derived for (full sha; anything else is `BAD_RECORD` at parse). Dispatch refuses unless `base_ref` resolves to it; `merge-delivery` accepts a head past it only when every later commit is a fix-up delivery |
 | `web` | boolean | Default `false`. Never allowed for `code_review`/`redteam` |
@@ -223,7 +223,7 @@ say) is refused at dispatch, same as any other handoff.
 | `vars` | string[] | `"KEY=value"` non-secret literal env for the worker |
 | `fixup_context` | string | The review findings (or red-test failure) a fix-up repairs, injected verbatim; needs `base_ref`. An implement handoff renders them as the task of the fix-up; they grant no write scope or other authority. `dispatch --fixup-context` writes it as a one-line JSON string, so any text survives. The rules for writing it are in the `fixup_context` input description of the `dispatch` tool and in `dispatch --help` |
 | `work_item` | string | `WK-####`; required for `mode: implement`, and its `wiki/issues/<id>.md` must exist and declare the HO's `slice` |
-| `timeout_secs` | integer | Positive integer; overrides the pipeline's worker watchdog. Absent = the repo's `limits.json` `default_worker_timeout_secs`, else the built-in 3600s default. Refused above the operator cap (`WORKER_TIMEOUT_EXCEEDS_CAP`; see "Model and Backend Configuration") — never clamped |
+| `worker_timeout_seconds` | integer | Positive integer; overrides the pipeline's worker watchdog. Absent = the repo's `limits.json` `default_worker_timeout_seconds`, else the built-in 3600s default. Refused above the operator cap (`WORKER_TIMEOUT_EXCEEDS_CAP`; see "Model and Backend Configuration") — never clamped |
 
 ### Written back by the pipeline after a run
 
@@ -271,7 +271,7 @@ here is a persisted review state — it all re-runs, every time, against the liv
 | `runtime_envs` only declared for `mode: implement` | `ENVELOPE_EXCEEDS_MODE` |
 | Every `runtime_envs` entry canonicalizes (realpath) to an absolute, existing, mountable path that is not `$HOME` itself and has a `bin/` dir | `BAD_RUNTIME_ENV` |
 | No `runtime_envs` entry overlaps a `export_mounts` entry in either direction — for `host:` entries, overlap is judged on the RESOLVED paths | `RUNTIME_EXPORT_OVERLAP` |
-| `timeout_secs`, if declared, does not exceed the operator cap (`wiki/.dispatch/limits.json`'s `max_worker_timeout_secs`; absent = 3600s) | `WORKER_TIMEOUT_EXCEEDS_CAP` |
+| `worker_timeout_seconds`, if declared, does not exceed the operator cap (`wiki/.dispatch/limits.json`'s `max_worker_timeout_seconds`; absent = 3600s) | `WORKER_TIMEOUT_EXCEEDS_CAP` |
 | `implement` declares a `work_item` whose `wiki/issues/<id>.md` can be read (read from the working tree, in both wiki shapes) | `WORK_ITEM_NOT_FOUND` |
 | `implement` declares a `slice` that is a row of that work item's `## Slices` table | `BAD_RECORD` |
 | `implement`: `base_ref` equals the work item's current chain end (or none, when the work item has no unmerged delivery) | `SLICE_NOT_READY` |
@@ -671,7 +671,7 @@ is written only if absent):
 | `backends.json` | name → `family` (`pi` \| `codex` \| `claude`), `base_url`, `api_key_env`, optional `effort_mapping`, optional `rate_key_prefix` — no secrets path; see "Host config" below |
 | `profiles.json` | credential profiles — see "Credentials" |
 | `validation.json` | optional, not scaffolded: commands the host runs against a delivery before review — see "Host Validation Evidence"; absent = no command; `merge-delivery` refuses `NO_VALIDATION_REGISTRY` unless an operator overrides |
-| `limits.json` | optional, not scaffolded: operator cap on a handoff's `timeout_secs`, plus an optional repo default applied when a handoff declares none — `{ "schema_version": 1, "max_worker_timeout_secs": <positive integer>, "default_worker_timeout_secs": <positive integer, optional, <= the cap> }`; absent = 3600s cap, no repo default |
+| `limits.json` | optional, not scaffolded: operator cap on a handoff's `worker_timeout_seconds`, plus an optional repo default applied when a handoff declares none — `{ "schema_version": 1, "max_worker_timeout_seconds": <positive integer>, "default_worker_timeout_seconds": <positive integer, optional, <= the cap> }`; absent = 3600s cap, no repo default |
 | `reading.json` | optional, not scaffolded: the repository's standing reading-list docs per kind and its menu of optional docs — see "Reading lists" below; absent = no standing docs, no menu |
 
 ### Reading lists
@@ -684,7 +684,7 @@ entries (a slice/fix-up's existing row files plus the work item path, a review's
 a job's own declared `read_first`). `reading.json`'s `standing` table also accepts the three seat kinds
 (`planner`, `orchestrator`, `overseer`) alongside the five worker modes (`implement`, `code_review`,
 `redteam`, `research`, `explore_code`). A seat gets this same list from the read-only `reading-list` MCP
-tool/CLI command (`dir`, `kind`, optional `wk`): the same entries a handoff of that kind would carry,
+tool/CLI command (`dir`, `kind`, optional `work_item`): the same entries a handoff of that kind would carry,
 looked up in the working tree at `HEAD` with the same refusals, plus the menu below. It writes nothing
 and starts nothing.
 
@@ -719,34 +719,34 @@ missing one — the chain under review may itself delete or move a listed doc, s
 `docs` entry is left out and named in `droppedReadFirst` (kb's default missing there is left out and
 never reported). See the derived review's "read_first" paragraph above for the review's exact rule.
 
-A handoff may declare `timeout_secs` to override the pipeline's worker watchdog. The effective
-bound resolves in three steps, in order: the handoff's own `timeout_secs`; else `wiki/.dispatch/limits.json`'s
-`default_worker_timeout_secs`; else the pipeline's built-in 3600s default. With no `limits.json`,
+A handoff may declare `worker_timeout_seconds` to override the pipeline's worker watchdog. The effective
+bound resolves in three steps, in order: the handoff's own `worker_timeout_seconds`; else `wiki/.dispatch/limits.json`'s
+`default_worker_timeout_seconds`; else the pipeline's built-in 3600s default. With no `limits.json`,
 the cap equals the built-in default, so a handoff may always declare the default. `limits.json`'s
-`max_worker_timeout_secs` caps how high a handoff's `timeout_secs` may go; a declared value above
+`max_worker_timeout_seconds` caps how high a handoff's `worker_timeout_seconds` may go; a declared value above
 the effective cap is refused at admission (`WORKER_TIMEOUT_EXCEEDS_CAP`, naming the requested
 value, the cap, and the `wiki/.dispatch/limits.json` path to raise it) — never clamped. A
-`limits.json` cap below 3600 with no `default_worker_timeout_secs` does not lower the built-in
-default, because the cap bounds only a declared `timeout_secs`; a repo that wants shorter runs sets
-`default_worker_timeout_secs`. `default_worker_timeout_secs` may not exceed `max_worker_timeout_secs`
+`limits.json` cap below 3600 with no `default_worker_timeout_seconds` does not lower the built-in
+default, because the cap bounds only a declared `worker_timeout_seconds`; a repo that wants shorter runs sets
+`default_worker_timeout_seconds`. `default_worker_timeout_seconds` may not exceed `max_worker_timeout_seconds`
 in the same file; a violation refuses at config load (`BAD_RECORD`, naming both keys and both
 values) and that refusal blocks every dispatch in the repo, not only one whose handoff declares
-`timeout_secs` — a malformed `limits.json` refuses every dispatch. A derived `code_review`/`redteam`
-HO carries no `timeout_secs` of its own, so it takes the repo default (or the built-in default) like
+`worker_timeout_seconds` — a malformed `limits.json` refuses every dispatch. A derived `code_review`/`redteam`
+HO carries no `worker_timeout_seconds` of its own, so it takes the repo default (or the built-in default) like
 any other handoff that omits it. When the watchdog fires, the kill message names which of the three
-steps resolved the bound (`handoff timeout_secs`, `limits.json default_worker_timeout_secs`, or
-`built-in default`), and ends with the remedy: raise it with `timeout_secs` on the handoff; the
-operator cap is `max_worker_timeout_secs` in `wiki/.dispatch/limits.json`. The run's `state.json`
+steps resolved the bound (`handoff worker_timeout_seconds`, `limits.json default_worker_timeout_seconds`, or
+`built-in default`), and ends with the remedy: raise it with `worker_timeout_seconds` on the handoff; the
+operator cap is `max_worker_timeout_seconds` in `wiki/.dispatch/limits.json`. The run's `state.json`
 carries five named fields so the kill is diagnosable from the run state alone:
-`configured_limit_secs` (the effective timeout in effect at the kill), `elapsed_secs` and
-`heartbeat_age_secs` (seconds since `started_at`, and age in seconds of the last `heartbeat_at` —
+`configured_limit_seconds` (the effective timeout in effect at the kill), `elapsed_seconds` and
+`heartbeat_age_seconds` (seconds since `started_at`, and age in seconds of the last `heartbeat_at` —
 both measured at the terminal write, not at the watchdog firing, so on a killed run they include the
 salvage attempt's own time), and `salvage_status`/`salvage_branch` (below). The three kill fields
-(`configured_limit_secs`, `elapsed_secs`, `heartbeat_age_secs`) are written only on a watchdog kill;
+(`configured_limit_seconds`, `elapsed_seconds`, `heartbeat_age_seconds`) are written only on a watchdog kill;
 `salvage_status` and `salvage_branch` are written by every run end that salvages (below), watchdog
 kill or not.
 
-Independently of a watchdog kill, every v2 run's `state.json` also carries `worker_limit_secs`: the
+Independently of a watchdog kill, every v2 run's `state.json` also carries `worker_limit_seconds`: the
 effective watchdog bound resolved by the same three-step order above, written once a run starts and
 spread onto every later write (heartbeat, terminal, cancelled). `wait-for-run`'s watcher (below) reads
 it to derive its own default timeout from the run's actual limit instead of a fixed constant.
@@ -813,7 +813,7 @@ or a failed salvage is written to that candidate's own `state.json` and logged, 
 continues to its own salvage-resume selection below — a branch a recovery just created is resumed
 exactly like any other.
 
-Starting the same slice or fix-up again — the same `dispatch` call, with the same `wk`, `slice`, and
+Starting the same slice or fix-up again — the same `dispatch` call, with the same `work_item`, `slice`, and
 `fixup_context` for a fix-up — resumes automatically from its newest salvage on the same base, when
 that salvage's parent is the new run's base: before the clone is created, the pipeline lists `salvage/<handoff id>/*`, newest committer date
 first (ties broken by refname, descending), and takes the first branch whose commit has exactly one
@@ -977,7 +977,7 @@ A hit on 2 or 3 is `refused_out_of_scope` for those paths; a hit on 4 is `secret
 names the variables, never the value. The blob scan is capped at 256 MiB (`DELIVERY_SCAN_CAP_BYTES`) and
 fails closed (the run is `DELIVERY_FAILED`) if the cap, a missing object, or the wall-clock limit is hit
 — it never silently skips a blob. Every delivery step — the stage script, the scan, the quarantine diff,
-and land — runs under the same 900 s limit (`DELIVERY_STEP_TIMEOUT_SECS`); the stage script and the scan
+and land — runs under the same 900 s limit (`DELIVERY_STEP_TIMEOUT_SECONDS`); the stage script and the scan
 share it, the scan getting whatever is left of the step's clock once the script's own output is parsed. A
 step the limit stops fails `DELIVERY_FAILED` with a message naming the step, for example `Stage step timed
 out after 900 s.` or, for the scan itself, `Stage step timed out after 900 s in the staged-tree scan.`
@@ -1684,15 +1684,15 @@ validation run on the merged tree as a host step.
 
 ### `commit-record`
 
-Commits one work-item record, `wiki/issues/<wk>.md`, by exact path, in the repository that holds the
+Commits one work-item record, `wiki/issues/<work_item>.md`, by exact path, in the repository that holds the
 wiki — the mother checkout in the tracked shape, the nested `wiki/` repo in the nested-private shape (see
-"Admission" above for the two shapes). The commit subject is `record: <wk>: <message>`, authored and
+"Admission" above for the two shapes). The commit subject is `record: <work_item>: <message>`, authored and
 committed as `kb-dispatch <dispatch@kb.local>`, the same pinned identity every other dispatch commit
 uses. It never pushes, and it never commits any path other than that one record. When the server's
-environment sets `KB_SEAT_WORK_ITEM`, it refuses `FORBIDDEN_FIELD` for any `wk` other than that one —
+environment sets `KB_SEAT_WORK_ITEM`, it refuses `FORBIDDEN_FIELD` for any `work_item` other than that one —
 the tool exists for a seat bound to one work item as much as for the operator.
 
-It refuses, in order: a malformed `wk` or `message` (`MISSING_FIELD`); a `wk` that differs from a bound
+It refuses, in order: a malformed `work_item` or `message` (`MISSING_FIELD`); a `work_item` that differs from a bound
 `KB_SEAT_WORK_ITEM` (`FORBIDDEN_FIELD`); a missing record, a directory or symlink at the record path, or
 a record reached only through a symlinked `wiki/issues` parent (`FILE_NOT_FOUND`). A record with no
 change against `HEAD` returns `commit: null` and makes no commit.
@@ -1782,16 +1782,16 @@ client's resource-read tool (Claude Code: ReadMcpResourceTool; Codex: `read_mcp_
 first `dispatch` call.
 
 ```
-orchestrator builds the slice    → dispatch --wk --slice (every implement handoff comes from a slice; code chains each later slice on the last delivery; writes the handoff and starts the run in one call)
+orchestrator builds the slice    → dispatch --work-item --slice (every implement handoff comes from a slice; code chains each later slice on the last delivery; writes the handoff and starts the run in one call)
 pipeline executes + delivers     → automatic
 pipeline validates the delivery  → host runs the repo's test suite, writes the `Host validation:` line, telling a failed step from a timed-out one (automatic, every implement delivery)
 pipeline auto-commits artifacts  → automatic
 orchestrator reads result        → HO-XXXX.response.md (the orchestrator never runs tests)
 orchestrator chains next slice   → back to the first line, on a green delivery; a red one gets a fix-up first, a timed-out one gets the gate called again
-orchestrator reviews the chain    → dispatch --wk --mode code_review, once, after the last slice (derives the review handoff and starts it in one call, reusing the delivery's evidence)
+orchestrator reviews the chain    → dispatch --work-item --mode code_review, once, after the last slice (derives the review handoff and starts it in one call, reusing the delivery's evidence)
 orchestrator judges each finding → fix | dismiss | defer, per the judgment rule in the server instructions (reason required for dismiss and defer)
-orchestrator sends one fix-up    → dispatch --wk --fixup-context (the findings to fix); writes the fix-up handoff on the chain end automatically and starts the run in one call
-orchestrator reviews the fix-up  → dispatch --wk --mode code_review (covers only the fix-up)
+orchestrator sends one fix-up    → dispatch --work-item --fixup-context (the findings to fix); writes the fix-up handoff on the chain end automatically and starts the run in one call
+orchestrator reviews the fix-up  → dispatch --work-item --mode code_review (covers only the fix-up)
 orchestrator merges the chain    → merge-delivery on the last HO, once, with a judgment for every finding of every review on the chain
 ```
 
@@ -1800,7 +1800,7 @@ block a merge by itself. The merge is refused while a finding has no judgment, w
 no implement delivery after the review, while the chain has no finished review, while a slice was
 delivered after the review, or while the host validation of the last delivery is not green or the
 merge result is not green.
-Each fix adds a test that fails before the fix and passes after it. `dispatch --wk --mode code_review` on the fix-up HO then
+Each fix adds a test that fails before the fix and passes after it. `dispatch --work-item --mode code_review` on the fix-up HO then
 reviews only the fix-up; skip it only for a trivial fix-up. One budget covers every fix-up on a chain,
 review-driven or not: at most three; past that, the orchestrator stops and reports to the operator,
 because the slice or the spec is wrong. `dispatch` enforces this itself: it builds a fix-up only on
@@ -1874,14 +1874,14 @@ background controller raises before its start gate — a check that passed at di
 the controller, e.g. against a newer dispatch-core — is returned by `dispatch` with the same code and
 message, recovered from the failed run's `state.json`, instead of a generic launch failure.
 
-The `watch` command (`wait-for-run`) defaults its own timeout to the run's resolved `worker_limit_secs`
+The `watch` command (`wait-for-run`) defaults its own timeout to the run's resolved `worker_limit_seconds`
 plus 360s headroom — never a fixed constant — re-read on every poll, so the deadline moves out as soon
 as the controller writes that field; an explicit `--timeout-seconds` (including `0`) always overrides it.
 Before that field exists — a v1 run, which records no worker limit at all, or a v2 run too early for the
-controller to have written it yet — the default falls back to the built-in `DEFAULT_WORKER_TIMEOUT_SECS`
+controller to have written it yet — the default falls back to the built-in `DEFAULT_WORKER_TIMEOUT_SECONDS`
 (3600s) plus the same 360s headroom, 3,960s total. The 360s covers clone, setup, delivery and a salvage
 attempt at their usual durations; a delivery step that runs toward its own 900 s limit
-(`DELIVERY_STEP_TIMEOUT_SECS`) can outlast this headroom, and the watch then exits 3 while the run goes on
+(`DELIVERY_STEP_TIMEOUT_SECONDS`) can outlast this headroom, and the watch then exits 3 while the run goes on
 underneath it (re-run the watch). While a run stays non-terminal, the watcher
 prints a progress line to stderr every 15 minutes (`--progress-seconds` to change the cadence, `0` to turn
 it off) naming the run id, status, elapsed time, the worker limit (or `unknown` when the run records

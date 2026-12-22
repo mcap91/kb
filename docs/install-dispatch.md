@@ -160,13 +160,13 @@ several rows also gives each slice a `### Slice <id>` section. Write the handoff
 start the run through the v2 pipeline, in one call:
 
 ```
-npm run dispatch -- dispatch --dir "$MY_REPO" --wk WK-NNNN --slice s1
+npm run dispatch -- dispatch --dir "$MY_REPO" --work-item WK-NNNN --slice s1
 ```
 
 This writes `wiki/handoffs/HO-XXXX.md` with the title, `write_scope`, `validation`, objective and
 acceptance taken from the work item, then starts the run. `dispatch` refuses an `implement` handoff
 whose `work_item` or `slice` row does not exist. A `code_review` of the work item's own chain end
-takes `--wk --mode code_review` instead; `redteam`, `research` and `explore_code` jobs take explicit
+takes `--work-item --mode code_review` instead; `redteam`, `research` and `explore_code` jobs take explicit
 fields instead (`--title`, `--mode`, `--acceptance`, `--validation`).
 
 The handoff holds:
@@ -267,15 +267,15 @@ command to poll for terminal status. `wait-for-run` and `init-dispatch` are also
 `dispatch-cli` subcommands; `merge-delivery`, `abandon-delivery`, `commit-record`, and
 `stop-run` are MCP-only today.
 
-Typical MCP dispatch workflow (see [docs/dispatch-protocol.md](./dispatch-protocol.md#post-run-lifecycle-tools-wk-0132)
+Typical MCP dispatch workflow (see [docs/dispatch-protocol.md](./dispatch-protocol.md#post-run-lifecycle-tools)
 for the full orchestration recipe):
 
-1. `dispatch` with `wk` + `slice`: writes the handoff from the work item's Slices row and starts the
+1. `dispatch` with `work_item` + `slice`: writes the handoff from the work item's Slices row and starts the
    run, in one call; background mode returns `runId` and a `watch` command.
 2. Poll or wait for terminal status, then read `wiki/handoffs/HO-XXXX.response.md`.
 3. Repeat step 1 for each slice of the work item; `dispatch` chains each later slice on the last
    delivery automatically.
-4. After the last slice, `dispatch` with `wk` + `mode: code_review` reviews the whole chain in one
+4. After the last slice, `dispatch` with `work_item` + `mode: code_review` reviews the whole chain in one
    call, then read its response doc.
 5. Judge every finding, per the judgment rule in the server instructions, then merge the chain once with `merge-delivery` on the last HO.
 

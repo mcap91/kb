@@ -221,7 +221,7 @@ Dispatch must never target the `kb` checkout itself — always a disposable cons
 
 The minimal repeatable case: one file, one line, all nine pipeline stages.
 
-1. `dispatch` (`kb-dispatch` MCP): `wk` = the work item from setup, `slice: "s1"`, `model`/`backend`
+1. `dispatch` (`kb-dispatch` MCP): `work_item` = the work item from setup, `slice: "s1"`, `model`/`backend`
    = your model alias/backend name. The row supplies `write_scope` (`tests/golden/smoke.txt`) and
    `validation`; the slice section supplies the objective and the acceptance. It writes the handoff
    from that row and starts the run in the same call, and returns a `watch` command — run that in
@@ -262,7 +262,7 @@ Chains off the golden fixture rather than standing alone — this is the only wa
 a code review and `merge-delivery` together, and it closes the dispatch-review-merge loop in one
 pass.
 
-1. `dispatch` (`kb-dispatch` MCP): `wk` = the work item from setup, `mode: "code_review"`,
+1. `dispatch` (`kb-dispatch` MCP): `work_item` = the work item from setup, `mode: "code_review"`,
    `model`/`backend` = your model alias/backend name. Finds the work item's chain end (the golden
    fixture's HO) itself, derives a new HO with `mode: "code_review"`, `write_scope: []`, `base_ref:
    dispatch/HO-XXXX` (the golden HO), `reviewed_run` stamped to the golden run's id, and starts
@@ -287,12 +287,12 @@ branch.
 
 1. Deliver A: the golden smoke fixture's HO (call its id HO-A), already dispatched and delivered
    per "Golden smoke fixture" above — do not merge it yet.
-2. `dispatch`: a second HO (HO-B) with `wk` = the same work item, `slice: "s2"` (a
+2. `dispatch`: a second HO (HO-B) with `work_item` = the same work item, `slice: "s2"` (a
    `write_scope` entry distinct from HO-A's). Writes and starts it the same way as the golden
    fixture — it lands as a second commit, subject `dispatch: HO-B`, on top of HO-A's commit on
    `dispatch/HO-A` (chained HOs are exempt from the `BASE_DRIFT` stamp, so no `base_sha` is
    needed; `dispatch` finds HO-A as the chain end on its own, from the work item alone).
-3. `dispatch`: `wk` = the same work item, `mode: "code_review"`. Derives the review HO and starts
+3. `dispatch`: `work_item` = the same work item, `mode: "code_review"`. Derives the review HO and starts
    its run in the same call. Assert the derived review HO's rendered body:
    - Both HO-A and HO-B's acceptance criteria are present, HO-A's first, each prefixed
      `[HO-A] ` / `[HO-B] ` with its own id.
@@ -350,7 +350,7 @@ data outside the repo would rely on.
 2. Commit an **absolute** symlink inside the repo pointing at it, e.g. `data ->
    /path/to/mount-target`. A relative symlink breaks after cloning — the clone lands under a
    different parent directory.
-3. `dispatch`: `wk` = the work item from setup, `slice: "s4"`,
+3. `dispatch`: `work_item` = the work item from setup, `slice: "s4"`,
    `export_mounts: ["/path/to/mount-target"]`, `model`/`backend` = your model alias/backend name.
    The slice's task writes a marker (`MOUNT_TRAVERSAL_OK`) to `data/artifacts/proof.txt` through
    the symlink. Its row carries a normal, non-empty `write_scope` entry (a small marker file under

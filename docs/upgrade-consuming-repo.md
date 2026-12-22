@@ -204,20 +204,54 @@ alone starts every kind of run now. This table maps each removed call or input t
 
 | Removed call or input | Replaces with |
 |---|---|
-| `create-handoff` for a slice (MCP or CLI) | `dispatch` with `wk` + `slice` — writes the handoff and starts the run in one call |
-| `create-handoff` for a fix-up | `dispatch` with `wk` + `fixup_context` — the chain end it repairs is found automatically, never passed |
+| `create-handoff` for a slice (MCP or CLI) | `dispatch` with `work_item` + `slice` — writes the handoff and starts the run in one call |
+| `create-handoff` for a fix-up | `dispatch` with `work_item` + `fixup_context` — the chain end it repairs is found automatically, never passed |
 | `create-handoff` for a job (`redteam`, `research`, `explore_code`) | `dispatch` with a job `mode` and `title`, `acceptance`, `validation` |
-| `derive-review` | `dispatch` with `wk` and `mode: code_review` — derives the review handoff and starts it in one call |
+| `derive-review` | `dispatch` with `work_item` and `mode: code_review` — derives the review handoff and starts it in one call |
 | `restamp` | none: every start stamps its handoff |
-| `dispatch` with `handoff` | `dispatch` with `wk` (or a job `mode`) — there is no caller-supplied handoff path left |
-| CLI `--handoff` flag | CLI `--wk` (or the job-mode flags: `--mode`, `--title`, `--acceptance`, `--validation`) |
+| `dispatch` with `handoff` | `dispatch` with `work_item` (or a job `mode`) — there is no caller-supplied handoff path left |
+| CLI `--handoff` flag | CLI `--work-item` (or the job-mode flags: `--mode`, `--title`, `--acceptance`, `--validation`) |
 
 A handoff file written before the upgrade and never dispatched is not run by any of these forms: there
-is no call left that takes an existing handoff's path. Start that slice again with `dispatch --wk
+is no call left that takes an existing handoff's path. Start that slice again with `dispatch --work-item
 --slice`, which writes a fresh handoff and starts the run in the same call.
 
 Run `sync-contract` in every consuming repository after this upgrade, not only in `kb` itself — the
 managed block it writes is what tells an agent session in that repo which forms exist now.
+
+## Migrating to the renamed inputs and fields
+
+`wk`, `--wk`, `timeout_secs`, `--timeout-secs`, and every `_secs`-suffixed handoff, config, state and
+result name are not aliased either: a consuming repo's own scripts, prompts, or stored config and state
+that still name one of them does not get a free ride on the next kb upgrade. This table maps each old
+name to its new one:
+
+| Old name | New name | Where it lives |
+|---|---|---|
+| `dispatch` input `wk` (slice, fix-up, review) and its job input `work_item` (two names for one id) | one input `work_item` | `dispatch` (MCP and CLI) |
+| CLI `dispatch --wk` and its job flag `--work-item` | `--work-item` | `dispatch` CLI |
+| `reading-list` input `wk`, CLI `reading-list --wk` | `work_item`, `--work-item` | `reading-list` (MCP and CLI) |
+| `commit-record` input `wk` | `work_item` | `commit-record` (MCP) |
+| `dispatch` input `timeout_secs`, CLI `--timeout-secs` | `worker_timeout_seconds`, `--worker-timeout-seconds` | `dispatch` (MCP and CLI) |
+| Handoff field `timeout_secs` | `worker_timeout_seconds` | `wiki/handoffs/HO-*.md` |
+| `limits.json` keys `max_worker_timeout_secs`, `default_worker_timeout_secs` | `max_worker_timeout_seconds`, `default_worker_timeout_seconds` | `wiki/.dispatch/limits.json` |
+| `state.json` fields `worker_limit_secs`, `configured_limit_secs`, `elapsed_secs`, `heartbeat_age_secs` | `worker_limit_seconds`, `configured_limit_seconds`, `elapsed_seconds`, `heartbeat_age_seconds` | a run's `state.json` |
+| `status` result fields `runtimeSecs`, `heartbeatAgeSecs`; `wait-for-run` result field `workerLimitSecs`; its progress tick's `elapsedSecs`, `heartbeatAgeSecs`, `workerLimitSecs` | `runtimeSeconds`, `heartbeatAgeSeconds`, `workerLimitSeconds`, `elapsedSeconds` | the `status` and `wait-for-run` results |
+
+None of the old names are aliased: an old MCP input key is dropped like any unknown key, and an old CLI
+flag is ignored like any unknown flag. `wk` alone on `dispatch` leaves no form and is refused
+`MISSING_FIELD`; `reading-list` with `wk` returns the list without the work item's docs; a stray
+`timeout_secs` leaves the run on the default worker limit instead of raising it.
+
+Rename the `limits.json` keys before the first `dispatch` after the upgrade: a file that carries only
+the old keys (`max_worker_timeout_secs`, `default_worker_timeout_secs`) refuses every dispatch
+`BAD_RECORD`, because the renamed required cap key is missing. Update the lines of
+`wiki/.dispatch/README.md` that name the old keys at the same time, then run `sync-contract`.
+
+A handoff written before the upgrade keeps its `timeout_secs` field, which nothing reads after the
+upgrade: a fix-up of a chain whose last delivery was written before the upgrade gives
+`worker_timeout_seconds` itself when it needs more than the default worker limit. A run started before
+the upgrade reports no worker limit to the new `status` and `wait-for-run`.
 
 ## MCP Client Setup
 

@@ -6,7 +6,7 @@
   tools, modes, refusal codes, credentials, the full orchestration recipe — is the server's MCP resource
   `kb-dispatch://reference`. A client that shows no kb-dispatch instructions (Codex) reads that resource
   before the first `dispatch` call. Prefer `kb-dispatch` MCP tools; CLI fallback `npm run dispatch -- …`.
-- `dispatch` also takes `wk` (+ optional `slice`) in place of `handoff`: for a work item whose `## Slices`
+- `dispatch` also takes `work_item` (+ optional `slice`): for a work item whose `## Slices`
   table has one row, it writes the handoff from that row and starts the run in the same call — a direct
   build, through the same gates as a slice chain. On a table with several rows and no `slice` it refuses
   `MISSING_FIELD` and lists the rows; a refusal after the write removes the handoff file.
