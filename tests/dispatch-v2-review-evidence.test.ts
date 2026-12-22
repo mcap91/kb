@@ -1,5 +1,5 @@
 /**
- * WK-0295 / WK-0294 — the run-dir evidence channel (DEC-0047 A3.3, A4.1, A4.4).
+ * The run-dir evidence channel.
  * A derived code_review dispatched through the real runDispatch() gets the
  * implement response and the host validation evidence JSON copied into its
  * own run dir, and the worker's actual jail (the plan runDispatch built) can
@@ -7,7 +7,7 @@
  * names both copies and says execution is out of scope. Only the worker
  * process is replaced: the mocked spawnIsolated swaps the worker command for
  * `cat` and runs the REAL spawnIsolated against the real bwrap plan.
- * Temp dirs only (WK-0043); skips loudly without a working bwrap.
+ * Temp dirs only; skips loudly without a working bwrap.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
@@ -56,7 +56,7 @@ function probeBwrapFunctional(): boolean {
 
 const BWRAP_FUNCTIONAL = probeBwrapFunctional();
 if (!BWRAP_FUNCTIONAL) {
-  console.warn('SKIPPED: "review evidence run-dir channel (WK-0295)" requires a working bwrap.');
+  console.warn('SKIPPED: "review evidence run-dir channel" requires a working bwrap.');
 }
 
 const realSpawnIsolated = spawnIsolatedModule.spawnIsolated;
@@ -181,7 +181,7 @@ function withCommand(plan: BwrapPlan, command: string[]): BwrapPlan {
 }
 
 describe.skipIf(!BWRAP_FUNCTIONAL).each(['tracked', 'nested-private'] as const)(
-  'derived review run-dir evidence channel — %s wiki (WK-0295)',
+  'derived review run-dir evidence channel — %s wiki',
   (shape) => {
     let repo: string | undefined;
 
@@ -271,7 +271,7 @@ describe.skipIf(!BWRAP_FUNCTIONAL).each(['tracked', 'nested-private'] as const)(
       expect(staged.message).toContain(`run dispatch (work_item and mode: code_review) again for ${IMPL}`);
     });
 
-    // WK-0461 s1: stageReviewEvidence now resolves the implement handoff from the subject of the
+    // stageReviewEvidence resolves the implement handoff from the subject of the
     // reviewed_sha commit, never from base_ref — it must still find the right evidence when
     // base_ref names no handoff at all (e.g. the next slice, which moves delivery onto one branch
     // per work item, so base_ref no longer carries the implement id).

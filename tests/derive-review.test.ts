@@ -1,16 +1,16 @@
 /**
- * WK-0132 Slice 2 — derive-review: derives a code_review HO from a delivered
+ * derive-review: derives a code_review HO from a delivered
  * implement HO (mode=code_review, base_ref=dispatch/<implement_id>, acceptance
- * copied verbatim, write_scope always []). WK-0294: derivation needs a
+ * copied verbatim, write_scope always []). Derivation needs a
  * delivered run with a delivery branch and records host validation evidence
- * (no registry here, so the host runs nothing). WK-0270 Slice 1: `validation`
+ * (no registry here, so the host runs nothing). `validation`
  * is a fixed host-evidence sentence (never the implement's validation text);
  * `read_first` is the implement's list, filtered through admission's shared
  * existence predicate against the delivery branch tree;
  * `work_item` is copied; `runtime_envs`/`web`/
  * `export_mounts` are set by the review mode, never copied, with the
- * implement's `export_mounts` appended to `data_mounts` read-only. WK-0270
- * Slice 2: the chain is `HEAD..dispatch/<id>` in the mother checkout (real
+ * implement's `export_mounts` appended to `data_mounts` read-only.
+ * The chain is `HEAD..dispatch/<id>` in the mother checkout (real
  * chains, one commit per member, subject `dispatch: HO-XXXX` —
  * `deliverChainCommit`/`markDelivered` below); Objective/Expected Output are
  * fixed sentences from identifiers; `acceptance` and `read_first` are unioned
@@ -42,7 +42,7 @@ import { writeHostConfig } from './helpers/host-config-fixture.js';
 import { makeDeliveredHead } from './helpers/delivered-head.js';
 
 async function setupBootstrappedRepo(repoRoot: string): Promise<void> {
-  // WK-0261: wiki/handoffs/ (and the handoff.md template) now ship only once
+  // wiki/handoffs/ (and the handoff.md template) now ship only once
   // the dispatch layer is active — a real dispatch repo always has this by the
   // time createHandoff runs (init-dispatch + sync-contract precede it).
   await mkdir(join(repoRoot, 'wiki', '.dispatch'), { recursive: true });
@@ -51,12 +51,12 @@ async function setupBootstrappedRepo(repoRoot: string): Promise<void> {
     throw new Error(result.message);
   }
 
-  // WK-0270: deriveReview now filters read_first through admission's existence predicate
+  // deriveReview filters read_first through admission's existence predicate
   // against the delivery branch tree, so a real committed README.md backs the 'README.md'
   // read_first fixtures below (an uncommitted/nonexistent entry would be dropped).
   await writeFile(join(repoRoot, 'README.md'), '# fixture\n', 'utf-8');
 
-  // WK-0152: createHandoff stamps base_sha from HEAD, so the repo must be a git repo with a commit.
+  // createHandoff stamps base_sha from HEAD, so the repo must be a git repo with a commit.
   for (const args of [['init'], ['config', 'user.email', 'test@example.com'], ['config', 'user.name', 'Test User'], ['add', '-A'], ['commit', '-m', 'init']]) {
     execFileSync('git', args, { cwd: repoRoot });
   }
@@ -67,7 +67,7 @@ function baseImplementOpts(overrides: Partial<CreateHandoffOpts> = {}): CreateHa
     dir: '',
     title: 'Add a slugify utility',
     mode: 'implement',
-    work_item: 'WK-0132',
+    work_item: 'WK-9132',
     write_scope: ['src/slugify.ts', 'test/slugify.test.ts'],
     read_first: ['README.md'],
     acceptance: ['AC-1: slugify("Hello World") returns "hello-world"'],
@@ -125,13 +125,13 @@ async function deliverImplementHo(tempDir: string) {
   return created.data;
 }
 
-/** What a delivered run leaves behind (WK-0294 / DEC-0047 A2 R6): a delivered state.json and its branch. */
+/** What a delivered run leaves behind: a delivered state.json and its branch. */
 /** Dispatch-minted run ids (RUN-<uuid>): derive-review only considers run dirs with that shape. */
 const DELIVERED_RUN = 'RUN-00000000-0000-4000-8000-000000000001';
 const NEWER_FAILED_RUN = 'RUN-00000000-0000-4000-8000-000000000002';
 
 /**
- * WK-0270 Specification 1: a chain member is one commit, subject `dispatch: HO-XXXX`, on
+ * A chain member is one commit, subject `dispatch: HO-XXXX`, on
  * `dispatch/<handoffId>` branched off `fromRef` — the real delivery.ts shape (`tests/host-validation.test.ts`'s
  * pattern), not a bare `git branch -f` at HEAD (which forms an empty, invalid HEAD..branch range). Leaves the
  * caller back on whatever ref was checked out before. Returns the new commit's sha.
@@ -153,7 +153,7 @@ async function deliverChainCommit(tempDir: string, handoffId: string, fromRef: s
   return sha;
 }
 
-/** Single-member chain: `dispatch/<handoffId>` is one commit ahead of HEAD (WK-0270 Specification 1). */
+/** Single-member chain: `dispatch/<handoffId>` is one commit ahead of HEAD. */
 async function markDelivered(tempDir: string, handoffId: string, runId = DELIVERED_RUN): Promise<void> {
   await writeRunState(join(tempDir, '.agent-runs', 'runs', handoffId, runId), {
     run_id: runId,
@@ -211,7 +211,7 @@ async function writeRunState(runDir: string, overrides: Record<string, unknown> 
   });
 }
 
-describe('deriveReview — WK-0132 Slice 2', () => {
+describe('deriveReview', () => {
   let tempDir: string;
 
   beforeEach(async () => {
@@ -243,23 +243,23 @@ describe('deriveReview — WK-0132 Slice 2', () => {
       expect(review.mode).toBe('code_review');
       expect(review.base_ref).toBe(`dispatch/${implement.handoffId}`);
       expect(review.write_scope).toEqual([]);
-      // WK-0270 Specification 5 (single-HO case): acceptance is still the union over the chain's one
+      // Single-HO case: acceptance is still the union over the chain's one
       // member, prefixed [HO-XXXX] (was the bare implement acceptance array, unprefixed).
       expect(review.acceptance).toEqual([`[${implement.handoffId}] AC-1: slugify("Hello World") returns "hello-world"`]);
-      // WK-0270 Specification 3/Resolution 6: validation is one fixed host-evidence sentence,
+      // Validation is one fixed host-evidence sentence,
       // never the implement's validation text (was `['npm test -- slugify']`, copied verbatim).
       expect(review.validation).toHaveLength(1);
       expect(review.validation[0]).toContain('Host Validation Evidence');
       expect(review.validation.join(' ')).not.toContain('npm test -- slugify');
-      expect(review.work_item).toBe('WK-0132');
-      // WK-0270 Specification 4: read_first is the implement's list, filtered
+      expect(review.work_item).toBe('WK-9132');
+      // read_first is the implement's list, filtered
       // through admission's shared existence predicate (was the implement's list copied as-is);
       // bootstrap() writes docs/engineering_guidelines.md into the fixture repo root (a dispatch
       // repo implies the planning layer), so the implement's own read_first already carries it.
-      expect(review.read_first).toEqual(['README.md', 'wiki/issues/WK-0132.md', 'docs/engineering_guidelines.md']);
+      expect(review.read_first).toEqual(['README.md', 'wiki/issues/WK-9132.md', 'docs/engineering_guidelines.md']);
       expect(review.title).toBe('Code review: Add a slugify utility');
 
-      // WK-0270 Specification 2 (new): Objective and Expected Output are fixed sentences from
+      // Objective and Expected Output are fixed sentences from
       // identifiers — both name the head HO id, reviewed_sha, and the single member's range.
       const content = await readFile(result.data.reviewPath, 'utf-8');
       expect(content).toContain(implement.handoffId);
@@ -280,7 +280,7 @@ describe('deriveReview — WK-0132 Slice 2', () => {
       const parsed = await parseHandoff(result.data.reviewPath);
       expect(parsed.ok).toBe(true);
       if (!parsed.ok) return;
-      expect(parsed.data.work_item).toBe('WK-0132');
+      expect(parsed.data.work_item).toBe('WK-9132');
     });
 
     it('carries no worker_timeout_seconds on the derived review HO, even when the parent implement HO declared one', async () => {
@@ -413,7 +413,7 @@ describe('deriveReview — WK-0132 Slice 2', () => {
     });
   });
 
-  describe('read_first union and the shared existence predicate (WK-0270 Specification 4)', () => {
+  describe('read_first union and the shared existence predicate', () => {
     it('drops a deleted implement read_first entry and reports the drop', async () => {
       await writeFile(join(tempDir, 'AGENTS.md'), '# rules\n', 'utf-8');
       await writeFile(join(tempDir, 'deleted-on-branch.md'), 'gone soon\n', 'utf-8');
@@ -427,7 +427,7 @@ describe('deriveReview — WK-0132 Slice 2', () => {
       await writeResponseDoc(tempDir, created.data.handoffId);
 
       // The implement's delivered branch no longer has the file it declared in read_first.
-      // WK-0270 Specification 1: the chain commit's subject must be "dispatch: HO-XXXX" (was
+      // The chain commit's subject must be "dispatch: HO-XXXX" (was
       // "delete the file" — a non-dispatch subject the new chain walk would refuse).
       const branch = `dispatch/${created.data.handoffId}`;
       execFileSync('git', ['checkout', '-q', '-b', branch], { cwd: tempDir });
@@ -453,7 +453,7 @@ describe('deriveReview — WK-0132 Slice 2', () => {
       const parsed = await parseHandoff(result.data.reviewPath);
       expect(parsed.ok).toBe(true);
       if (!parsed.ok) return;
-      expect(parsed.data.read_first).toEqual(['README.md', 'wiki/issues/WK-0132.md', 'docs/engineering_guidelines.md']);
+      expect(parsed.data.read_first).toEqual(['README.md', 'wiki/issues/WK-9132.md', 'docs/engineering_guidelines.md']);
 
       const admitted = await checkAdmission(parsed.data, tempDir);
       expect(admitted.ok).toBe(true);
@@ -482,7 +482,7 @@ describe('deriveReview — WK-0132 Slice 2', () => {
       expect(parsed.ok).toBe(true);
       if (!parsed.ok) return;
       expect(parsed.data.read_first).not.toContain('docs/engineering_guidelines.md');
-      expect(parsed.data.read_first).toEqual(['README.md', 'wiki/issues/WK-0132.md']);
+      expect(parsed.data.read_first).toEqual(['README.md', 'wiki/issues/WK-9132.md']);
     });
 
     // A docs entry the chain deletes on its own delivery branch is left out and
@@ -530,10 +530,10 @@ describe('deriveReview — WK-0132 Slice 2', () => {
       expect(parsed.data.read_first).not.toContain('docs/deleted-on-branch.md');
     });
 
-    // Why: HO-0258 F2 — every existing chain fixture gives each member the same read_first
+    // Why: every existing chain fixture gives each member the same read_first
     // list, so no test can distinguish "head first, then older members" from any other union
     // order. This gives A and B distinct, non-overlapping entries (plus a shared README.md)
-    // and asserts the exact derived order (WK-0270 Specification 4).
+    // and asserts the exact derived order.
     it('two-HO chain (B on A) with distinct read_first lists: derives head (B) first, then A\'s entries not already present, deduplicated', async () => {
       await writeFile(join(tempDir, 'AGENTS.md'), '# rules\n', 'utf-8');
       await mkdir(join(tempDir, 'docs'), { recursive: true });
@@ -600,7 +600,7 @@ describe('deriveReview — WK-0132 Slice 2', () => {
     });
   });
 
-  describe('chain walk, Objective/Expected Output, and acceptance union (WK-0270 Specification 1, 2, 5)', () => {
+  describe('chain walk, Objective/Expected Output, and acceptance union', () => {
     it('single-member chain: range is <parent>..<head>, and the one criterion carries just one [HO-XXXX] prefix', async () => {
       const implement = await deliverImplementHo(tempDir);
       await writeResponseDoc(tempDir, implement.handoffId);
@@ -1099,7 +1099,7 @@ describe('deriveReview — WK-0132 Slice 2', () => {
     });
   });
 
-  describe('reviewed_run stamp (WK-0153; delivered runs only, DEC-0047 A2 R6)', () => {
+  describe('reviewed_run stamp (delivered runs only)', () => {
     it("stamps reviewed_run with the HO's latest delivered run id, skipping newer non-delivered runs", async () => {
       const implement = await deliverImplementHo(tempDir);
       await writeResponseDoc(tempDir, implement.handoffId);
@@ -1126,8 +1126,8 @@ describe('deriveReview — WK-0132 Slice 2', () => {
       expect(parsed.data.reviewed_run).toBe(DELIVERED_RUN);
     });
 
-    // Replaces the WK-0153 "reviewed_run undefined when no run dirs exist" case: evidence is keyed to a
-    // delivered run (DEC-0047 A2 R6), so derivation without one refuses instead of writing an unkeyed review.
+    // evidence is keyed to a
+    // delivered run, so derivation without one refuses instead of writing an unkeyed review.
     it('refuses when no delivered run exists', async () => {
       const implement = await deliverImplementHo(tempDir);
       await writeResponseDoc(tempDir, implement.handoffId);
@@ -1139,7 +1139,7 @@ describe('deriveReview — WK-0132 Slice 2', () => {
       expect(result.message).toContain('no delivered run');
     });
 
-    // Why: HO-0220 F1 — only a dispatch-minted run dir may become a reviewed_run stamp.
+    // Why: only a dispatch-minted run dir may become a reviewed_run stamp.
     it('never stamps a delivered run dir whose name is not a dispatch run id', async () => {
       const implement = await deliverImplementHo(tempDir);
       await writeResponseDoc(tempDir, implement.handoffId);
@@ -1152,7 +1152,7 @@ describe('deriveReview — WK-0132 Slice 2', () => {
     });
   });
 
-  describe('host validation evidence (WK-0294)', () => {
+  describe('host validation evidence', () => {
     it('records evidence keyed to the delivery sha and run id, and renders it into the review HO', async () => {
       const implement = await deliverImplementHo(tempDir);
       await writeResponseDoc(tempDir, implement.handoffId);
@@ -1534,10 +1534,10 @@ describe('deriveReview: a review after a finished review covers only the fix-up'
     expect(first.data.kind).toBe('whole_chain');
     expect(data).toMatchObject({ kind: 'fixup', range: `${a.sha}..${f.sha}`, earlierReviewId: first.data.reviewId });
     expect(content).toContain(`Range under review: ${a.sha}..${f.sha}`);
-    expect(content).toContain(`- ${f.id} (work_item WK-0132): ${a.sha}..${f.sha}`);
+    expect(content).toContain(`- ${f.id} (work_item WK-9132): ${a.sha}..${f.sha}`);
     expect(content).not.toContain(a.id + ' (work_item');
     expect(content).not.toContain(parentOfA);
-    expect(review.read_first).toEqual(['README.md', 'docs/f1-only.md', 'wiki/issues/WK-0132.md', 'docs/engineering_guidelines.md']);
+    expect(review.read_first).toEqual(['README.md', 'docs/f1-only.md', 'wiki/issues/WK-9132.md', 'docs/engineering_guidelines.md']);
     // Why: a fix-up's acceptance now ends with the stale-assertion item after the findings item.
     expect(review.acceptance).toEqual([
       `[${f.id}] AC-F1: digits kept`,
@@ -1571,9 +1571,9 @@ describe('deriveReview: a review after a finished review covers only the fix-up'
 
     expect(data).toMatchObject({ kind: 'fixup', range: `${a.sha}..${f2.sha}`, earlierReviewId: first.data.reviewId });
     expect(content).toContain(`#### ${f1.id}\n\n\`\`\`\nfirst fix text\n\`\`\`\n\n#### ${f2.id}\n\n\`\`\`\nsecond fix text\n\`\`\``);
-    expect(content).toContain(`- ${f1.id} (work_item WK-0132): ${a.sha}..${f1.sha}`);
-    expect(content).toContain(`- ${f2.id} (work_item WK-0132): ${f1.sha}..${f2.sha}`);
-    expect(review.read_first).toEqual(['docs/f2-only.md', 'wiki/issues/WK-0132.md', 'docs/engineering_guidelines.md', 'docs/f1-only.md']);
+    expect(content).toContain(`- ${f1.id} (work_item WK-9132): ${a.sha}..${f1.sha}`);
+    expect(content).toContain(`- ${f2.id} (work_item WK-9132): ${f1.sha}..${f2.sha}`);
+    expect(review.read_first).toEqual(['docs/f2-only.md', 'wiki/issues/WK-9132.md', 'docs/engineering_guidelines.md', 'docs/f1-only.md']);
   });
 
   it.each([
@@ -1649,7 +1649,7 @@ describe('deriveReview: a review after a finished review covers only the fix-up'
 
     expect(first.data.reviewId).not.toBe(second.data.reviewId);
     expect(third.data).toMatchObject({ kind: 'fixup', range: `${f1.sha}..${f2.sha}`, earlierReviewId: second.data.reviewId });
-    expect(third.content).toContain(`- ${f2.id} (work_item WK-0132): ${f1.sha}..${f2.sha}`);
+    expect(third.content).toContain(`- ${f2.id} (work_item WK-9132): ${f1.sha}..${f2.sha}`);
     expect(third.content).not.toContain(`- ${f1.id} (work_item`);
   });
 
@@ -1688,7 +1688,7 @@ describe('deriveReview: a review after a finished review covers only the fix-up'
     expect(data.range).toBe(`${parentOfA}..${f.sha}`);
   });
 
-  // WK-0461 s1: once a round merges, its finished review's reviewed_sha is reachable from HEAD —
+  // Once a round merges, its finished review's reviewed_sha is reachable from HEAD —
   // it covers nothing for a later round of the same work item, which derives its own fresh
   // whole_chain review instead of being treated as a fix-up of the merged review.
   it("a finished review of an earlier, merged round covers nothing for a later round's own review", async () => {
@@ -1698,14 +1698,14 @@ describe('deriveReview: a review after a finished review covers only the fix-up'
     expect(first.data.kind).toBe('whole_chain');
 
     // A second slice row, so the new round is a fresh delivery rather than a re-delivery of s1.
-    const wkPath = join(tempDir, 'wiki', 'issues', 'WK-0132.md');
+    const wkPath = join(tempDir, 'wiki', 'issues', 'WK-9132.md');
     const s2Row = '| s2 | Second slice | src/b.ts | | npm test | todo |\n';
     const s2Section = '\n### Slice s2\n\nAdd a second thing.\n\n#### Acceptance\n\n- AC-B1: b does y\n';
     await writeFile(wkPath, `${await readFile(wkPath, 'utf-8')}${s2Row}${s2Section}`, 'utf-8');
     git('add', '-A');
     git('commit', '-q', '-m', 'add s2 row');
 
-    const createdB = await createHandoff({ dir: tempDir, work_item: 'WK-0132', slice: 's2' });
+    const createdB = await createHandoff({ dir: tempDir, work_item: 'WK-9132', slice: 's2' });
     if (!createdB.ok) throw new Error(createdB.message);
     const b = { id: createdB.data.handoffId, sha: '' };
     await writeResponseDoc(tempDir, b.id);
@@ -1758,7 +1758,7 @@ describe('deriveReview: a review after a finished review covers only the fix-up'
     const third = await derive(f2.id);
 
     expect(third.data).toMatchObject({ kind: 'fixup', range: `${f1.sha}..${f2.sha}`, earlierReviewId: second.data.reviewId });
-    expect(third.content).toContain(`- ${f2.id} (work_item WK-0132): ${f1.sha}..${f2.sha}`);
+    expect(third.content).toContain(`- ${f2.id} (work_item WK-9132): ${f1.sha}..${f2.sha}`);
     expect(third.content).not.toContain(`- ${f1.id} (work_item`);
     await finishReview(third.data.reviewId, { findings: true });
     git('add', '-A');
@@ -1766,7 +1766,7 @@ describe('deriveReview: a review after a finished review covers only the fix-up'
 
     const merged = await mergeDelivery({
       dir: tempDir,
-      work_item: 'WK-0132',
+      work_item: 'WK-9132',
       judgments: [
         { review: first.data.reviewId, finding: 'F1', judgment: 'fix' },
         { review: second.data.reviewId, finding: 'F1', judgment: 'fix' },
@@ -1795,7 +1795,7 @@ describe('deriveReview: a review after a finished review covers only the fix-up'
 
     const merged = await mergeDelivery({
       dir: tempDir,
-      work_item: 'WK-0132',
+      work_item: 'WK-9132',
       judgments: [
         { review: first.data.reviewId, finding: 'F1', judgment: 'fix' },
         { review: second.data.reviewId, finding: 'F1', judgment: 'dismiss', reason: 'the fix is covered by its test' },

@@ -696,7 +696,7 @@ describe('mergeDelivery (WK-0132 Slice 3)', () => {
     expect(result.error).toBe('BAD_RECORD');
   });
 
-  // WK-0461 s1: merge-delivery resolves the chain end itself from the work item
+  // merge-delivery resolves the chain end itself from the work item
   // (findWorkItemChainHead, which lists only dispatch/ branches, never salvage/). A salvage branch
   // is therefore invisible to it: a work item with only a salvage branch and no dispatch/ branch
   // refuses BAD_RECORD naming the work item, the same as having nothing unmerged at all — there is
@@ -1713,7 +1713,7 @@ describe('mergeDelivery host validation gate (WK-0294, DEC-0047 A1.2 / A2 R6 R8 
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error).toBe('ADMISSION_FAILED');
-    // A review with no reviewed_sha counts for no chain (WK-0461 s1): the refusal is "no governing
+    // A review with no reviewed_sha counts for no chain: the refusal is "no governing
     // review found" rather than a later stamp-specific message.
     expect(result.message).toContain('No code_review HO found whose reviewed_sha is a commit of HEAD..dispatch/HO-0001');
   });
@@ -1915,7 +1915,7 @@ describe('mergeDelivery over a fix-up chain', () => {
     expect(await branchExists(repoDir, 'dispatch/HO-0002')).toBe(false);
   });
 
-  // WK-0461 s1: merge-delivery now resolves the work item's chain end itself (findWorkItemChainHead)
+  // merge-delivery resolves the work item's chain end itself (findWorkItemChainHead)
   // before anything else, so a commit landing directly on an earlier member's own branch ref — moving
   // it away from being an ancestor of the chain end — makes the work item have two unmerged dispatch/
   // branches that do not contain each other. That refuses SLICE_NOT_READY (two_chain_heads) up front;
@@ -2430,11 +2430,11 @@ describe('mergeDelivery judgments', () => {
     );
     await createDeliveryBranch(repoDir, 'HO-0001');
     const message = await refusal(repoDir, 'HO-0001', [{ finding: 'F1', judgment: 'fix' }]);
-    // A review with no reviewed_sha counts for no chain (WK-0461 s1): it never reaches "no findings to judge".
+    // A review with no reviewed_sha counts for no chain: it never reaches "no findings to judge".
     expect(message).toContain('No code_review HO found whose reviewed_sha is a commit of HEAD..dispatch/HO-0001');
   });
 
-  // Why: a review whose reviewed_sha is not a commit of the chain counts for no chain (WK-0461 s1):
+  // Why: a review whose reviewed_sha is not a commit of the chain counts for no chain:
   // it is filtered out before judgeFindings runs, so a judgment naming it is now an unknown review.
   it('refuses a fix judgment naming a review whose reviewed_sha is not a commit of the chain', async () => {
     const stray = (await execFile('git', ['commit-tree', 'HEAD^{tree}', '-m', 'a commit of another history'], { cwd: repoDir })).stdout.trim();
@@ -2973,7 +2973,7 @@ describe('mergeDelivery: which reviews are finished', () => {
     },
   );
 
-  // WK-0461 s1: a review with no reviewed_sha counts for no chain — it can no longer govern at all,
+  // A review with no reviewed_sha counts for no chain — it can no longer govern at all,
   // hand-authored or not, so this never reaches the host-validation gate's own "no reviewed_run stamp"
   // problem, and an override cannot clear "no governing review" (it is checked before any override).
   it('a hand-authored review without stamps never governs: no code_review found, override or not', async () => {
@@ -2987,7 +2987,7 @@ describe('mergeDelivery: which reviews are finished', () => {
     expect(overridden.ok).toBe(false);
   });
 
-  // WK-0461 s1: a review whose reviewed_sha is not a commit at all can never be a commit of the
+  // A review whose reviewed_sha is not a commit at all can never be a commit of the
   // chain either, so it counts for no chain and never governs — the same "no code_review found"
   // refusal as a review with no reviewed_sha at all, override or not.
   it('refuses a review whose reviewed_sha is not a commit in the repository: no code_review found, override or not', async () => {
@@ -3001,7 +3001,7 @@ describe('mergeDelivery: which reviews are finished', () => {
     expect(overridden.ok).toBe(false);
   });
 
-  // WK-0461 s1: HO-0031's reviewed_sha is not a commit of the chain, so it is filtered out before
+  // HO-0031's reviewed_sha is not a commit of the chain, so it is filtered out before
   // judgeFindings runs — a judgment naming it is now an unknown review, never the old "not part of
   // the branch" message (which required the review to have governed first).
   it('refuses a fix judgment naming a review whose reviewed_sha is not a commit of the chain', async () => {
@@ -3017,7 +3017,7 @@ describe('mergeDelivery: which reviews are finished', () => {
 });
 
 // ---------------------------------------------------------------------------
-// WK-0461 s1: a finished review of an earlier, merged round governs nothing, covers nothing, and
+// A finished review of an earlier, merged round governs nothing, covers nothing, and
 // adds no findings for a later round of the same work item.
 // ---------------------------------------------------------------------------
 
