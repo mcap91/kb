@@ -11,6 +11,7 @@ import {
   fail,
   initDispatch,
   mergeDelivery,
+  parallelCheck,
   readingList,
   status,
   stopRun,
@@ -165,6 +166,21 @@ export function buildTools(opts: BuildToolsOpts = {}): ToolDef[] {
         wk: input.wk as string | undefined,
       });
     },
+  },
+  {
+    name: 'parallel-check',
+    description: 'Read-only: whether two or more work items (and, optionally, branches) can be built at the same time. For each pair of work items: both have a write scope to compare, no depends_on/blocks link between them, no path both write (a path under the other\'s directory entry counts; a shared name prefix never overlaps), and no path one writes that the other\'s repo_paths names as read. For each branch named, a trial merge with HEAD; for each pair of branches, a trial merge of one into the other — each a git merge-tree trial that writes no ref and touches neither the index nor the working tree; a failed one names the conflicted paths. Refuses MISSING_FIELD with fewer than two subjects in all, or a work item id not shaped like WK-####; FILE_NOT_FOUND naming a missing work-item record; PARSE_ERROR naming a record whose ## Slices table does not parse; LOOKUP_FAILED naming a branch ref git cannot resolve. A failed check is not a refusal: the result is ok with that check marked failed. Writes nothing and starts nothing.',
+    inputSchema: z.object({
+      dir: z.string().describe('Target repo directory'),
+      work_items: z.array(z.string()).optional().describe('Work item ids (e.g. WK-####) to check against each other; empty when omitted'),
+      branches: z.array(z.string()).optional().describe('Branch refs to trial-merge with HEAD and with each other; empty when omitted'),
+    }),
+    handler: async (input) =>
+      parallelCheck({
+        dir: input.dir as string,
+        workItems: (input.work_items as string[] | undefined) ?? [],
+        branches: input.branches as string[] | undefined,
+      }),
   },
   {
     name: 'merge-delivery',

@@ -260,6 +260,7 @@ Dispatch MCP exposes:
 - `abandon-delivery`
 - `commit-record`
 - `stop-run`
+- `parallel-check`
 
 `dispatch` always runs in background mode: the tool returns a `runId` immediately, plus a `watch`
 command to poll for terminal status. `wait-for-run` and `init-dispatch` are also available as

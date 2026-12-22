@@ -16,7 +16,6 @@
     "check:lockfile": "node scripts/check-lockfile.mjs",
     "test": "vitest run",
     "typecheck": "tsc --build",
-    "parallel-check": "node --import tsx scripts/parallel-check.ts",
     "seat-watch": "node --import tsx scripts/seat-watch.ts",
     "reconnect-watch": "node --import tsx scripts/reconnect-watch.ts"
   },

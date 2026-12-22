@@ -8,6 +8,7 @@ import {
   cleanup,
   dispatch as runDispatch,
   initDispatch,
+  parallelCheck,
   readingList,
   status,
   waitForRun,
@@ -17,6 +18,7 @@ import type {
   CheckEnvironmentResult,
   CleanupReport,
   InitDispatchResult,
+  ParallelCheckFinding,
   ReadingListKind,
   StatusResult,
   WaitForRunResult,
@@ -77,6 +79,7 @@ Commands:
   status                     Show current dispatch state
   dispatch                   Run the v2 dispatch pipeline
   wait-for-run               Wait for a run to reach terminal status
+  parallel-check              Whether work items (and, optionally, branches) can be built at once
 
 Global Options:
   --help                     Show this help text
@@ -202,6 +205,16 @@ Command Options:
       2  bad arguments
       3  watcher timeout (run still non-terminal) — the run may still be going; run the watch again
       4  state unreadable or wait error
+
+  parallel-check              Whether two or more work items (and, optionally, branches) can be
+                               built at the same time. Prints one PASS or FAIL line per check, its
+                               subjects and its detail; exits 0 only when every check passes. A
+                               refusal prints [<code>] <message> and exits non-zero. Carries no
+                               server-stale note: use the MCP tool for that, or check the work
+                               items' write scopes by hand.
+    --dir <path>             Repository root directory (required)
+    --work-items <csv>       Work item ids (e.g. WK-####), comma-separated
+    --branches <csv>         Branch refs to trial-merge with HEAD and with each other, comma-separated
 `.trim();
 
 async function cmdCheckEnvironment(args: string[]): Promise<number> {
@@ -580,6 +593,31 @@ async function cmdWaitForRun(args: string[]): Promise<number> {
   return exitCodeForRunStatus(data.status);
 }
 
+function printParallelCheckFinding(finding: ParallelCheckFinding): void {
+  console.log(`${finding.pass ? 'PASS' : 'FAIL'} ${finding.check} ${finding.subjects.join(' ')}: ${finding.detail}`);
+}
+
+async function cmdParallelCheck(args: string[]): Promise<number> {
+  const dir = getFlagValue(args, '--dir');
+  if (!dir) {
+    console.error('Error: --dir is required');
+    return 1;
+  }
+  const workItems = parseCsv(getFlagValue(args, '--work-items'));
+  const branches = parseCsv(getFlagValue(args, '--branches'));
+
+  const result = await parallelCheck({ dir, workItems, branches });
+  if (!result.ok) {
+    console.error(`[${result.error}] ${result.message}`);
+    return 1;
+  }
+
+  for (const finding of result.data.checks) {
+    printParallelCheckFinding(finding);
+  }
+  return result.data.passed ? 0 : 1;
+}
+
 export async function run(args: string[]): Promise<number> {
   const showHelp = getFlag(args, '--help') || getFlag(args, '-h');
   const showVersion = getFlag(args, '--version') || getFlag(args, '-v');
@@ -617,6 +655,9 @@ export async function run(args: string[]): Promise<number> {
       break;
     case 'wait-for-run':
       exitCode = await cmdWaitForRun(args);
+      break;
+    case 'parallel-check':
+      exitCode = await cmdParallelCheck(args);
       break;
     default:
       console.error(`Unknown command: ${command}`);

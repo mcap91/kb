@@ -393,3 +393,10 @@ export { stopRun } from './stop-run.js';
 export type { AbandonDeliveryOpts, AbandonDeliveryResult } from './abandon-delivery.js';
 export { abandonDelivery } from './abandon-delivery.js';
 
+// ---------------------------------------------------------------------------
+// Parallel-check — whether two or more work items (and, optionally, branches)
+// can be built at the same time; local only, writes nothing.
+// ---------------------------------------------------------------------------
+
+export type { ParallelCheckKind, ParallelCheckFinding, ParallelCheckOpts, ParallelCheckResult } from './parallel-check.js';
+export { overlaps, parallelCheck } from './parallel-check.js';

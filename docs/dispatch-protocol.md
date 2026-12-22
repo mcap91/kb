@@ -1730,6 +1730,41 @@ older than 24h before it runs. A read-only folder inside a clone is made writabl
 symlink directly under the clone root is not swept, and an entry that still cannot be removed is
 reported while the sweep goes on to the rest. The `cleanup` tool itself does not remove clones.
 
+### `parallel-check`
+
+Whether two or more work items — and, optionally, branches — can be built at the same time. Writes
+nothing and starts nothing. Inputs: `dir` (required), `work_items` (optional, a list of work item
+ids) and `branches` (optional, a list of refs); at least two subjects between the two lists are
+required.
+
+**The checks.** Per pair of work items: `scoped` (both have a write scope to compare — a work item's
+own `write_scope` frontmatter plus every `## Slices` row's `write_scope`, deduplicated), `dependency`
+(no `depends_on` or `blocks` link either way), `shared-write` (no path both write; a path under the
+other's directory entry counts, and a shared name prefix never overlaps — `src/a` and `src/ab` do
+not), `stale-plan` (no path one writes that the other's `repo_paths` names as read). Per branch: a
+trial merge with `HEAD`, not a branch named `main` — a repository's main branch may have another
+name. Per pair of branches: a trial merge of one into the other. Every trial merge runs through
+`work-item-chain.ts`'s `trialMerge` (the same primitive `refuseConflictsWithHead` uses) — no second
+runner of `git merge-tree` — and a failed one names the conflicted paths. A failed check is never a
+refusal: the result is `ok` with that check marked failed.
+
+**Refusals.** Fewer than two subjects in all, or a work item id not shaped `WK-####`:
+`MISSING_FIELD`. A missing work-item record: `FILE_NOT_FOUND`. A `## Slices` table that does not
+parse: `PARSE_ERROR`, naming the record. A branch ref git cannot resolve: `LOOKUP_FAILED` (from
+`trialMerge` itself).
+
+**The MCP tool's `warnings`.** A successful MCP `parallel-check` result carries a top-level
+`warnings` array, one entry per work item whose writes overlap a source tree the running
+kb-dispatch server loaded — the same `scopeOverlapWarnings` text `dispatch` itself returns — prefixed
+with the work item id; a repository that holds none of those trees gets no `warnings` key.
+
+**The CLI carries no server-stale note.** `dispatch --wait`'s and `wait-for-run`'s CLI commands print
+no note about a stale kb-dispatch MCP server, because the CLI is not a long-lived process with code
+loaded at start the way an MCP server is; `parallel-check`'s CLI command is the same. A seat that
+needs that check uses the MCP tool instead, or checks the work items' write scopes by hand against
+the three source trees a kb-dispatch server loads (`packages/dispatch-mcp/src`,
+`packages/dispatch-core/src` and `packages/wiki-core/src` of the kb checkout it runs from).
+
 ### Orchestration Recipe
 
 The full dispatch loop with lifecycle tools. One slice of a work item is one handoff. The slices of a

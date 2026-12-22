@@ -27,7 +27,7 @@ export function toErrorEnvelope(err: unknown) {
 // WK-0046 T15: advertise side-effects and audience so an agent can distinguish routine
 // read tools from operator-setup / execution tools. Kept name-keyed here so the
 // declarations in tools.ts stay lean; update these sets when adding a tool.
-const READ_ONLY = new Set(['status', 'reading-list']);
+const READ_ONLY = new Set(['status', 'reading-list', 'parallel-check']);
 const OPERATOR_ONLY = new Set(['init-dispatch', 'dispatch', 'merge-delivery', 'stop-run']);
 const DESTRUCTIVE = new Set(['cleanup', 'dispatch', 'merge-delivery', 'stop-run']);
 
@@ -65,6 +65,7 @@ export const REFERENCE = [
   '| init-dispatch | Scaffold wiki/.dispatch/ config tables |',
   '| status | Repo-wide run state + v2 runs[] |',
   '| check-environment | Host tier probes, incl. per-backend×model endpoint-eligibility |',
+  '| parallel-check | Whether two or more work items (and, optionally, branches) can be built at the same time |',
   '| cleanup | Stale state removal |',
   '| merge-delivery | Merge the chain\'s last delivery; gates on test evidence and one judgment per review finding |',
   '| abandon-delivery | Move an unmerged delivery branch out of its work item\'s chain (renamed, never deleted) |',
@@ -90,6 +91,8 @@ export const REFERENCE = [
   '## Parallel work',
   '',
   'Parallel work in one checkout is supported: several sessions and several dispatches run at once. Only five things block. Two runs of the same handoff, or of two implement handoffs of one work item (`ACTIVE_RUN_EXISTS`). An implement handoff whose base is no longer its work item\'s chain end (`SLICE_NOT_READY`, `not_on_chain_end`). A work item\'s chain end that no longer merges with `HEAD`, for a later slice, a fix-up, a review or a dispatch built on it (`SLICE_NOT_READY`, `conflicts_with_head`). Uncommitted changes in a handoff\'s own `write_scope` at dispatch (`DIRTY_REPO`). At merge, a staged change, or an uncommitted file that the merge changes (`DIRTY_REPO`). Never switch branch, stash or reset in a shared checkout.',
+  '',
+  'Before two work items build at once, call `parallel-check` with both; build them side by side only when it passes.',
   '',
   'Before you say that dispatch cannot do something, name the refusal code or the check you read.',
   '',
@@ -286,6 +289,25 @@ export function createServer(options: {
             if (data?.writeScope !== undefined) {
               const dir = (args as Record<string, unknown> | undefined)?.dir;
               const warnings = scopeOverlapWarnings(typeof dir === 'string' ? dir : '', data.writeScope, srcDirs);
+              if (warnings.length > 0) {
+                payload.warnings = warnings;
+              }
+            }
+          }
+
+          // parallel-check's own result carries no writeScope (it checks several work items,
+          // never writes one); it carries data.items instead, each the item's own resolved
+          // write scope, so this reuses scopeOverlapWarnings per item rather than
+          // fingerprinting or re-reading anything a second time.
+          if (tool.name === 'parallel-check' && (resultObj as { ok?: boolean }).ok === true) {
+            const data = (resultObj as { data?: { items?: { id: string; writes: string[] }[] } }).data;
+            if (data?.items !== undefined) {
+              const dir = (args as Record<string, unknown> | undefined)?.dir;
+              const warnings = data.items.flatMap((item) =>
+                scopeOverlapWarnings(typeof dir === 'string' ? dir : '', item.writes, srcDirs).map(
+                  (warning) => `${item.id}: ${warning}`,
+                ),
+              );
               if (warnings.length > 0) {
                 payload.warnings = warnings;
               }

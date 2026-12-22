@@ -16,10 +16,11 @@ const repoRoot = path.resolve(__dirname, '..');
 const EXPECTED_TOOL_NAMES = [
   'check-environment', 'status', 'cleanup', 'dispatch', 'init-dispatch',
   'merge-delivery', 'abandon-delivery', 'commit-record', 'stop-run', 'reading-list',
+  'parallel-check',
 ].sort();
 
 describe('the registered dispatch MCP tool list', () => {
-  it('is exactly the ten surviving tools', () => {
+  it('is exactly the eleven surviving tools', () => {
     expect(tools.map((t) => t.name).sort()).toEqual(EXPECTED_TOOL_NAMES);
   });
 

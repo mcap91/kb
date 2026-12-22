@@ -93,7 +93,6 @@
   "packages/wiki-mcp/src/tools.ts": 1,
   "scripts/blackboard-agent-ollama.mjs": 2,
   "scripts/blackboard-agent-openrouter.mjs": 1,
-  "scripts/parallel-check.ts": 5,
   "scripts/refresh-token-rates.mjs": 1,
   "scripts/setup-test-kb.mjs": 2,
   "tests/abandon-delivery.test.ts": 6,
