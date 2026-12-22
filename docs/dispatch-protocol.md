@@ -97,7 +97,7 @@ passes: the jail, host validation, a code review, a judgment per finding, the fi
 `merge-delivery`. Every refusal writing that row can give is given here too — `MISSING_FIELD` when the
 table has several rows and no `slice` is given, listing the row ids; `SLICE_NOT_READY` when the row is
 already delivered. A refusal after the handoff is written (an unknown model, `ACTIVE_RUN_EXISTS`, an
-admission refusal) removes the file; the handoff id it used is not reused. A job-only field (`title`,
+admission refusal) removes the file; `allocate` can hand the handoff id it used out again. A job-only field (`title`,
 `acceptance`, `validation`, `objective`, `context`, `constraints`, `expected_output`, `read_first`,
 `work_item`) given on `wk` or `mode: code_review` is refused `INVALID_HANDOFF`, naming every one given.
 
@@ -169,8 +169,9 @@ cell, `work_item` is given and differs from `wk`, or any derived field (`write_s
 generation trips the Base Drift Gate at the next `dispatch` call; it always writes a fresh handoff
 rather than reusing the old one.
 
-A fix-up is `wk` with `fixup_context` in place of `slice`; `dispatch` finds the `base_ref` it repairs
-itself (the work item's chain end) and never takes it as an input. The written handoff carries the
+A fix-up is `dispatch` with `wk`, `slice` and `fixup_context` (`slice` may be left out only when the
+table has one row); `dispatch` finds the `base_ref` it repairs itself (the work item's chain end) and
+never takes it as an input. The written handoff carries the
 slice row's write scope. Its objective says the slice is already built on `base_ref`, that the task is
 to fix what the handoff's `fixup_context` lists (the worker's prompt shows it under a "Findings to fix"
 heading) (each fix with a test that fails before the fix and passes after it), and that the branch must
@@ -760,8 +761,9 @@ or a failed salvage is written to that candidate's own `state.json` and logged, 
 continues to its own salvage-resume selection below — a branch a recovery just created is resumed
 exactly like any other.
 
-Re-dispatching the same implement handoff resumes automatically from its newest salvage on the same
-base: before the clone is created, the pipeline lists `salvage/<handoff id>/*`, newest committer date
+Starting the same slice or fix-up again — the same `dispatch` call, with the same `wk`, `slice`, and
+`fixup_context` for a fix-up — resumes automatically from its newest salvage on the same base, when
+that salvage's parent is the new run's base: before the clone is created, the pipeline lists `salvage/<handoff id>/*`, newest committer date
 first (ties broken by refname, descending), and takes the first branch whose commit has exactly one
 parent equal to the admission `base_sha`. A salvage parented on a different base — main moved, the
 a later `dispatch` call stamped the handoff afresh, or it chains on a different `base_ref` — is skipped, not refused: the run
@@ -1054,7 +1056,7 @@ the **declared paths** — `write_scope` ∪ `read_first` ∪ the HO's own WK fi
 **Refusal messages.** No valid stamp:
 
 ```
-Handoff HO-0015 has no valid base_sha. Re-read the task against today's code, then set base_sha to the current HEAD (git rev-parse HEAD; currently <sha>) and re-dispatch.
+Handoff HO-0015 has no valid base_sha. Re-read the task against today's code, then call `dispatch` again; it writes a new handoff stamped at the current HEAD (git rev-parse HEAD; currently <sha>).
 ```
 
 Declared files changed:
@@ -1064,12 +1066,12 @@ Handoff HO-0014: 3 declared file(s) changed since base_sha <stamp>.
 Changed: packages/dispatch-core/src/pipeline.ts, packages/dispatch-core/src/delivery.ts, wiki/issues/WK-0134.md
 Commits:
   6271586 fix(dispatch): WK-0148 — add missing error handlers on child-process stdio pipes (DEC-0040)
-Re-read these changes against HO-0014 and WK-0134. Fix whatever is stale and commit, then set base_sha to the current HEAD (git rev-parse HEAD; currently <sha>) and re-dispatch.
+Re-read these changes against HO-0014 and WK-0134, then call `dispatch` again; it writes a new handoff stamped at the current HEAD (git rev-parse HEAD; currently <sha>).
 ```
 
 For the wiki stamp, substitute `base_wiki_sha` / `git -C wiki rev-parse HEAD`. When files differ but no commits are listed (uncommitted or rewritten-history edits), the `Commits:` line reads `none listed (uncommitted changes or rewritten history)`.
 
-**The fix.** Re-read the listed changes against the HO and its WK, fix and commit anything stale, then set the stamp to the current HEAD printed in the message and re-dispatch.
+**The fix.** Re-read the listed changes against the HO and its WK, then call `dispatch` again; it writes a new handoff stamped at the current HEAD — no commit is asked for here, and nothing sets the stamp by hand.
 
 **Uncommitted read_first inputs (DEC-0047 A2 R9).** Before the base-drift check, admission
 refuses `UNCOMMITTED_READ_FIRST` when any `read_first` entry the worker reads from a working tree has
@@ -1077,11 +1079,8 @@ uncommitted changes, in either wiki shape. A chained HO's entries that resolve a
 are committed by construction and are not checked.
 The clone is cut from a commit, so uncommitted code-repo bytes never reach the worker; a nested-private
 wiki is bound live, so its uncommitted bytes reach the worker, but the response's `wiki_commit` does not
-record them. The message names the files and the remedy:
-
-- `base_ref` null: commit them, then call `dispatch` again — it always writes a fresh handoff, stamped
-  at the new HEAD, rather than editing the old one.
-- chained (`base_ref` set): commit them and re-dispatch. A chained HO has no stamp to refresh.
+record them. The message names the files and the remedy, the same in both chain positions: commit
+them, then call `dispatch` again; it writes a new handoff stamped at the new HEAD.
 
 The dirty-tree gate (`DIRTY_REPO`) covers only `write_scope`. An advisory HO (empty `write_scope`) skips
 it, so kb's own uncommitted outputs (a fresh HO file, `wiki/.id-state.json`, another session's dispatch

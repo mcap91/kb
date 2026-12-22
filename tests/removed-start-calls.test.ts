@@ -273,6 +273,90 @@ function listDocCheckedFiles(): string[] {
     .filter((line) => line.startsWith('contract/') || line.startsWith('docs/'));
 }
 
+// ---------------------------------------------------------------------------
+// Four text defects on the chain: a handoff id "is not reused" claim that
+// contradicts allocate's own reuse behavior, base-drift/uncommitted-input
+// remedies that told the caller to set a stamp by hand, a "re-dispatch the
+// same handoff" sentence no caller can act on, and a fix-up form that dropped
+// `slice`. Each check fails on the pre-fix wording, planted here as evidence.
+// ---------------------------------------------------------------------------
+
+function readProtocolDoc(): string {
+  return fs.readFileSync(path.join(repoRoot, 'docs/dispatch-protocol.md'), 'utf-8');
+}
+
+describe('handoff id reuse: docs/dispatch-protocol.md does not claim an id is never reused', () => {
+  it('does not contain "is not reused"', () => {
+    expect(readProtocolDoc()).not.toContain('is not reused');
+  });
+
+  it('the check fails on the planted pre-fix sentence', () => {
+    const planted = 'removes the file; the handoff id it used is not reused.';
+    expect(planted).toContain('is not reused');
+  });
+});
+
+describe('base-drift and uncommitted-input remedies in docs/dispatch-protocol.md match admission.ts, not a by-hand stamp edit', () => {
+  const FIX_SUBSTRING = 'call `dispatch` again; it writes a new handoff stamped at the current HEAD';
+
+  it('contains none of the by-hand-stamp phrases', () => {
+    const text = readProtocolDoc();
+    expect(text).not.toContain('set base_sha to the current HEAD');
+    expect(text).not.toContain('set the stamp to the current HEAD');
+    expect(text).not.toContain('commit them and re-dispatch');
+  });
+
+  it('the refusal examples quote the fix sentence admission.ts produces', () => {
+    expect(readProtocolDoc()).toContain(FIX_SUBSTRING);
+  });
+
+  it('the check fails on the planted pre-fix phrases', () => {
+    const planted =
+      'then set base_sha to the current HEAD (git rev-parse HEAD; currently <sha>) and re-dispatch.\n' +
+      'chained (`base_ref` set): commit them and re-dispatch.';
+    expect(planted).toContain('set base_sha to the current HEAD');
+    expect(planted).toContain('commit them and re-dispatch');
+    expect(planted).not.toContain(FIX_SUBSTRING);
+  });
+});
+
+describe('re-running a run: docs/dispatch-protocol.md does not tell a caller to re-dispatch a named handoff', () => {
+  it('does not contain "Re-dispatching the same implement handoff"', () => {
+    expect(readProtocolDoc()).not.toContain('Re-dispatching the same implement handoff');
+  });
+
+  it('the check fails on the planted pre-fix sentence', () => {
+    const planted = 'Re-dispatching the same implement handoff resumes automatically from its newest salvage';
+    expect(planted).toContain('Re-dispatching the same implement handoff');
+  });
+});
+
+describe('the fix-up form in contract/roles/orchestrator.md and docs/dispatch-protocol.md names wk, slice and fixup_context', () => {
+  const ORCHESTRATOR_RELPATH = 'contract/roles/orchestrator.md';
+
+  function readOrchestrator(): string {
+    return fs.readFileSync(path.join(repoRoot, ORCHESTRATOR_RELPATH), 'utf-8');
+  }
+
+  it('neither file contains "in place of `slice`"', () => {
+    expect(readOrchestrator()).not.toContain('in place of `slice`');
+    expect(readProtocolDoc()).not.toContain('in place of `slice`');
+  });
+
+  it('each file names wk, slice and fixup_context for a fix-up', () => {
+    for (const text of [readOrchestrator(), readProtocolDoc()]) {
+      expect(text).toContain('`wk`');
+      expect(text).toContain('`slice`');
+      expect(text).toContain('`fixup_context`');
+    }
+  });
+
+  it('the check fails on the planted pre-fix sentence', () => {
+    const planted = 'a fix-up is the same call with `fixup_context` in place of `slice`';
+    expect(planted).toContain('in place of `slice`');
+  });
+});
+
 describe('every file under contract/ and docs/ names none of the removed start calls, except the migration section of docs/upgrade-consuming-repo.md', () => {
   for (const relPath of listDocCheckedFiles()) {
     it(`${relPath} carries none of create-handoff, derive-review, restamp, --handoff outside any migration section`, () => {
