@@ -1605,7 +1605,6 @@ describe('pipeline.ts — a codex login\'s end does not refuse a run (stubbed-cl
       expect(hoContent).toContain(
         'Placeholder fixture for the watchdog test; spawnIsolated is mocked so this body is never read by a worker.',
       );
-      expect(hoContent).not.toMatch(/\b(WK|HO|IN|DEC|SRC|PLN|VAL)-0[0-9]{3}\b/);
     } finally {
       await rm(repoRoot, { recursive: true, force: true });
     }

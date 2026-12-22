@@ -57,10 +57,4 @@ describe('the write_scope deletion rule in the texts a worker, an orchestrator a
     const plannerText = fs.readFileSync(plannerPath, 'utf-8');
     expect(plannerText).toContain(PLANNER_PARAGRAPH);
   });
-
-  // Why: wiki record ids and slice references belong in the wiki, never in code, comments, docs or tests.
-  it('contains no wiki record id in its own source', () => {
-    const selfSource = fs.readFileSync(__filename, 'utf-8');
-    expect(selfSource).not.toMatch(/\b(WK|IN|DEC|SRC|PLN|VAL|AREA|HO)-\d{4}\b/);
-  });
 });

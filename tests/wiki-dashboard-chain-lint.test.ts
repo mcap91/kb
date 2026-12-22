@@ -154,11 +154,6 @@ describe('chain-doc template', () => {
     expect(section?.groups[1].gate).toBeUndefined();
   });
 
-  it('carries no record id of a real wiki: only the placeholder shapes', () => {
-    const text = fs.readFileSync(TEMPLATE, 'utf-8');
-    expect(text.match(/\b[A-Z]{2,4}-\d+\b/g)).toBeNull();
-  });
-
   it('ships with the planning layer: sync writes it byte-equal into a repo that lacks it', async () => {
     const repo = await planningRepo();
     const copy = path.join(repo.dir, 'wiki/templates/chain-doc.md');

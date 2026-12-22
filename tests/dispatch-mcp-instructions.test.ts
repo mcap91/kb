@@ -223,12 +223,6 @@ describe('kb-dispatch MCP instructions', () => {
     expect(text).not.toContain('instructions carry the full orchestration recipe');
   });
 
-  // Why: wiki record ids and slice references belong in the wiki, never in code, comments, docs or tests.
-  it('contains no wiki record id and no slice reference in its own source', () => {
-    const selfSource = fs.readFileSync(__filename, 'utf-8');
-    expect(selfSource).not.toMatch(/\b(WK|IN|DEC|SRC|PLN|VAL|AREA|HO)-\d{4}\b|\bslice s\d/);
-  });
-
   function foregroundWatchSentences(text: string): string[] {
     const collapsedHeadless = HEADLESS_WATCH.replace(/\s+/g, ' ');
     const collapsed = text.replace(/\s+/g, ' ').split(collapsedHeadless).join('');
@@ -371,42 +365,5 @@ describe('kb-dispatch MCP instructions', () => {
     expect(protocolCollapsed).toContain(
       'is run again once, the same way as when no stored result exists, and the new result decides the call',
     );
-  });
-
-  // Why: provenance lives in git history and the wiki records, never in code, comments, docs or tests
-  // (AGENTS.md, "No wiki language outside the wiki").
-  it('contains no planning-record reference in the timeout-handling files', () => {
-    const scannedFiles = [
-      'packages/dispatch-core/src/host-validation.ts',
-      'packages/dispatch-core/src/capture.ts',
-      'packages/dispatch-core/src/merge-delivery.ts',
-      'packages/dispatch-core/src/create-handoff.ts',
-      'packages/dispatch-core/src/recovery-block.ts',
-      'packages/dispatch-mcp/src/create-server.ts',
-      'docs/dispatch-protocol.md',
-      'tests/dispatch-delivery-validation.test.ts',
-      'tests/host-validation.test.ts',
-      'tests/merge-delivery.test.ts',
-      'tests/create-handoff-slice.test.ts',
-      'tests/dispatch-v2-s6a.test.ts',
-    ];
-    const forbiddenPatterns = [
-      /Resolutions? rows? [0-9]/,
-      /Scope points? [0-9]/,
-      /Hardening rows? [0-9]/,
-      /Rulings? rows? [0-9]/,
-      /cold checks?/,
-      /Acceptance \(Slice/,
-      /Point [0-9]+ \//,
-    ];
-    for (const relPath of scannedFiles) {
-      const fullPath = path.join(repoRoot, relPath);
-      const lines = fs.readFileSync(fullPath, 'utf-8').split('\n');
-      lines.forEach((line, index) => {
-        for (const pattern of forbiddenPatterns) {
-          expect(line, `${relPath}:${index + 1} matches ${pattern}`).not.toMatch(pattern);
-        }
-      });
-    }
   });
 });

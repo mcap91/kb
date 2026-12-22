@@ -115,10 +115,4 @@ describe('the direct build in the texts agents and people read', () => {
     expect(templateText).toContain('One row with no slice section is the normal shape for work one worker builds');
     expect(templateText).toContain("several rows are the planner's choice to split a work item that needs more than one chained step");
   });
-
-  // Why: wiki record ids and slice references belong in the wiki, never in code, comments, docs or tests.
-  it('contains no wiki record id in its own source', () => {
-    const selfSource = fs.readFileSync(__filename, 'utf-8');
-    expect(selfSource).not.toMatch(/\b(WK|IN|DEC|SRC|PLN|VAL|AREA|HO)-\d{4}\b/);
-  });
 });

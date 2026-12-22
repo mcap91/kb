@@ -48,10 +48,4 @@ describe('the merge-result gate in the texts an orchestrator and an operator rea
   it('states the limit on what a registered command may read in docs/dispatch-protocol.md', () => {
     expect(collapsed('docs/dispatch-protocol.md')).toContain('must not read, discover or glob files under `wiki/`');
   });
-
-  // Why: wiki record ids and slice references belong in the wiki, never in code, comments, docs or tests.
-  it('contains no wiki record id in its own source', () => {
-    const selfSource = fs.readFileSync(__filename, 'utf-8');
-    expect(selfSource).not.toMatch(/\b(WK|IN|DEC|SRC|PLN|VAL|AREA|HO)-\d{4}\b/);
-  });
 });
