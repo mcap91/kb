@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { bootstrap } from '@kb/wiki-core';
 import { createHandoff } from '../packages/dispatch-core/src/create-handoff.js';
 import { MAX_FIXUPS_PER_CHAIN } from '../packages/dispatch-core/src/work-item-chain.js';
-import { makeDeliveredHead } from './helpers/delivered-head.js';
+import { makeDeliveredHead as makeDeliveredHandoffBranch, type DeliveredHead, type DeliveredHeadOpts } from './helpers/delivered-head.js';
 
 function git(cwd: string, ...args: string[]): void {
   execFileSync('git', args, { cwd });
@@ -58,6 +58,17 @@ function chainWkText(id: string): string {
     '',
     CHAIN_SLICES,
   ].join('\n');
+}
+
+/**
+ * `makeDeliveredHead` cuts `dispatch/<hoId>`. The chain may also be read from one branch per work
+ * item, so each call also points `dispatch/<workItem>` at the new head (creating it the first time)
+ * and keeps the handoff branch: the chain reads the same on either branch layout.
+ */
+async function makeDeliveredHead(opts: DeliveredHeadOpts): Promise<DeliveredHead> {
+  const head = await makeDeliveredHandoffBranch(opts);
+  execFileSync('git', ['branch', '-f', `dispatch/${opts.workItem}`, head.branch], { cwd: opts.dir });
+  return head;
 }
 
 describe('the repo-owned fix-up limit (max_fixups_per_chain)', () => {
