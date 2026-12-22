@@ -29,7 +29,7 @@ import { stubToolchainProbes } from './helpers/toolchain-stub.js';
 
 const MODEL = 'claude-sonnet-5';
 const BACKEND = 'claude-saas';
-const FAKE_CLAUDE_JSON = JSON.stringify({ result: 'done', is_error: false, num_turns: 1 });
+const FAKE_CLAUDE_JSON = JSON.stringify({ type: 'result', result: 'done', is_error: false, num_turns: 1 });
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', args, { cwd }).toString().trim();

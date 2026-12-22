@@ -28,7 +28,9 @@ import {
   buildRunningState,
   deriveTerminalFields,
   parseControllerArgv,
+  transcriptStateField,
 } from '../packages/dispatch-core/src/dispatch-controller-entry.js';
+import { createHash } from 'node:crypto';
 import { ok, fail, type DispatchResult } from '../packages/dispatch-core/src/errors.js';
 import type { DeliveryOutcome } from '../packages/dispatch-core/src/delivery.js';
 import type { DispatchResult2 } from '../packages/dispatch-core/src/pipeline.js';
@@ -621,6 +623,30 @@ describe('deriveTerminalFields', () => {
     expect(terminal.status).toBe('delivered');
     expect(terminal.outcome).toBe('delivered');
     expect(terminal.reason).toBe('prose_fallback');
+  });
+});
+
+describe('transcriptStateField', () => {
+  let runDir: string;
+
+  beforeEach(async () => {
+    runDir = await mkdtemp(join(tmpdir(), 'kb-transcript-state-field-'));
+  });
+
+  afterEach(async () => {
+    await rm(runDir, { recursive: true, force: true });
+  });
+
+  it('gives { transcript_sha256 } equal to the SHA-256 of worker-output.log bytes, for a folder that has one', async () => {
+    await writeFile(join(runDir, 'worker-output.log'), 'some transcript content\n', 'utf8');
+    const bytes = await readFile(join(runDir, 'worker-output.log'));
+    const expectedSha = createHash('sha256').update(bytes).digest('hex');
+
+    expect(transcriptStateField(runDir)).toEqual({ transcript_sha256: expectedSha });
+  });
+
+  it('gives {} for a folder with no worker-output.log', () => {
+    expect(transcriptStateField(runDir)).toEqual({});
   });
 });
 

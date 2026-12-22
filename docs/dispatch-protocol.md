@@ -1084,6 +1084,15 @@ An `implement` run's response doc frontmatter also stamps which agent framing fi
 - `agent_file` — the framing file's path, relative to kb's own root (`contract/agents/implement/prompt.md`).
 - `agent_file_sha256` — the hex SHA-256 of that file's raw bytes at run time.
 
+A run's `worker-output.log` is its transcript: Codex (`--json`) and Pi (`--mode json`) write their event
+streams there, and a Claude worker runs with `--output-format stream-json --verbose`, so its log holds
+each event as it happens and ends with the `result` event capture reads. `transcript_sha256` is the hex
+SHA-256 of the run folder's `worker-output.log` bytes: in the response doc frontmatter of every run that
+reaches capture, and in `state.json` at the run's terminal write, except a cancelled run's write. `cleanup`
+deletes the run folder after 7 days; the committed response doc keeps the hash. The log holds tool
+outputs, such as file contents and command output; the scrubber removes known secret values only, so
+treat a run's log as sensitive.
+
 ## Base Drift Gate
 
 A fresh-HEAD HO (`base_ref` null — the normal "cut from current HEAD" path) must carry the commit it

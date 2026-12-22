@@ -299,6 +299,33 @@ describe('adapters/claude.ts — parseClaudeOutput (S6c, golden fixtures)', () =
     expect(stdout).not.toContain('"reasoning_effort"');
     expect(result.data.usage.outputTokens).toBeGreaterThan(0);
   });
+
+  it('parses the full stream-json golden fixture, reading the LAST line as the result event', () => {
+    const fixturePath = join(__dirname, 'fixtures', 'claude-p-output-stream-json.jsonl');
+    const stdout = readFileSync(fixturePath, 'utf8');
+    const lines = stdout.split('\n').filter((line) => line.trim().length > 0);
+    const lastLine = JSON.parse(lines[lines.length - 1]);
+
+    const result = parseClaudeOutput(stdout);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    expect(result.data.outcome).toBe('completed');
+    expect(result.data.lastAssistantText).toBe(lastLine.result);
+    expect(result.data.usage.outputTokens).toBe(lastLine.usage.output_tokens);
+  });
+
+  it('returns ADAPTER_FAILED for the stream-json fixture with its last line (the result event) removed', () => {
+    const fixturePath = join(__dirname, 'fixtures', 'claude-p-output-stream-json.jsonl');
+    const stdout = readFileSync(fixturePath, 'utf8');
+    const lines = stdout.split('\n').filter((line) => line.trim().length > 0);
+    const withoutResult = lines.slice(0, -1).join('\n');
+
+    const result = parseClaudeOutput(withoutResult);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('ADAPTER_FAILED');
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -322,13 +349,15 @@ describe('adapters/claude.ts — buildInvocation', () => {
     expect(result.cmd).toBe('claude');
     expect(result.args).toContain('-p');
     expect(result.args).toContain('--output-format');
-    expect(result.args).toContain('json');
+    expect(result.args).toContain('stream-json');
+    expect(result.args).toContain('--verbose');
     expect(result.args).toContain('--permission-mode');
     expect(result.args).toContain('acceptEdits');
     expect(result.args).toContain('--model');
     expect(result.args).toContain('claude-sonnet-5');
     expect(result.args).toContain('--');
     expect(result.args[result.args.length - 1]).toBe(promptText);
+    expect(result.args[result.args.indexOf('--output-format') + 1]).toBe('stream-json');
   });
 
   it('WK-0122: splices --effort <level> before the -- terminator when effort is supplied', () => {

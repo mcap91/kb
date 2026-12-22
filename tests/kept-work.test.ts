@@ -801,8 +801,8 @@ async function addPipelineConfig(dir: string): Promise<void> {
   await writeHostConfig({ backends: { 'claude-saas': null } });
 }
 
-/** Minimal valid `claude -p --output-format json` success payload, so parseClaudeOutput resolves `completed` rather than ADAPTER_FAILED. */
-const FAKE_CLAUDE_JSON = JSON.stringify({ result: 'done', is_error: false, num_turns: 1 });
+/** Minimal valid claude result event, so parseClaudeOutput resolves `completed` rather than ADAPTER_FAILED. */
+const FAKE_CLAUDE_JSON = JSON.stringify({ type: 'result', result: 'done', is_error: false, num_turns: 1 });
 
 describe('a stopped run resumes on the work item branch (real pipeline)', () => {
   let repo: string;

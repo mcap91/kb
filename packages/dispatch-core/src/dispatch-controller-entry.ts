@@ -27,6 +27,7 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { getClonePathForRun } from './clone.js';
+import { computeTranscriptSha256 } from './capture.js';
 import type { DispatchResult } from './errors.js';
 import {
   FORWARDER_EXIT_TIMEOUT_MS,
@@ -318,6 +319,8 @@ export interface V2RunState {
    * resolves.
    */
   worker_limit_seconds?: number;
+  /** Lowercase hex SHA-256 of this run's `worker-output.log` bytes (`computeTranscriptSha256`, capture.ts), spread in by `transcriptStateField` at the normal terminal write only — absent on a cancelled write and on any run whose log is missing. */
+  transcript_sha256?: string;
 }
 
 export interface ControllerArgv {
@@ -534,6 +537,18 @@ export function resolveCancelledKeptClone(
 ): string | undefined {
   if (report?.kept_clone !== undefined) return report.kept_clone;
   return clonePathExists ? clonePath : undefined;
+}
+
+/**
+ * `{ transcript_sha256: <hex> }` for this run's `worker-output.log`
+ * (`computeTranscriptSha256`, capture.ts), or `{}` when the log is missing
+ * — spread directly onto the state object so a missing log adds no field
+ * at all rather than a null. Exported for direct unit testing, same as
+ * `resolveCancelledKeptClone` above.
+ */
+export function transcriptStateField(runDir: string): { transcript_sha256?: string } {
+  const sha256 = computeTranscriptSha256(runDir);
+  return sha256 !== null ? { transcript_sha256: sha256 } : {};
 }
 
 /**
@@ -843,6 +858,7 @@ async function main(): Promise<void> {
         kept_commit: terminal.kept_commit,
         kept_clone: terminal.kept_clone,
         worker_exit_confirmed: terminal.worker_exit_confirmed,
+        ...transcriptStateField(runDir),
       });
       // Await the chain so the terminal write completes before exit — an
       // in-flight heartbeat write that started before shuttingDown=true will
