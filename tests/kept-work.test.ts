@@ -220,15 +220,33 @@ describe('createHandoff resumes or waits on kept work', () => {
 
   it('a dispatch of the matching slice writes its handoff on the branch and is not refused already_delivered', async () => {
     await authorHandoff(repo, 'HO-9103', { slice: 's1' });
-    commitOnWorkItemBranch(repo, 'unfinished: HO-9103', { write: { 'src/s1.ts': 'export const s1 = 2;\n' } });
+    const keptSha = commitOnWorkItemBranch(repo, 'unfinished: HO-9103', { write: { 'src/s1.ts': 'export const s1 = 2;\n' } });
 
     const result = await createHandoff(input({ slice: 's1' }));
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error(`expected ok, got ${result.error}: ${result.message}`);
+    expect(result.data.resumedFrom).toEqual([keptSha]);
 
     const parsed = await parseHandoff(result.data.handoffPath);
     if (!parsed.ok) throw new Error(parsed.message);
     expect(parsed.data.base_ref).toBe(`dispatch/${WK_ID}`);
+  });
+
+  it('two unfinished commits of s1 are named newest first; a slice with no kept work names none', async () => {
+    await authorHandoff(repo, 'HO-9105', { slice: 's1' });
+    const older = commitOnWorkItemBranch(repo, 'unfinished: HO-9105', { write: { 'src/s1.ts': 'export const s1 = 2;\n' } });
+    await authorHandoff(repo, 'HO-9106', { slice: 's1' });
+    const newer = commitOnWorkItemBranch(repo, 'unfinished: HO-9106', { write: { 'src/s1.ts': 'export const s1 = 3;\n' } });
+
+    const resumed = await createHandoff(input({ slice: 's1' }));
+    if (!resumed.ok) throw new Error(`expected ok, got ${resumed.error}: ${resumed.message}`);
+    expect(resumed.data.resumedFrom).toEqual([newer, older]);
+  });
+
+  it('a first dispatch of a slice, on no branch, carries no resumedFrom', async () => {
+    const first = await createHandoff(input({ slice: 's1' }));
+    if (!first.ok) throw new Error(`expected ok, got ${first.error}: ${first.message}`);
+    expect(first.data.resumedFrom).toBeUndefined();
   });
 
   it('a branch of only unfinished: commits of s1 lets a dispatch of s1 through with no head-evidence check', async () => {
@@ -966,6 +984,7 @@ describe('dispatch — kept-clone recovery with no work item branch yet', () => 
 
       const branchSha = git(repo, 'rev-parse', `dispatch/${WK_ID}`);
       expect(git(repo, 'log', '-1', '--format=%s', branchSha)).toBe('unfinished: HO-9608');
+      expect(result.data.resumedFrom).toEqual([branchSha]);
       expect(git(repo, 'rev-parse', `${branchSha}^`)).toBe(baseSha);
       expect(git(repo, 'show', `${branchSha}:src/s1.ts`)).toBe('export const s1 = 2;');
 
@@ -1007,6 +1026,7 @@ describe('dispatch — kept-clone recovery with no work item branch yet', () => 
       if (!result.ok) return;
       expect(calls).toHaveLength(1);
       expect(result.data.unlandedKeptClones).toEqual(['RUN-00000000-0000-4000-8000-00000000a702']);
+      expect(result.data.resumedFrom).toBeUndefined();
       expect(() => execFileSync('git', ['rev-parse', '--verify', `refs/heads/dispatch/${WK_ID}`], { cwd: repo, stdio: 'ignore' })).toThrow();
 
       const state = await readCandidateState('HO-9609', 'RUN-00000000-0000-4000-8000-00000000a702');

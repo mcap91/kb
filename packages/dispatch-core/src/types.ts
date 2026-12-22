@@ -225,6 +225,12 @@ export interface CreateHandoffResult {
   handoffRelativePath: string;
   /** The write scope written into the handoff, in order: the slice row's scope on the slice path, else the given write_scope or []. */
   writeScope: string[];
+  /**
+   * The kept commits (newest first) of this slice and kind that the work item's branch already ends
+   * in, which the run of this handoff resumes from. Present only on the slice or fix-up path, and
+   * only when that tail is not empty.
+   */
+  resumedFrom?: string[];
 }
 
 // ---------------------------------------------------------------------------

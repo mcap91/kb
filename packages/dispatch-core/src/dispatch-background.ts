@@ -559,6 +559,12 @@ export interface DispatchOutcome extends DispatchBackgroundResult {
    * removes the clone eventually.
    */
   unlandedKeptClones?: string[];
+  /**
+   * The kept commits (newest first) of this slice and kind the work item's branch already ended in
+   * when the handoff was written: the run resumes from them. Present only when non-empty, on the
+   * work_item slice or fix-up form; the run's response doc names them again as `resumed_from`.
+   */
+  resumedFrom?: string[];
 }
 
 /**
@@ -1171,5 +1177,6 @@ export async function dispatch(opts: DispatchCallOpts): Promise<DispatchResult<D
     handoffRelativePath: created.data.handoffRelativePath,
     writeScope: created.data.writeScope,
     ...(unlandedKeptClones.length > 0 ? { unlandedKeptClones } : {}),
+    ...(created.data.resumedFrom !== undefined ? { resumedFrom: created.data.resumedFrom } : {}),
   });
 }

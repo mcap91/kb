@@ -324,7 +324,10 @@ function nextStepsForBlockedRow(
  * for every one of those fields the caller left undefined; a field the caller gives,
  * including `[]` or `false`, is used whole, never merged with the original's value.
  */
-async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): Promise<DispatchResult<CreateHandoffOpts>> {
+async function resolveSliceOpts(
+  input: CreateHandoffInput,
+  targetDir: string,
+): Promise<DispatchResult<{ opts: CreateHandoffOpts; resumedFrom: string[] }>> {
   const { work_item: workItem, slice } = input;
   if (!workItem || !slice) {
     return fail('MISSING_FIELD', `work_item and slice must be given together. ${IMPLEMENT_FROM_SLICE}`);
@@ -401,6 +404,7 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
   }
 
   let codeBaseRef: string | undefined;
+  let resumedFrom: string[] = [];
 
   const objective = readSection(workItemText, 'Objective');
   if (!objective) {
@@ -466,6 +470,7 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
 
     const tailCheck = checkUnfinishedTailBlocks(unfinishedTail, { slice, kind: 'slice' }, `Slice ${slice} of ${workItem}`);
     if (!tailCheck.ok) return tailCheck;
+    resumedFrom = unfinishedTail.map((entry) => entry.commitSha);
 
     const resumeCheck = checkResumeLimit(unfinishedTail, resumeLimit, `Slice ${slice} of ${workItem}`);
     if (!resumeCheck.ok) return resumeCheck;
@@ -596,6 +601,7 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
 
     const tailCheck = checkUnfinishedTailBlocks(unfinishedTail, { slice, kind: 'fixup' }, `A fix-up of slice ${slice} of ${workItem}`);
     if (!tailCheck.ok) return tailCheck;
+    resumedFrom = unfinishedTail.map((entry) => entry.commitSha);
 
     const resumeCheck = checkResumeLimit(unfinishedTail, resumeLimit, `A fix-up of slice ${slice} of ${workItem}`);
     if (!resumeCheck.ok) return resumeCheck;
@@ -632,7 +638,7 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
     if (await readFirstEntryExists(file, effectiveBaseRef, targetDir)) existing.push(file);
   }
 
-  return ok({
+  const opts: CreateHandoffOpts = {
     ...input,
     title: input.title ?? row.title,
     mode: input.mode ?? 'implement',
@@ -645,7 +651,8 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
     validation: [row.validation],
     ...fixupGrants,
     base_ref: isFixup ? fixupChainEnd : codeBaseRef,
-  });
+  };
+  return ok({ opts, resumedFrom });
 }
 
 /** Explicit path, for every mode but implement: the fields the slice path derives must all be present. */
@@ -664,11 +671,17 @@ export async function createHandoff(
   input: CreateHandoffInput,
 ): Promise<DispatchResult<CreateHandoffResult>> {
   const targetDir = resolve(input.dir);
-  const resolved = input.slice !== undefined
-    ? await resolveSliceOpts(input, targetDir)
-    : requireExplicitFields(input);
-  if (!resolved.ok) return resolved;
-  let opts = resolved.data;
+  let opts: CreateHandoffOpts;
+  let resumedFrom: string[] = [];
+  if (input.slice !== undefined) {
+    const resolved = await resolveSliceOpts(input, targetDir);
+    if (!resolved.ok) return resolved;
+    ({ opts, resumedFrom } = resolved.data);
+  } else {
+    const resolved = requireExplicitFields(input);
+    if (!resolved.ok) return resolved;
+    opts = resolved.data;
+  }
 
   // Every handoff dispatch writes carries kb's default standing doc, the
   // repository's standing docs for its kind, and its work item's docs -- after its own
@@ -714,5 +727,6 @@ export async function createHandoff(
     handoffPath,
     handoffRelativePath,
     writeScope: opts.write_scope ?? [],
+    ...(resumedFrom.length > 0 ? { resumedFrom } : {}),
   });
 }
