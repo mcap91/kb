@@ -1038,7 +1038,7 @@ function describeHostValidation(v: HostValidationSummary): string {
       // (a registered command can itself be named "setup").
       const setupTimedOut = timedOut.find((t) => t.isSetup);
       if (setupTimedOut !== undefined) {
-        return `Host validation: fail (setup timed out at ${setupTimedOut.limitSeconds} s, so no registered command ran). ${describeTimedOutStep(setupTimedOut)} A timeout is not a test failure and needs no fix-up. The next derive-review or merge-delivery call, and create-handoff for the next slice, run the validation again. The limit is timeout_ms in wiki/.dispatch/validation.json.${describeBaseline(v.baseline)}`;
+        return `Host validation: fail (setup timed out at ${setupTimedOut.limitSeconds} s, so no registered command ran). ${describeTimedOutStep(setupTimedOut)} A timeout is not a test failure and needs no fix-up. The next dispatch call (a review, the next slice, or a fix-up) or merge-delivery runs the validation again. The limit is timeout_ms in wiki/.dispatch/validation.json.${describeBaseline(v.baseline)}`;
       }
       // Point 1: a timed-out step is named apart from a failed one, with its limit in seconds.
       const failedPart = v.failedCommands.join(', ');
@@ -1048,7 +1048,7 @@ function describeHostValidation(v: HostValidationSummary): string {
       // re-run it, and where the limit lives.
       const timedOutNote =
         timedOut.length > 0
-          ? ` ${timedOut.map(describeTimedOutStep).join(' ')} A timeout is not a test failure and needs no fix-up. The next derive-review or merge-delivery call, and create-handoff for the next slice, run the validation again. The limit is timeout_ms in wiki/.dispatch/validation.json.`
+          ? ` ${timedOut.map(describeTimedOutStep).join(' ')} A timeout is not a test failure and needs no fix-up. The next dispatch call (a review, the next slice, or a fix-up) or merge-delivery runs the validation again. The limit is timeout_ms in wiki/.dispatch/validation.json.`
           : '';
       return `Host validation: fail (${commandsPart}).${timedOutNote}${describeBaseline(v.baseline)}`;
     }

@@ -111,7 +111,7 @@ function overlapCheckFailedWarning(path: string, err: unknown): string[] {
  * kb-dispatch MCP server fingerprinted at start (`fingerprintSources`). Merging such a
  * handoff's delivery changes code that server loaded, so every kb-dispatch server
  * running from the same checkout then refuses `SERVER_STALE` until it reconnects —
- * `create-handoff` surfaces that now, instead of a seat learning it only when a later
+ * `dispatch` surfaces that now, instead of a seat learning it only when a later
  * acting call is refused. Returns either no warning or exactly one warning; never throws.
  */
 export function scopeOverlapWarnings(dir: string, writeScope: readonly string[], srcDirs: readonly string[]): string[] {

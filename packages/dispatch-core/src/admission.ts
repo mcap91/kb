@@ -103,7 +103,7 @@ function checkEnvelope(handoff: Handoff): DispatchResult<null> {
 /**
  * The one entry-shape rule shared by `checkStaleWriteScope` below (admission,
  * refusal `STALE_WRITE_SCOPE` naming the entry), `createHandoff`
- * (create-handoff.ts; refuses to author the HO with the same code), and
+ * (refuses to author the HO with the same code), and
  * pipeline.ts's `precreateWriteScopeSkeleton` (refuses before creating
  * anything in the clone) — mirrors AgentChassis's
  * `relativeAuthorityPathToAbsolute`'s `.git`-segment and root-aliasing
@@ -439,10 +439,10 @@ export async function porcelainPaths(cwd: string, paths: string[]): Promise<stri
  * uncommitted bytes reach the worker but no commit records them (the
  * response's `wiki_commit` would lie). Runs before `checkBaseDrift`: in the
  * nested-private shape an uncommitted wiki edit would otherwise refuse as
- * BASE_DRIFT with a remedy that cannot clear it. The remedy depends on chain
- * position: a fresh-HEAD HO (base_ref null) needs commit + restamp, because
- * the commit alone moves HEAD past its stamp (WK-0152 decision 4); a chained
- * HO carries no stamp, so a commit is enough.
+ * BASE_DRIFT with a remedy that cannot clear it. The remedy is the same in
+ * every chain position: commit, then call `dispatch` again — it always
+ * writes a brand-new handoff, freshly stamped at the new HEAD, in place of
+ * editing the old one.
  */
 async function checkUncommittedReadFirst(handoff: Handoff, repoRoot: string): Promise<DispatchResult<null>> {
   // A base_ref-tree entry is committed by construction; the working tree is not what the worker reads.
@@ -478,14 +478,11 @@ async function checkUncommittedReadFirst(handoff: Handoff, repoRoot: string): Pr
   if (uncommitted.length === 0) return ok(null);
 
   const where = nested ? ' (wiki/ paths in the wiki repo: `git -C wiki commit`)' : '';
-  const fresh = handoff.base_ref === null;
-  const remedy = fresh
-    ? `Commit them${where}, then run \`npm run dispatch -- restamp --handoff <path> --dir <repo>\` (or the MCP restamp tool), then re-dispatch. Both steps are needed: the commit moves HEAD past this HO's stamp, so a commit alone refuses BASE_DRIFT.`
-    : `Commit them${where}, then re-dispatch. A chained HO carries no base stamp, so no restamp is needed.`;
+  const remedy = `Commit them${where}, then call \`dispatch\` again; it writes a new handoff stamped at the new HEAD.`;
   return fail(
     'UNCOMMITTED_READ_FIRST',
     `Handoff ${handoff.id}: ${uncommitted.length} read_first input(s) are uncommitted: ${uncommitted.join(', ')}. ${remedy}`,
-    { uncommitted, remedy: fresh ? 'commit_then_restamp' : 'commit' },
+    { uncommitted, remedy: 'commit' },
   );
 }
 
@@ -833,7 +830,7 @@ export async function checkWorkItemExists(
 ): Promise<DispatchResult<null>> {
   if (handoff.mode !== 'implement') return ok(null);
 
-  const fix = 'Generate the handoff with create-handoff from a slice (wk + slice); the work item needs a "## Slices" table, and one row is enough.';
+  const fix = 'Generate the handoff with dispatch (wk and slice); the work item needs a "## Slices" table, and one row is enough.';
   const workItem = handoff.work_item;
   if (workItem === undefined || workItem.trim() === '') {
     return fail(
@@ -870,7 +867,7 @@ export async function checkWorkItemExists(
     return fail(
       'BAD_RECORD',
       `Handoff ${handoff.id} declares slice "${handoff.slice}" of ${workItem}, but ${wkRelativePath} has no such row in its "## Slices" table (${rows}). ` +
-        'Add the row to the work item, or generate the handoff with create-handoff from a row that exists.',
+        'Add the row to the work item, or generate the handoff with dispatch (wk and slice) from a row that exists.',
       { work_item: workItem, slice: handoff.slice },
     );
   }
@@ -899,8 +896,8 @@ export async function checkWorkItemChain(handoff: Handoff, repoRoot: string): Pr
       'SLICE_NOT_READY',
       `Handoff ${handoff.id} is built on ${declaredBaseRef ?? 'HEAD (no base_ref)'}, but ${handoff.work_item}'s chain now ends at ` +
         `${chainEnd ?? 'no unmerged delivery — this handoff must be built from HEAD'}. Delivering ${handoff.id} as it stands would ` +
-        `give ${handoff.work_item} a second chain end. Next step: create the handoff again with create-handoff ` +
-        `(a slice: wk + slice; a fix-up: the same call with base_ref the chain end and fixup_context).`,
+        `give ${handoff.work_item} a second chain end. Next step: call dispatch again ` +
+        `(a slice: wk and slice; a fix-up: wk, slice and fixup_context).`,
       { reason: 'not_on_chain_end', base_ref: declaredBaseRef, chain_end: chainEnd },
     );
   }
@@ -950,7 +947,7 @@ interface StampCheck {
 }
 
 async function checkStamp(handoff: Handoff, check: StampCheck): Promise<DispatchResult<null>> {
-  const fix = `run \`npm run dispatch -- restamp --handoff <path> --dir <repo>\` (or use the MCP restamp tool) to set ${check.field} to the current HEAD (${check.headCommand}; currently ${check.currentHead}), then re-dispatch.`;
+  const fix = `call \`dispatch\` again; it writes a new handoff stamped at the current HEAD (${check.headCommand}; currently ${check.currentHead}).`;
   const stamp = check.stamp;
 
   let valid = stamp !== undefined && FULL_SHA.test(stamp);
@@ -1009,7 +1006,7 @@ async function checkStamp(handoff: Handoff, check: StampCheck): Promise<Dispatch
       `Handoff ${handoff.id}: ${changed.length} declared file(s) changed since ${check.field} ${stamp}.`,
       `Changed: ${changed.join(', ')}`,
       commits.length > 0 ? `Commits:\n${commits.map((c) => `  ${c}`).join('\n')}` : 'Commits: none listed (uncommitted changes or rewritten history)',
-      `Re-read these changes against ${handoff.id}${workItem}. Fix whatever is stale and commit, then ${fix}`,
+      `Re-read these changes against ${handoff.id}${workItem}, then ${fix}`,
     ].join('\n'),
     { field: check.field, stamp, current: check.currentHead, changed, commits },
   );
@@ -1116,8 +1113,8 @@ export async function checkAdmission(handoff: Handoff, repoRoot: string): Promis
   if (!workItemChainCheck.ok) return workItemChainCheck;
 
   // A handoff built on a chain end (a non-empty base_ref naming a work_item — a chained implement
-  // handoff, a fix-up, or a code_review handoff derive-review writes) must still merge with HEAD: main
-  // can move between create-handoff and dispatch. A handoff with no base_ref, or no work_item, is not
+  // handoff, a fix-up, or a code_review handoff deriveReview writes) must still merge with HEAD: main
+  // can move between createHandoff and dispatch. A handoff with no base_ref, or no work_item, is not
   // a step of any chain and is not checked.
   if (handoff.base_ref !== null && handoff.base_ref !== '' && handoff.work_item !== undefined && handoff.work_item.trim() !== '') {
     const conflictCheck = await refuseConflictsWithHead(repoRoot, handoff.base_ref, `Handoff ${handoff.id}`);
@@ -1156,7 +1153,7 @@ export async function checkAdmission(handoff: Handoff, repoRoot: string): Promis
     return fail(
       'REVIEWED_SHA_MISMATCH',
       `Handoff ${handoff.id} was derived for ${handoff.reviewed_sha}, but ${handoff.base_ref ?? 'HEAD'} is at ${baseSha}. ` +
-        'Re-run derive-review for the current head and dispatch the new review.',
+        'Run dispatch with wk and mode: code_review again; it derives a new review and starts it.',
       { reviewed_sha: handoff.reviewed_sha, base_sha: baseSha },
     );
   }

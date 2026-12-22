@@ -63,7 +63,7 @@ const PATHS_MODULE_DIR = dirname(fileURLToPath(import.meta.url));
 /**
  * Resolve kb's own checkout root (the directory containing `contract/`), from this
  * module's own location (`packages/dispatch-core/src/paths.ts`). The three pre-existing
- * copies of this resolution (pipeline.ts, create-handoff.ts, capture.ts) each compute it
+ * copies of this resolution (pipeline.ts, createHandoff, capture.ts) each compute it
  * from their own `import.meta.url` and are unaffected by this helper.
  */
 export function getKbRoot(): string {

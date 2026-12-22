@@ -1,6 +1,6 @@
 /**
  * The reviews of a delivery chain, read from `wiki/handoffs/`: one lookup shared by
- * `merge-delivery` (judges every finished review's findings) and `derive-review` (reviews only
+ * `merge-delivery` (judges every finished review's findings) and `deriveReview` (reviews only
  * what no finished review has covered). Evidence is read from the response doc's
  * frontmatter, never re-parsed from its markdown.
  *

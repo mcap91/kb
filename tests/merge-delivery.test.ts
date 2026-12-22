@@ -1255,7 +1255,7 @@ describe('mergeDelivery (WK-0132 Slice 3)', () => {
     expect(result.error).toBe('ADMISSION_FAILED');
     expect(result.message).toContain('HO-0031 (no response doc)');
     expect(result.message).toContain('HO-0032 (empty report)');
-    expect(result.message).toContain('dispatch it, or run derive-review for HO-0030');
+    expect(result.message).toContain('run dispatch with wk and mode: code_review to derive a review');
     expect(await branchExists(repoDir, 'dispatch/HO-0030')).toBe(true);
   });
 
@@ -1805,7 +1805,7 @@ describe('mergeDelivery over a fix-up chain', () => {
       expect(result.message).toContain(handSha);
       expect(result.message).toContain('hand edit outside dispatch');
       expect(result.message).toContain(shaA);
-      expect(result.message).toContain('derive-review');
+      expect(result.message).toContain('dispatch with wk and mode: code_review');
     }
     expect(await headSha(repoDir)).toBe(before);
     expect(await branchExists(repoDir, 'dispatch/HO-0002')).toBe(true);
@@ -1827,7 +1827,7 @@ describe('mergeDelivery over a fix-up chain', () => {
     expect(result.message).toContain(handSha);
     expect(result.message).toContain('salvage: HO-0001 RUN-abc');
     expect(result.message).toContain(shaA);
-    expect(result.message).toContain('derive-review');
+    expect(result.message).toContain('dispatch with wk and mode: code_review');
     expect(await headSha(repoDir)).toBe(before);
     expect(await branchExists(repoDir, 'dispatch/HO-0002')).toBe(true);
   });
@@ -1905,7 +1905,7 @@ describe('mergeDelivery over a fix-up chain', () => {
       expect(result.message).toContain(sliceSha);
       expect(result.message).toContain('HO-0002');
       expect(result.message).toContain('HO-0003');
-      expect(result.message).toContain('derive-review');
+      expect(result.message).toContain('dispatch with wk and mode: code_review');
     }
     expect(await headSha(repoDir)).toBe(before);
     expect(await branchExists(repoDir, 'dispatch/HO-0002')).toBe(true);

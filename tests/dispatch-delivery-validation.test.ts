@@ -373,9 +373,8 @@ describe('host validation at delivery (mocked spawnIsolated)', () => {
     expect(doc).toContain('Host validation: fail (pytest: timed out at 900 s).');
     expect(doc).toContain("pytest's host load average (1 min) was 3.42 across 8 CPUs when it ended.");
     expect(doc).toContain('A timeout is not a test failure and needs no fix-up.');
-    expect(doc).toContain('derive-review');
+    expect(doc).toContain('dispatch');
     expect(doc).toContain('merge-delivery');
-    expect(doc).toContain('create-handoff');
     expect(doc).toContain('timeout_ms in wiki/.dispatch/validation.json');
     expect(doc).not.toContain('introduced the failure');
     expect(doc).not.toContain('on the base commit');

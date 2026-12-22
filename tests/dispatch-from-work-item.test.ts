@@ -16,6 +16,7 @@ import { bootstrap } from '@kb/wiki-core';
 import { dispatch, type DispatchBackgroundOpts, type DispatchBackgroundResult } from '../packages/dispatch-core/src/dispatch-background.js';
 import { createHandoff } from '../packages/dispatch-core/src/create-handoff.js';
 import { deriveReview } from '../packages/dispatch-core/src/derive-review.js';
+import { parseHandoff } from '../packages/dispatch-core/src/ho.js';
 import { MAX_FIXUPS_PER_CHAIN } from '../packages/dispatch-core/src/work-item-chain.js';
 import type { DispatchResult } from '../packages/dispatch-core/src/errors.js';
 import { writeSliceWorkItem } from './helpers/slice-fixture.js';
@@ -125,7 +126,7 @@ function reviewIdFromRelativePath(relativePath: string): string {
   return match[0];
 }
 
-/** Raw frontmatter scalar/array readers — `parseHandoff` (ho.ts) does not parse `subject`/`allowed_agents` at all (authoring-only fields). */
+/** Raw frontmatter scalar/array readers, for fields `parseHandoff` (ho.ts) does not read into its typed result. */
 function frontmatterScalar(content: string, field: string): string | null {
   return new RegExp(`^${field}: "((?:[^"\\\\]|\\\\.)*)"$`, 'm').exec(content)?.[1]?.replace(/\\"/g, '"') ?? null;
 }
@@ -215,21 +216,33 @@ describe('dispatch (wk form)', () => {
     expect(files).toEqual(['HO-0001.md']);
 
     const written = await readFile(join(repo, 'wiki', 'handoffs', 'HO-0001.md'), 'utf-8');
-    expect(frontmatterScalar(written, 'subject')).toBe('One-row direct build');
-    expect(frontmatterList(written, 'allowed_agents')).toEqual(['claude-sonnet-5']);
 
-    // Equal to what createHandoff itself writes for the row with the same subject/allowed_agents.
+    // Equal to what createHandoff itself writes for the row.
     const direct = await createHandoff({
       dir: repo,
       wk: WK_ID,
       slice: 's1',
-      subject: 'One-row direct build',
-      allowed_agents: ['claude-sonnet-5'],
     });
     expect(direct.ok).toBe(true);
     if (!direct.ok) return;
     const directContent = await readFile(direct.data.handoffPath, 'utf-8');
     expect(normalizeHandoff(written)).toBe(normalizeHandoff(directContent));
+  });
+
+  it('the written handoff has no subject, allowed_agents, depends_on, area or initiative key', async () => {
+    await bootstrapRepo(repo);
+    await writeSliceWorkItem(repo, WK_ID, { title: 'One-row direct build' });
+    await commitAll(repo);
+
+    const { launch } = mockLaunch();
+    const result = await dispatch({ dir: repo, wk: WK_ID, model: 'claude-sonnet-5', launch });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    const written = await readFile(join(repo, 'wiki', 'handoffs', 'HO-0001.md'), 'utf-8');
+    for (const field of ['subject', 'allowed_agents', 'depends_on', 'area', 'initiative']) {
+      expect(new RegExp(`^${field}:`, 'm').test(written)).toBe(false);
+    }
   });
 
   it('the slice form with vars writes them into the handoff', async () => {
@@ -359,7 +372,7 @@ describe('dispatch (wk form)', () => {
 });
 
 describe('dispatch (wk + fixup_context form)', () => {
-  it('on a chain of one delivered slice, writes the same handoff createHandoff would write with the chain end as base_ref, starts one run, and returns handoffRelativePath and writeScope', async () => {
+  it('on a chain of one delivered slice, writes a handoff whose base_ref is the chain end, starts one run, and returns handoffRelativePath and writeScope', async () => {
     await bootstrapRepo(repo);
     await writeSliceWorkItem(repo, WK_ID, { title: 'One-row direct build' });
     await commitAll(repo);
@@ -379,20 +392,78 @@ describe('dispatch (wk + fixup_context form)', () => {
     expect(result.data.writeScope).toEqual(['src/a.ts']);
 
     const written = await readFile(join(repo, 'wiki', 'handoffs', 'HO-0002.md'), 'utf-8');
+    expect(frontmatterScalar(written, 'base_ref')).toBe(head.branch);
 
     const direct = await createHandoff({
       dir: repo,
       wk: WK_ID,
       slice: 's1',
-      subject: 'One-row direct build',
-      allowed_agents: ['claude-sonnet-5'],
-      base_ref: head.branch,
       fixup_context: 'F1: fix it',
     });
     expect(direct.ok).toBe(true);
     if (!direct.ok) return;
     const directContent = await readFile(direct.data.handoffPath, 'utf-8');
     expect(normalizeHandoff(written)).toBe(normalizeHandoff(directContent));
+  });
+
+  /** Authors the chain end a fix-up repairs, with the given grants, and cuts its unmerged dispatch/ branch. */
+  async function authorChainEnd(grants: {
+    credentials?: string[];
+    vars?: string[];
+    data_mounts?: string[];
+    timeout_secs?: number;
+  }): Promise<string> {
+    const original = await createHandoff({ dir: repo, wk: WK_ID, slice: 's1', ...grants });
+    if (!original.ok) throw new Error(original.message);
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-m', 'original handoff');
+    const originalBranch = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: repo }).toString().trim();
+    const hoId = original.data.handoffId;
+    git(repo, 'checkout', '-b', `dispatch/${hoId}`);
+    await writeFile(join(repo, `${hoId}.delivered`), 'delivered\n');
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-m', `dispatch: ${hoId}`);
+    git(repo, 'checkout', originalBranch);
+    return hoId;
+  }
+
+  it("with no grant given, copies credentials, vars, data_mounts and timeout_secs from the chain end's handoff", async () => {
+    await bootstrapRepo(repo);
+    await writeSliceWorkItem(repo, WK_ID, { title: 'One-row direct build' });
+    await commitAll(repo);
+
+    await authorChainEnd({
+      credentials: ['cred-a'], vars: ['KEY=value'], data_mounts: ['data/one'], timeout_secs: 900,
+    });
+
+    const { launch } = mockLaunch();
+    const result = await dispatch({ dir: repo, wk: WK_ID, fixup_context: 'F1: fix it', launch });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const parsed = await parseHandoff(join(repo, result.data.handoffRelativePath));
+    if (!parsed.ok) throw new Error(parsed.message);
+    expect(parsed.data).toMatchObject({
+      credentials: ['cred-a'],
+      vars: ['KEY=value'],
+      data_mounts: ['data/one'],
+      timeout_secs: 900,
+    });
+  });
+
+  it("with credentials: [] given, its credentials is empty", async () => {
+    await bootstrapRepo(repo);
+    await writeSliceWorkItem(repo, WK_ID, { title: 'One-row direct build' });
+    await commitAll(repo);
+
+    await authorChainEnd({ credentials: ['cred-a'] });
+
+    const { launch } = mockLaunch();
+    const result = await dispatch({ dir: repo, wk: WK_ID, fixup_context: 'F1: fix it', credentials: [], launch });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const parsed = await parseHandoff(join(repo, result.data.handoffRelativePath));
+    if (!parsed.ok) throw new Error(parsed.message);
+    expect(parsed.data.credentials).toEqual([]);
   });
 
   it('a chain that already holds three fix-ups is refused FIXUP_LIMIT, and wiki/handoffs/ holds no new file', async () => {
@@ -698,15 +769,11 @@ describe('dispatch (job form)', () => {
     expect(files).toEqual(['HO-0001.md']);
 
     const written = await readFile(join(repo, 'wiki', 'handoffs', 'HO-0001.md'), 'utf-8');
-    expect(frontmatterScalar(written, 'subject')).toBe('Investigate the flaky suite');
-    expect(frontmatterList(written, 'allowed_agents')).toEqual(['*']);
 
     const direct = await createHandoff({
       dir: repo,
       mode: 'research',
       title: 'Investigate the flaky suite',
-      subject: 'Investigate the flaky suite',
-      allowed_agents: ['*'],
       acceptance: ['The root cause is named'],
       validation: ['npm test'],
     });

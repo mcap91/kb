@@ -178,13 +178,7 @@ export interface ReviewResult {
 export interface CreateHandoffOpts {
   dir: string;
   title: string;
-  subject: string;
-  allowed_agents: string[];
   mode: V2HandoffMode;
-  status?: HandoffStatus;
-  depends_on?: string[];
-  area?: string;
-  initiative?: string;
   work_item?: string;
   write_scope?: string[];
   read_first?: string[];
@@ -210,13 +204,17 @@ export interface CreateHandoffOpts {
 }
 
 /**
- * What `createHandoff` accepts: `wk` + `slice` with the title, write_scope,
- * read_first, objective, acceptance and validation derived from the WK's
- * `## Slices` row and body (objective and acceptance bounded to the slice), or
- * explicit options for every mode but implement. `mode` defaults to implement
- * on the slice path.
+ * What `createHandoff` accepts — exactly what the three `dispatch` forms pass it: `dir`,
+ * `wk`, `slice`, `fixup_context`, the grants (`credentials`, `web`, `runtime_envs`,
+ * `data_mounts`, `export_mounts`), `timeout_secs`, `vars`, and, for a job (no `wk`),
+ * `title`, `mode`, `acceptance`, `validation`, `work_item` and the text fields
+ * (`objective`, `context`, `constraints`, `expected_output`, `read_first`). `write_scope`,
+ * `base_ref`, `reviewed_run` and `reviewed_sha` sit on `CreateHandoffOpts` only:
+ * `createHandoff` derives `write_scope` from the slice row and `base_ref` from the chain
+ * end it finds itself; `reviewed_run`/`reviewed_sha` are set only by `deriveReview`, which
+ * calls `renderHandoff` directly. `mode` defaults to implement on the slice path.
  */
-export type CreateHandoffInput = Omit<CreateHandoffOpts, 'title' | 'mode' | 'acceptance' | 'validation' | 'slice'> &
+export type CreateHandoffInput = Omit<CreateHandoffOpts, 'title' | 'mode' | 'acceptance' | 'validation' | 'slice' | 'write_scope' | 'base_ref' | 'reviewed_run' | 'reviewed_sha'> &
   Partial<Pick<CreateHandoffOpts, 'title' | 'mode' | 'acceptance' | 'validation'>> & {
     wk?: string;
     slice?: string;

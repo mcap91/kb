@@ -1,10 +1,10 @@
 /**
  * A work item's unmerged dispatch chain: the commits the chain walk sees, which of the
  * work item's slice rows they deliver, and the branch that holds every other unmerged
- * branch of the same work item. Moved out of derive-review.ts (whose chain-walk and
- * delivered-run lookups this module also carries) so create-handoff.ts can find a work
- * item's chain head without importing derive-review.ts, which itself imports
- * create-handoff.ts.
+ * branch of the same work item. Moved out of deriveReview (whose chain-walk and
+ * delivered-run lookups this module also carries) so createHandoff can find a work
+ * item's chain head without importing deriveReview, which itself imports
+ * createHandoff.
  */
 import { execFile as execFileCb } from 'node:child_process';
 import { readFile, readdir } from 'node:fs/promises';
@@ -98,7 +98,7 @@ export async function refuseConflictsWithHead(dir: string, branch: string, label
       `${trial.data.conflicts.join(', ')}. The chain cannot reach HEAD through merge-delivery as it stands, ` +
       'and a fix-up does not clear a conflict. Next step: stop and report to the operator. The way out through ' +
       'tools: give the chain up with abandon-delivery, from its end, one end at a time, then build its slices ' +
-      'again from HEAD with create-handoff.',
+      'again from HEAD with dispatch.',
     { reason: 'conflicts_with_head', base_ref: branch, conflicts: trial.data.conflicts },
   );
 }

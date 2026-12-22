@@ -409,7 +409,7 @@ async function checkCommitsAfterReview(
   const moved = (detail: string): DispatchResult<null> =>
     fail(
       'ADMISSION_FAILED',
-      `dispatch/${handoffId} is at ${branchSha}, but review ${review.id} was derived for ${review.sha} — the branch moved after the review was derived: ${detail}. Run derive-review for ${handoffId} and review the new head; an override cannot merge an unreviewed head.`,
+      `dispatch/${handoffId} is at ${branchSha}, but review ${review.id} was derived for ${review.sha} — the branch moved after the review was derived: ${detail}. Run dispatch with wk and mode: code_review again to derive a fresh review of the new head; an override cannot merge an unreviewed head.`,
       { branchSha, reviewedSha: review.sha },
     );
   if (review.sha === branchSha) return ok(null);
@@ -438,7 +438,7 @@ async function checkCommitsAfterReview(
 /**
  * Only a fix-up may follow the governing review: every chain member whose commit comes after
  * `review.sha` (neither `review.sha` itself nor an ancestor of it) must carry a non-blank
- * `fixup_context` — `create-handoff` writes that field only for a fix-up. `membersNewestFirst` is
+ * `fixup_context` — `createHandoff` writes that field only for a fix-up. `membersNewestFirst` is
  * `walkChain`'s order, so the first offender named is the newest one. A new slice after the review
  * refuses; a review derived for the head handoff sits at the head and becomes the governing review,
  * which clears the refusal, so the message names that as the next step. No override applies.
@@ -465,7 +465,7 @@ async function checkMembersAfterReviewAreFixups(
     if ((member.handoff.fixup_context ?? '').trim() !== '') continue;
     return fail(
       'ADMISSION_FAILED',
-      `${member.commitSha} (${member.hoId}) is a new slice, not a fix-up — it carries no fixup_context, so review ${review.id} (reviewed_sha ${review.sha}) never saw this delivery. Run derive-review for ${handoffId} and dispatch the review — a review derived for the head handoff becomes the governing review. An override cannot merge it.`,
+      `${member.commitSha} (${member.hoId}) is a new slice, not a fix-up — it carries no fixup_context, so review ${review.id} (reviewed_sha ${review.sha}) never saw this delivery. Run dispatch with wk and mode: code_review again — it derives a review of the head handoff, which becomes the governing review. An override cannot merge it.`,
       { commitSha: member.commitSha, hoId: member.hoId, reviewId: review.id, reviewedSha: review.sha },
     );
   }
@@ -591,15 +591,15 @@ async function checkValidationEvidence(
   const unbound = (runId: string | null, problem: string): DispatchResult<ValidationGate> =>
     ok({ sha: branchSha, evidence: null, reviewedRun: runId, problems: [problem], code: 'ADMISSION_FAILED' });
   if (review.run === undefined) {
-    return unbound(null, `review ${review.id} carries no reviewed_run stamp, so no host validation evidence is bound to it (derive the review with derive-review)`);
+    return unbound(null, `review ${review.id} carries no reviewed_run stamp, so no host validation evidence is bound to it (derive the review with dispatch, mode: code_review)`);
   }
   if (review.sha === undefined) {
-    return unbound(review.run, `review ${review.id} carries no reviewed_sha stamp, so it is not bound to a delivery commit (derive the review with derive-review)`);
+    return unbound(review.run, `review ${review.id} carries no reviewed_sha stamp, so it is not bound to a delivery commit (derive the review with dispatch, mode: code_review)`);
   }
 
   const runId = await latestDeliveredRun(dir, handoffId);
   if (runId === undefined) {
-    return unbound(null, `${handoffId} has no delivered run to hold host validation evidence (dispatch it)`);
+    return unbound(null, `${handoffId} has no delivered run to hold host validation evidence (build it with dispatch first)`);
   }
   const registry = await loadValidationRegistry(dir);
   if (!registry.ok) return registry;
@@ -1282,7 +1282,7 @@ export async function mergeDelivery(opts: MergeDeliveryOpts): Promise<DispatchRe
     if (salvageBranches.length > 0) {
       return fail(
         'BAD_RECORD',
-        `Branch ${branchName} does not exist, but salvage branch(es) ${salvageBranches.join(', ')} do. A salvage branch never merges; re-dispatch the handoff.`,
+        `Branch ${branchName} does not exist, but salvage branch(es) ${salvageBranches.join(', ')} do. A salvage branch never merges; call dispatch again to build this work item's slice.`,
       );
     }
     return fail('BAD_RECORD', `Branch ${branchName} does not exist`);
@@ -1309,7 +1309,7 @@ export async function mergeDelivery(opts: MergeDeliveryOpts): Promise<DispatchRe
     const unfinished = chainReviews.map((r) => `${r.handoff.id} (${r.state})`).join(', ');
     return fail(
       'ADMISSION_FAILED',
-      `No finished code_review of ${[...chainBranches].join(' or ')}: ${unfinished}. Next step: dispatch it, or run derive-review for ${handoff_id} to derive a review.`,
+      `No finished code_review of ${[...chainBranches].join(' or ')}: ${unfinished}. Next step: run dispatch with wk and mode: code_review to derive a review and start it.`,
     );
   }
   const reviewId = reviewHandoff.id;
@@ -1347,7 +1347,7 @@ export async function mergeDelivery(opts: MergeDeliveryOpts): Promise<DispatchRe
       'SLICES_UNDELIVERED',
       `${stillUndelivered
         .map((entry) => `${entry.work_item} has slice row(s) not yet delivered: ${entry.undelivered.join(', ')}`)
-        .join('; ')}. A chain merges once with every slice of its work item in it. Next step: build the row with create-handoff. A row that will not be built is an operator decision: stop and report.`,
+        .join('; ')}. A chain merges once with every slice of its work item in it. Next step: build the row with dispatch (wk and slice). A row that will not be built is an operator decision: stop and report.`,
       undelivered.data,
     );
   }

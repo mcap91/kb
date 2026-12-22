@@ -107,7 +107,7 @@ function parseScalar(raw: string): unknown {
 class FieldError extends Error {}
 
 /**
- * `fixup_context` is the one multi-line field: `create-handoff` writes it as a
+ * `fixup_context` is the one multi-line field: `createHandoff` writes it as a
  * JSON string on one line, so a double-quoted value is decoded with JSON.parse.
  * Unquoted and single-quoted values keep the plain scalar reading.
  */

@@ -7,7 +7,7 @@
  * is a fixed host-evidence sentence (never the implement's validation text);
  * `read_first` is the implement's list plus `AGENTS.md`, filtered through
  * admission's shared existence predicate against the delivery branch tree;
- * `initiative`/`area`/`work_item` are copied; `runtime_envs`/`web`/
+ * `work_item` is copied; `runtime_envs`/`web`/
  * `export_mounts` are set by the review mode, never copied, with the
  * implement's `export_mounts` appended to `data_mounts` read-only. WK-0270
  * Slice 2: the chain is `HEAD..dispatch/<id>` in the mother checkout (real
@@ -66,8 +66,6 @@ function baseImplementOpts(overrides: Partial<CreateHandoffOpts> = {}): CreateHa
   return {
     dir: '',
     title: 'Add a slugify utility',
-    subject: 'kb:dispatch',
-    allowed_agents: ['claude'],
     mode: 'implement',
     work_item: 'WK-0132',
     write_scope: ['src/slugify.ts', 'test/slugify.test.ts'],
@@ -118,7 +116,7 @@ async function createFixtureHandoff(opts: CreateHandoffOpts) {
   if (opts.mode !== 'implement') return createHandoff(opts);
   await authorWorkItem(opts);
   const rest = Object.fromEntries(Object.entries(opts).filter(([field]) => !DERIVED_FIELDS.has(field)));
-  return createHandoff({ ...rest, dir: opts.dir, subject: opts.subject, allowed_agents: opts.allowed_agents, wk: opts.work_item, slice: SLICE_ID });
+  return createHandoff({ ...rest, dir: opts.dir, wk: opts.work_item, slice: SLICE_ID });
 }
 
 async function deliverImplementHo(tempDir: string) {
@@ -268,8 +266,8 @@ describe('deriveReview — WK-0132 Slice 2', () => {
       expect(content).toContain('Range under review:');
     });
 
-    it('copies initiative, area and work_item from the implement HO', async () => {
-      const created = await createFixtureHandoff(baseImplementOpts({ dir: tempDir, area: 'dispatch', initiative: 'IN-0007' }));
+    it('copies work_item from the implement HO', async () => {
+      const created = await createFixtureHandoff(baseImplementOpts({ dir: tempDir }));
       if (!created.ok) throw new Error(created.message);
       await writeResponseDoc(tempDir, created.data.handoffId);
       await markDelivered(tempDir, created.data.handoffId);
@@ -281,8 +279,6 @@ describe('deriveReview — WK-0132 Slice 2', () => {
       const parsed = await parseHandoff(result.data.reviewPath);
       expect(parsed.ok).toBe(true);
       if (!parsed.ok) return;
-      expect(parsed.data.area).toBe('dispatch');
-      expect(parsed.data.initiative).toBe('IN-0007');
       expect(parsed.data.work_item).toBe('WK-0132');
     });
 
@@ -1021,7 +1017,7 @@ describe('deriveReview — WK-0132 Slice 2', () => {
       expect(result.ok).toBe(false);
       if (result.ok) return;
       expect(result.error).toBe('BAD_RECORD');
-      expect(result.message).toContain('mode=implement');
+      expect(result.message).toContain('is mode=code_review');
     });
   });
 

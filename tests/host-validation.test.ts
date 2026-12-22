@@ -1353,8 +1353,6 @@ describe.skipIf(!BWRAP_FUNCTIONAL)('derive-review -> merge-delivery with a real 
   it('derives a review carrying the failing tail, then gates the merge on it', async () => {
     const implement = await createHandoff({
       dir: repo,
-      subject: 'kb:dispatch',
-      allowed_agents: ['claude'],
       wk: 'WK-9294',
       slice: SLICE_ID,
     });

@@ -209,7 +209,7 @@ export const SALVAGE_BUDGET_MS = 2 * WORKER_KILL_GRACE_MS + 2 * DELIVERY_STEP_TI
  * WK-0125/DEC-0037: kb-owned location of the `kb-dispatch-recovery.v1` JSON
  * Schema (DEC-0009 carve-out — kb authors this format, so this is a
  * repo-root-relative lookup, not an external-shape assumption). Mirrors
- * create-handoff.ts's own `KB_ROOT` resolution (that file lives at the same
+ * createHandoff's own `KB_ROOT` resolution (that file lives at the same
  * `packages/dispatch-core/src/` depth, so the same three-levels-up walk
  * lands on the kb repo root whether running from `src/` or the compiled
  * `dist/`). Deliberately always the RUNNING kb checkout's own contract/ dir
@@ -1081,7 +1081,7 @@ function shortSha(sha: string): string {
  * first branch in that order whose commit has exactly one parent equal to
  * `baseSha` (`git rev-list --parents -n 1 <commit>` prints exactly two
  * hashes, the second one the parent). A branch parented on a different base
- * (main moved, the handoff was restamped, or it chains on a different
+ * (main moved, a fresh handoff was dispatched for the same slice, or it chains on a different
  * `base_ref`) is skipped, not refused, and recorded in `skipped` — a `null`
  * match means no matching salvage was found and the run
  * simply starts from its base, or falls through to the cross-handoff lookup

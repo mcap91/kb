@@ -1,6 +1,6 @@
 /**
  * WK-0152: single source for "where does wiki/ live, and at which commit".
- * Reuses jail.ts's classifyWikiShape (DEC-0008 D19). Callers: create-handoff
+ * Reuses jail.ts's classifyWikiShape (DEC-0008 D19). Callers: createHandoff
  * (stamps base_wiki_sha), admission (base-drift gate), pipeline (wiki_commit
  * provenance, WK-0135). nested-private always means wiki/ is its own git repo
  * (operator ruling 2026-09-26) — a failed lookup there fails loud.

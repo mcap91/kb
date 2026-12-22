@@ -493,7 +493,7 @@ export interface DispatchCallOpts {
   read_first?: string[];
   /** With a job mode: the work item the job is linked to, if any — a job names it this way, never with `wk`. Refused on every other form. */
   work_item?: string;
-  /** Model alias from the registry. With wk or a job mode, also names the written handoff's `allowed_agents` (`['*']` when omitted). */
+  /** Model alias from the registry. Picks the model the run uses; it is no longer written into the handoff. */
   model?: string;
   backend?: string;
   effort?: string;
@@ -533,19 +533,18 @@ export interface DispatchOutcome extends DispatchBackgroundResult {
 }
 
 /**
- * Resolves the row the `wk` form builds or fixes up, and its title (`createHandoff`
- * needs it for `subject`, which it does not derive on its own). Mirrors
- * `createHandoff`'s own `wiki/issues/<wk>.md` read and `readSlices` call so
+ * Resolves the slice id the `wk` form builds or fixes up, when the caller gives none.
+ * Mirrors `createHandoff`'s own `wiki/issues/<wk>.md` read and `readSlices` call so
  * a missing file or a missing table refuses the same way `createHandoff` does.
- * With `slice` given, a row that does not match it is NOT refused here — the
- * placeholder title is dropped on the floor once `createHandoff`'s own
- * `resolveSliceOpts` gives the authoritative "no such slice" refusal.
+ * With `slice` given, a row that does not match it is NOT refused here —
+ * `createHandoff`'s own `resolveSliceOpts` gives the authoritative "no such slice"
+ * refusal.
  */
-async function resolveWorkItemSliceRow(
+async function resolveWorkItemSlice(
   targetDir: string,
   wk: string,
   slice: string | undefined,
-): Promise<DispatchResult<{ slice: string; title: string }>> {
+): Promise<DispatchResult<string>> {
   const wkRelativePath = `wiki/issues/${wk}.md`;
   let wkText: string;
   try {
@@ -563,10 +562,7 @@ async function resolveWorkItemSliceRow(
     );
   }
 
-  if (slice !== undefined) {
-    const row = slices.data.find((candidate) => candidate.id === slice);
-    return ok({ slice, title: row?.title ?? slice });
-  }
+  if (slice !== undefined) return ok(slice);
 
   if (slices.data.length > 1) {
     return fail(
@@ -575,8 +571,7 @@ async function resolveWorkItemSliceRow(
     );
   }
 
-  const [only] = slices.data;
-  return ok({ slice: only.id, title: only.title });
+  return ok(slices.data[0]!.id);
 }
 
 /**
@@ -590,7 +585,7 @@ async function resolveWorkItemSliceRow(
  * No chain end at all (`findWorkItemChainHead` gives `null`) is refused `BAD_RECORD`, naming `wk`
  * and saying it has nothing unmerged to review; two chain ends come back as `findWorkItemChainHead`'s
  * own `SLICE_NOT_READY`/`two_chain_heads` refusal, unchanged. A refusal from the launch step removes
- * the review handoff `deriveReview` wrote; its id is not reused.
+ * the review handoff `deriveReview` wrote; `allocate` can hand its id out again.
  */
 async function dispatchCodeReview(opts: DispatchCallOpts): Promise<DispatchResult<DispatchOutcome>> {
   if (opts.wk === undefined) {
@@ -653,10 +648,10 @@ async function dispatchCodeReview(opts: DispatchCallOpts): Promise<DispatchResul
 
 /**
  * The job form (`mode` of `redteam`, `research` or `explore_code`): writes the handoff
- * `createHandoff` writes for the same explicit fields (`subject` the `title`,
- * `allowed_agents` the named `model` or `['*']`), then starts it the same way the `wk` form
- * does for the handoff it writes. A job names no work item of its own through `wk`: it
- * is linked to one, if any, only through `work_item`.
+ * `createHandoff` writes for the same explicit fields, then starts it the same way the
+ * `wk` form does for the handoff it writes. A job names no work item of its own through
+ * `wk`: it is linked to one, if any, only through `work_item`. `model` picks which model
+ * the run uses; it is no longer written into the handoff.
  *
  * `JOB_FORM_MIX_FIELDS` (`wk`, `slice`, `fixup_context`) given with a job mode is
  * refused `INVALID_HANDOFF`, naming every one given — a job never names a slice or a fix-up.
@@ -680,8 +675,6 @@ async function dispatchJob(opts: DispatchCallOpts & { mode: JobMode }): Promise<
     dir: opts.dir,
     title: opts.title,
     mode: opts.mode,
-    subject: opts.title ?? '',
-    allowed_agents: opts.model ? [opts.model] : ['*'],
     acceptance: opts.acceptance,
     validation: opts.validation,
     work_item: opts.work_item,
@@ -736,18 +729,17 @@ async function dispatchJob(opts: DispatchCallOpts & { mode: JobMode }): Promise<
  * are refused inside `dispatchCodeReview` (`REVIEW_FORM_FORBIDDEN_FIELDS` already carries them).
  *
  * For the `wk` form, every refusal `createHandoff` gives for the row (or, for a fix-up,
- * for the fix-up) is given here too, with the same code. The fix-up form finds the work
- * item's chain end itself (`findWorkItemChainHead`) and passes it to `createHandoff` as
- * `base_ref` — the one fix-up check this function owns, because there is no chain end to
- * pass when there is none: that case is refused `INVALID_HANDOFF` here, the same message
- * `createHandoff` gives for it. A blank `fixup_context` is refused `MISSING_FIELD`, naming
- * the input, before any chain lookup. Every other fix-up refusal (`FIXUP_LIMIT`,
- * `SLICE_NOT_READY` — `conflicts_with_head`, `two_chain_heads` — and the rest) comes from
- * `createHandoff` itself, reached with `base_ref` already set.
+ * for the fix-up) is given here too, with the same code — including the "no unmerged
+ * delivery" refusal for a fix-up with no chain end to build on. This function keeps no
+ * chain-end lookup of its own: `createHandoff` (`resolveSliceOpts`) finds the chain end
+ * itself and is the only place that does. A blank `fixup_context` is refused
+ * `MISSING_FIELD`, naming the input, before the call. Every other fix-up refusal
+ * (`FIXUP_LIMIT`, `SLICE_NOT_READY` — `conflicts_with_head`, `two_chain_heads` — and the
+ * rest) comes from `createHandoff` itself.
  *
  * No refused call leaves a handoff file behind: a refusal from the launch step (an unknown
  * model, an active run, admission) removes the file the earlier `createHandoff` call wrote;
- * the handoff id it used is not reused, which is acceptable.
+ * `allocate` can hand the handoff id it used out again.
  */
 export async function dispatch(opts: DispatchCallOpts): Promise<DispatchResult<DispatchOutcome>> {
   if (isJobMode(opts.mode)) {
@@ -789,36 +781,17 @@ export async function dispatch(opts: DispatchCallOpts): Promise<DispatchResult<D
 
   const targetDir = resolve(opts.dir);
 
-  const row = await resolveWorkItemSliceRow(targetDir, opts.wk, opts.slice);
-  if (!row.ok) return row;
+  const sliceId = await resolveWorkItemSlice(targetDir, opts.wk, opts.slice);
+  if (!sliceId.ok) return sliceId;
 
   if (fixupGiven && opts.fixup_context!.trim() === '') {
     return fail('MISSING_FIELD', 'fixup_context must not be blank.');
   }
 
-  let baseRef: string | undefined;
-  if (fixupGiven) {
-    const head = await findWorkItemChainHead(targetDir, opts.wk);
-    if (!head.ok) return head;
-    if (head.data === null) {
-      return fail(
-        'INVALID_HANDOFF',
-        `A fix-up repairs the last unmerged delivery of ${opts.wk}, and it has none. Next step: stop and report ` +
-          '(a change to merged work is an operator decision).',
-      );
-    }
-    baseRef = `dispatch/${head.data.hoId}`;
-  }
-
-  const allowedAgents = opts.model ? [opts.model] : ['*'];
-
   const created = await createHandoff({
     dir: opts.dir,
     wk: opts.wk,
-    slice: row.data.slice,
-    subject: row.data.title,
-    allowed_agents: allowedAgents,
-    base_ref: baseRef,
+    slice: sliceId.data,
     fixup_context: opts.fixup_context,
     credentials: opts.credentials,
     web: opts.web,

@@ -343,7 +343,7 @@ const RESUMED_WORK_TEXT =
   'working tree: `git status` lists them, and `git diff` shows the edits to tracked files. Check ' +
   'them against the task, keep what is right, fix what is not, and finish the task.';
 
-/** Heading of the findings section an implement fix-up prompt renders; create-handoff's generated objective names it. */
+/** Heading of the findings section an implement fix-up prompt renders; createHandoff's generated objective names it. */
 export const FIXUP_FINDINGS_HEADING = '### Findings to fix (the task of this handoff)';
 
 export async function assemblePrompt(

@@ -15,7 +15,7 @@ import { checkWriteScopeEntryKind } from './write-scope-chain.js';
 import { parseHandoff } from './ho.js';
 import { allFailedStepsTimedOut, evidenceForDelivery, readValidationEvidence, validationEvidencePath, type ValidationEvidence } from './host-validation.js';
 import { loadValidationRegistry } from './repo-config.js';
-import { findWorkItemChainHead, latestDeliveredRun, mergedSliceDeliveries, refuseConflictsWithHead, sliceChainState, walkChain, MAX_FIXUPS_PER_CHAIN } from './work-item-chain.js';
+import { findWorkItemChainHead, latestDeliveredRun, mergedSliceDeliveries, refuseConflictsWithHead, sliceChainState, walkChain, MAX_FIXUPS_PER_CHAIN, type WorkItemChainHead } from './work-item-chain.js';
 import { probeWikiSource } from './wiki-source.js';
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
@@ -27,9 +27,6 @@ export const FIXUP_AUTHORING_RULES =
   'State each fix as a property of the whole branch with the command that proves it. ' +
   'Restate every standing property of the tests the fix-up touches. ' +
   'Each fix adds a test that fails before the fix and passes after it.';
-
-/** A fix-up's `base_ref` must name the handoff it repairs: `dispatch/<HO-id>`. */
-export const FIXUP_BASE_REF = /^dispatch\/(HO-\d{4,})$/;
 
 /** The seven fields a fix-up copies from the handoff `base_ref` names, when the caller omits them. */
 type GrantField = 'runtime_envs' | 'vars' | 'data_mounts' | 'export_mounts' | 'credentials' | 'web' | 'timeout_secs';
@@ -117,16 +114,10 @@ export function renderHandoff(id: string, opts: CreateHandoffOpts, stamps: Hando
     'schema_version: 1',
     `id: ${quote(id)}`,
     `title: ${quote(opts.title)}`,
-    `subject: ${quote(opts.subject)}`,
-    'allowed_agents:',
-    ...opts.allowed_agents.map((agent) => `  - ${agent}`),
     `mode: ${opts.mode}`,
-    `status: ${opts.status ?? 'draft'}`,
+    'status: draft',
     `created: ${quote(now)}`,
     `updated: ${quote(now)}`,
-    ...listField('depends_on', opts.depends_on ?? []),
-    scalarField('area', opts.area),
-    scalarField('initiative', opts.initiative),
     scalarField('work_item', opts.work_item),
     ...(opts.slice ? [scalarField('slice', opts.slice)] : []),
     ...(opts.timeout_secs !== undefined ? [`timeout_secs: ${opts.timeout_secs}`] : []),
@@ -256,7 +247,7 @@ const FIXUP_TASK_LABEL = 'Slice text, the standing spec and not a to-do list:';
 const FIXUP_ACCEPTANCE_ITEM =
   'Each finding in the findings section is fixed, with a test that fails before the fix and passes after it';
 
-const SLICE_DERIVED_FIELDS = ['write_scope', 'read_first', 'objective', 'acceptance', 'validation'] as const;
+const SLICE_DERIVED_FIELDS = ['read_first', 'objective', 'acceptance', 'validation'] as const;
 
 /** Message fragments for a blocked slice row: a `blocked_by` reason per entry, or its depends_on cycle. */
 function describeBlockedRow(
@@ -311,13 +302,13 @@ function nextStepsForBlockedRow(
  * copied verbatim, with the WK objective after it as context only; with no
  * section, a one-row table means the slice is the whole WK, and several rows
  * are refused. Supplying any derived field alongside a slice is refused, never merged.
- * A fix-up (`fixup_context` with `base_ref`) swaps the "build this slice" lead
- * for one that makes the findings the task, and appends one acceptance item. It
- * also copies `runtime_envs`, `vars`, `data_mounts`, `export_mounts`,
- * `credentials`, `web` and `timeout_secs` from the handoff `base_ref` names
- * (parsed from `wiki/handoffs/<id>.md` on disk) for every one of those fields
- * the caller left undefined; a field the caller gives, including `[]` or
- * `false`, is used whole, never merged with the original's value.
+ * A fix-up (a non-blank `fixup_context`) is built on the chain end this function finds
+ * itself (`findWorkItemChainHead`) — the caller passes no `base_ref`. It swaps the
+ * "build this slice" lead for one that makes the findings the task, and appends one
+ * acceptance item. It also copies `runtime_envs`, `vars`, `data_mounts`,
+ * `export_mounts`, `credentials`, `web` and `timeout_secs` from the chain end's handoff
+ * for every one of those fields the caller left undefined; a field the caller gives,
+ * including `[]` or `false`, is used whole, never merged with the original's value.
  */
 async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): Promise<DispatchResult<CreateHandoffOpts>> {
   const { wk, slice } = input;
@@ -339,23 +330,29 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
   }
 
   const isFixup = Boolean(input.fixup_context?.trim());
-  if (isFixup && !input.base_ref) {
-    return fail('INVALID_HANDOFF', `fixup_context needs base_ref: a fix-up repairs an earlier delivery, so give the branch (dispatch/<handoff>) it repairs.`);
-  }
+
+  // The chain end this call finds itself: a fix-up is built on it, and a fresh slice
+  // chains on it when one exists. No caller passes base_ref.
+  const head = await findWorkItemChainHead(targetDir, wk);
+  if (!head.ok) return head;
 
   let fixupGrants: Pick<CreateHandoffOpts, GrantField> | undefined;
+  let fixupHead: WorkItemChainHead | undefined;
   if (isFixup) {
-    const baseRefMatch = FIXUP_BASE_REF.exec(input.base_ref!);
-    if (!baseRefMatch) {
-      return fail('INVALID_HANDOFF', `A fix-up's base_ref must match dispatch/HO-NNNN (the handoff it repairs); got: ${input.base_ref}`);
+    if (head.data === null) {
+      return fail(
+        'INVALID_HANDOFF',
+        `A fix-up repairs the last unmerged delivery of ${wk}, and it has none. Next step: stop and report ` +
+          '(a change to merged work is an operator decision).',
+      );
     }
-    const originalId = baseRefMatch[1]!;
-    const originalRelativePath = `wiki/handoffs/${originalId}.md`;
+    fixupHead = head.data;
+    const originalRelativePath = `wiki/handoffs/${fixupHead.hoId}.md`;
     const originalParsed = await parseHandoff(join(targetDir, originalRelativePath));
     if (!originalParsed.ok) {
       return fail(
         'BAD_RECORD',
-        `base_ref ${input.base_ref} names ${originalRelativePath}, which could not be parsed: ${originalParsed.message}`,
+        `${wk}'s chain end names ${originalRelativePath}, which could not be parsed: ${originalParsed.message}`,
       );
     }
     const original = originalParsed.data;
@@ -396,7 +393,7 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
   }
   const sliceHeading = `### Slice ${slice}`;
   const fixupLead =
-    `This handoff is a fix-up of slice ${slice} (${row.title}) of ${wk}, on branch \`${input.base_ref}\`. ` +
+    `This handoff is a fix-up of slice ${slice} (${row.title}) of ${wk}, on branch \`dispatch/${fixupHead?.hoId}\`. ` +
     `The slice is already built on that branch. Your task is to fix what this handoff's \`fixup_context\` lists, shown to you under "${FIXUP_FINDINGS_HEADING}". ` +
     `Each fix adds a test that fails before the fix and passes after it. The branch must still satisfy the slice text below.`;
   const section = readSliceSection(wkText, slice);
@@ -445,21 +442,7 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
   }
 
   if (!isFixup) {
-    const head = await findWorkItemChainHead(targetDir, wk);
-    if (!head.ok) return head;
     codeBaseRef = head.data ? `dispatch/${head.data.hoId}` : undefined;
-
-    const callerBaseRef = input.base_ref && input.base_ref !== '' ? input.base_ref : undefined;
-    if (callerBaseRef !== undefined && callerBaseRef !== codeBaseRef) {
-      return fail(
-        'INVALID_HANDOFF',
-        `code sets the base of a slice: ${
-          codeBaseRef !== undefined
-            ? `base_ref would be ${codeBaseRef}`
-            : `${wk} has no unmerged delivery, so the slice is built from HEAD and takes no base_ref`
-        }. Only a fix-up names a base_ref; got base_ref: ${callerBaseRef}.`,
-      );
-    }
 
     const chainResult = head.data ? await walkChain(targetDir, head.data.branch, head.data.hoId) : null;
     if (chainResult !== null && !chainResult.ok) return chainResult;
@@ -475,7 +458,7 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
     if (chainDelivery !== undefined) {
       return fail(
         'SLICE_NOT_READY',
-        `Slice ${slice} of ${wk} is already delivered by ${chainDelivery} in the work item's unmerged chain. A delivered row is not built again. Next step: a change to it is a fix-up (base_ref: dispatch/${head.data!.hoId}, with fixup_context).`,
+        `Slice ${slice} of ${wk} is already delivered by ${chainDelivery} in the work item's unmerged chain. A delivered row is not built again. Next step: a change to it is a fix-up (dispatch with wk, slice and fixup_context).`,
         { reason: 'already_delivered', handoff: chainDelivery },
       );
     }
@@ -552,37 +535,23 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
             .map((s) => s.name);
           return fail(
             'SLICE_NOT_READY',
-            `Slice ${slice} of ${wk} chains on ${headHoId}, whose last delivery's host validation timed out (${timedOutNames.join(', ')}). A timeout is not a test failure. Next step: call create-handoff again; it runs the validation again. If it times out again, raise timeout_ms in wiki/.dispatch/validation.json, or report to the operator.`,
+            `Slice ${slice} of ${wk} chains on ${headHoId}, whose last delivery's host validation timed out (${timedOutNames.join(', ')}). A timeout is not a test failure. Next step: call dispatch again (wk and slice); it runs the validation again. If it times out again, raise timeout_ms in wiki/.dispatch/validation.json, or report to the operator.`,
             { reason: 'head_not_green' },
           );
         }
         return fail(
           'SLICE_NOT_READY',
-          `Slice ${slice} of ${wk} chains on ${headHoId}, whose last delivery's host validation failed. Next step: dispatch a fix-up of it (base_ref: dispatch/${headHoId} with fixup_context).`,
+          `Slice ${slice} of ${wk} chains on ${headHoId}, whose last delivery's host validation failed. Next step: dispatch a fix-up of it (wk, slice and fixup_context).`,
           { reason: 'head_not_green' },
         );
       }
     }
   }
 
+  let fixupChainEnd: string | undefined;
   if (isFixup) {
-    const head = await findWorkItemChainHead(targetDir, wk);
-    if (!head.ok) return head;
-    if (head.data === null) {
-      return fail(
-        'INVALID_HANDOFF',
-        `A fix-up repairs the last unmerged delivery of ${wk}, and it has none. Next step: stop and report ` +
-          '(a change to merged work is an operator decision).',
-      );
-    }
-    const chainEnd = `dispatch/${head.data.hoId}`;
-    if (input.base_ref !== chainEnd) {
-      return fail(
-        'INVALID_HANDOFF',
-        `A fix-up is built on the end of ${wk}'s chain: base_ref would be ${chainEnd}; got base_ref: ${input.base_ref}.`,
-      );
-    }
-    const chainResult = await walkChain(targetDir, head.data.branch, head.data.hoId);
+    fixupChainEnd = `dispatch/${fixupHead!.hoId}`;
+    const chainResult = await walkChain(targetDir, fixupHead!.branch, fixupHead!.hoId);
     if (!chainResult.ok) return chainResult;
     const fixups = chainResult.data.membersNewestFirst.filter((member) => (member.handoff.fixup_context ?? '').trim() !== '');
     if (fixups.length >= MAX_FIXUPS_PER_CHAIN) {
@@ -595,11 +564,11 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
       );
     }
 
-    const conflictCheck = await refuseConflictsWithHead(targetDir, chainEnd, `A fix-up of ${wk}`);
+    const conflictCheck = await refuseConflictsWithHead(targetDir, fixupChainEnd, `A fix-up of ${wk}`);
     if (!conflictCheck.ok) return conflictCheck;
   }
 
-  const effectiveBaseRef = isFixup ? (input.base_ref ?? null) : (codeBaseRef ?? null);
+  const effectiveBaseRef = isFixup ? (fixupChainEnd ?? null) : (codeBaseRef ?? null);
   const existing: string[] = [];
   for (const file of row.write_scope) {
     if (await readFirstEntryExists(file, effectiveBaseRef, targetDir)) existing.push(file);
@@ -617,7 +586,7 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
     acceptance,
     validation: [row.validation],
     ...fixupGrants,
-    base_ref: isFixup ? input.base_ref : codeBaseRef,
+    base_ref: isFixup ? fixupChainEnd : codeBaseRef,
   });
 }
 

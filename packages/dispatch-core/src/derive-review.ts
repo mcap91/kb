@@ -14,14 +14,15 @@
  * does that separately via the existing `dispatch` tool (two-step review
  * chain, ratified in WK-0132).
  *
- * WK-0270 Slice 1 (Specification 3 + 4): `initiative`/`area`/`work_item` are
- * copied from the head implement HO; `write_scope`/`runtime_envs`/`web`/
- * `export_mounts` are set by the review mode instead of copied (the implement
- * envelope exceeds what `code_review` may declare); the implement's
- * `export_mounts` become read-only `data_mounts` entries; `validation` is one
- * fixed host-evidence sentence (DEC-0047); `read_first` is the implement's
- * list plus `AGENTS.md`, filtered through admission's shared existence
- * predicate (`readFirstEntryExists`).
+ * WK-0270 Slice 1 (Specification 3 + 4): `work_item` is copied from the head
+ * implement HO; `write_scope`/`runtime_envs`/`web`/`export_mounts` are set by
+ * the review mode instead of copied (the implement envelope exceeds what
+ * `code_review` may declare); the implement's `export_mounts` become
+ * read-only `data_mounts` entries; `validation` is one fixed host-evidence
+ * sentence (DEC-0047); `read_first` is the implement's list plus `AGENTS.md`,
+ * filtered through admission's shared existence predicate
+ * (`readFirstEntryExists`). A derived review carries no `subject`,
+ * `allowed_agents`, `area` or `initiative` line.
  *
  * WK-0270 Slice 2 (Specification 1, 2, 5, and the multi-member half of 4):
  * the chain is walked as `HEAD..dispatch/<handoff_id>` in the mother
@@ -270,7 +271,7 @@ export async function deriveReview(opts: DeriveReviewOpts): Promise<DispatchResu
   const implement = parsed.data;
 
   if (implement.mode !== 'implement') {
-    return fail('BAD_RECORD', `derive-review requires mode=implement; got ${implement.mode}`);
+    return fail('BAD_RECORD', `A code review is derived only from an implement handoff; ${implement.id} is mode=${implement.mode}.`);
   }
 
   const responseRelativePath = `wiki/handoffs/${implement.id}.response.md`;
@@ -320,7 +321,7 @@ export async function deriveReview(opts: DeriveReviewOpts): Promise<DispatchResu
       'SLICES_UNDELIVERED',
       `${stillUndelivered
         .map((entry) => `${entry.work_item} has slice row(s) not yet delivered: ${entry.undelivered.join(', ')}`)
-        .join('; ')}. A code review covers the whole work item and is derived only after its last slice delivers. Next step: build the named slice with create-handoff. A row that will not be built is an operator decision: stop and report.`,
+        .join('; ')}. A code review covers the whole work item and is derived only after its last slice delivers. Next step: build the named slice with dispatch (wk and slice). A row that will not be built is an operator decision: stop and report.`,
       undelivered.data,
     );
   }
@@ -399,11 +400,7 @@ export async function deriveReview(opts: DeriveReviewOpts): Promise<DispatchResu
   const createOpts: CreateHandoffOpts = {
     dir: opts.dir,
     title: `Code review: ${implement.title}`,
-    subject: implement.title,
-    allowed_agents: ['*'],
     mode: 'code_review',
-    area: implement.area,
-    initiative: implement.initiative,
     work_item: implement.work_item,
     // Envelope by mode (WK-0270 Specification 3): write_scope/runtime_envs/web/export_mounts
     // are set by the review mode, never copied — copying them trips ENVELOPE_EXCEEDS_MODE or

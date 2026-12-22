@@ -312,7 +312,7 @@ async function conflictHeadWithMain(repo: string): Promise<void> {
 }
 
 function chainInput(repo: string, overrides: Partial<CreateHandoffInput> = {}): CreateHandoffInput {
-  return { dir: repo, subject: 'kb:dispatch', allowed_agents: ['claude'], wk: WK, slice: 's2', ...overrides };
+  return { dir: repo, wk: WK, slice: 's2', ...overrides };
 }
 
 describe('create-handoff: a later slice', () => {
@@ -375,28 +375,28 @@ describe('create-handoff: a fix-up', () => {
     if (repo) await rm(repo, { recursive: true, force: true });
   });
 
-  function fixupInput(branch: string): CreateHandoffInput {
+  function fixupInput(): CreateHandoffInput {
     return {
-      dir: repo, subject: 'kb:dispatch', allowed_agents: ['claude'], wk: WK, slice: 's1',
-      base_ref: branch, fixup_context: 'F1: fix it',
+      dir: repo, wk: WK, slice: 's1',
+      fixup_context: 'F1: fix it',
     };
   }
 
   it('a chain end that merges clean accepts a fix-up (as before)', async () => {
     repo = await setupRepo();
-    const branch = await deliverHead(repo, 'HO-0001', 's1', { branchConflictContent: 'branch change\n' });
+    await deliverHead(repo, 'HO-0001', 's1', { branchConflictContent: 'branch change\n' });
 
-    const fixup = await createHandoff(fixupInput(branch));
+    const fixup = await createHandoff(fixupInput());
     expect(fixup.ok).toBe(true);
   });
 
   it('a chain end that conflicts with HEAD refuses a fix-up with SLICE_NOT_READY, reason conflicts_with_head, naming the conflicted path, and writes no handoff file', async () => {
     repo = await setupRepo();
-    const branch = await deliverHead(repo, 'HO-0001', 's1', { branchConflictContent: 'branch change\n' });
+    await deliverHead(repo, 'HO-0001', 's1', { branchConflictContent: 'branch change\n' });
     await conflictHeadWithMain(repo);
     const before = await readdir(join(repo, 'wiki', 'handoffs'));
 
-    const fixup = await createHandoff(fixupInput(branch));
+    const fixup = await createHandoff(fixupInput());
     expect(fixup.ok).toBe(false);
     if (fixup.ok) return;
     expect(fixup.error).toBe('SLICE_NOT_READY');

@@ -113,8 +113,8 @@ describe.each([
     expect(result.message).toContain('HO-9300');
     expect(result.message).toContain(WK);
     expect(result.message).toContain('no slice');
-    expect(result.message).toContain('create-handoff');
-    expect(result.message).toContain('wk + slice');
+    expect(result.message).toContain('dispatch');
+    expect(result.message).toContain('wk and slice');
     expect(result.message).toContain('one row is enough');
   });
 
@@ -126,7 +126,7 @@ describe.each([
     expect(result.error).toBe('WORK_ITEM_NOT_FOUND');
     expect(result.message).toContain('HO-9300');
     expect(result.message).toContain('generated from a slice');
-    expect(result.message).toContain('create-handoff');
+    expect(result.message).toContain('dispatch');
   });
 
   it('refuses when the work item file cannot be read, naming the handoff, the work item and the fix', async () => {
@@ -137,7 +137,7 @@ describe.each([
     expect(result.error).toBe('WORK_ITEM_NOT_FOUND');
     expect(result.message).toContain('HO-9300');
     expect(result.message).toContain('wiki/issues/WK-9999.md');
-    expect(result.message).toContain('create-handoff');
+    expect(result.message).toContain('dispatch');
   });
 
   it('refuses a slice that is not a row of the work item, listing the rows it has', async () => {
@@ -186,8 +186,8 @@ describe('a fix-up generated through the slice path', () => {
     await writeFile(join(repo, 'src', 'app.ts'), 'export const v = 1;\n');
     initRepo(repo);
     commitAll(repo, 'init');
-    // The original handoff the fix-up's base_ref names; claims HO-0001.
-    const original = await createHandoff({ dir: repo, subject: 'kb:dispatch', allowed_agents: ['claude'], wk: WK, slice: SLICE_ID });
+    // The original handoff the fix-up's chain end names; claims HO-0001.
+    const original = await createHandoff({ dir: repo, wk: WK, slice: SLICE_ID });
     if (!original.ok) throw new Error(original.message);
     commitAll(repo, 'original handoff');
     // dispatch/HO-0001 must be a REAL unmerged chain head (a bare branch cut
@@ -208,11 +208,8 @@ describe('a fix-up generated through the slice path', () => {
   it('is written with the slice, base_ref and fixup_context, and admitted', async () => {
     const created = await createHandoff({
       dir: repo,
-      subject: 'kb:dispatch',
-      allowed_agents: ['claude'],
       wk: WK,
       slice: SLICE_ID,
-      base_ref: 'dispatch/HO-0001',
       fixup_context: 'F1: the parser drops digits',
     });
     if (!created.ok) throw new Error(created.message);

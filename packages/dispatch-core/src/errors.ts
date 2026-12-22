@@ -59,11 +59,11 @@ export type DispatchErrorCode =
   | 'MISSING_READ_FIRST'
   | 'BAD_BASE_REF'
   | 'BASE_DRIFT'
-  // --- v2 slice chain readiness (create-handoff) ---
+  // --- v2 slice chain readiness (createHandoff) ---
   | 'SLICE_NOT_READY'
   // --- v2 one chain end per work item, fix-up limit ---
   | 'FIXUP_LIMIT'
-  // --- v2 slice chain completeness (derive-review, merge-delivery) ---
+  // --- v2 slice chain completeness (deriveReview, merge-delivery) ---
   | 'SLICES_UNDELIVERED'
   // --- v2 uncommitted declared inputs (WK-0272, DEC-0047 A2 R9) ---
   | 'UNCOMMITTED_READ_FIRST'

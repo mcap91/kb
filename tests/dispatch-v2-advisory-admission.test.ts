@@ -105,15 +105,16 @@ describe('WK-0272 admission — tracked wiki', () => {
   });
 
   // Why: the clone is cut from a commit, so an uncommitted read_first edit never reaches the worker (A2 R9).
-  it('refuses an uncommitted read_first edit with the commit-then-restamp remedy for a fresh-HEAD HO', async () => {
+  it('refuses an uncommitted read_first edit with the commit remedy for a fresh-HEAD HO, naming dispatch and not restamp', async () => {
     await writeFile(join(repo, 'README.md'), '# edited, not committed\n');
     const result = await checkAdmission(makeHandoff({ base_sha: stampSha }), repo);
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error).toBe('UNCOMMITTED_READ_FIRST');
     expect(result.message).toContain('README.md');
-    expect(result.message).toContain('restamp');
-    expect(result.detail).toEqual({ uncommitted: ['README.md'], remedy: 'commit_then_restamp' });
+    expect(result.message).toContain('dispatch');
+    expect(result.message).not.toContain('restamp');
+    expect(result.detail).toEqual({ uncommitted: ['README.md'], remedy: 'commit' });
   });
 
   // Why: a never-committed file named in read_first is just as invisible to the clone.
@@ -129,7 +130,7 @@ describe('WK-0272 admission — tracked wiki', () => {
   });
 
   // Why: the printed remedy must actually clear the refusal — a commit alone trips BASE_DRIFT (WK-0152 decision 4).
-  it('admits after the compound remedy: commit, then restamp', async () => {
+  it('admits after the remedy: commit, then a handoff written again (stamped at the new HEAD)', async () => {
     await mkdir(join(repo, 'wiki', 'handoffs'), { recursive: true });
     const hoPath = 'wiki/handoffs/HO-9272.md';
     await writeFile(
@@ -146,11 +147,10 @@ describe('WK-0272 admission — tracked wiki', () => {
     if (afterCommit.ok) return;
     expect(afterCommit.error).toBe('BASE_DRIFT');
 
-    // The BASE_DRIFT remedy sets the HO's base_sha to current HEAD; the real `restamp`
-    // mechanism (admission.ts's own remedy text) is exercised elsewhere — here only the
-    // remedied value matters for checkAdmission.
-    const restampedSha = git(repo, 'rev-parse', 'HEAD');
-    const result = await checkAdmission(makeHandoff({ base_sha: restampedSha }), repo);
+    // dispatch's remedy is to call it again: it writes a brand-new handoff stamped at
+    // the new HEAD, never editing the old file's base_sha in place.
+    const freshStampSha = git(repo, 'rev-parse', 'HEAD');
+    const result = await checkAdmission(makeHandoff({ base_sha: freshStampSha }), repo);
     expect(result.ok).toBe(true);
   });
 
@@ -200,8 +200,9 @@ describe('WK-0272 admission — nested-private wiki', () => {
     if (result.ok) return;
     expect(result.error).toBe('UNCOMMITTED_READ_FIRST');
     expect(result.message).toContain('git -C wiki commit');
-    expect(result.message).toContain('restamp');
-    expect(result.detail).toEqual({ uncommitted: ['wiki/issues/WK-9272.md'], remedy: 'commit_then_restamp' });
+    expect(result.message).toContain('dispatch');
+    expect(result.message).not.toContain('restamp');
+    expect(result.detail).toEqual({ uncommitted: ['wiki/issues/WK-9272.md'], remedy: 'commit' });
   });
 
   // Why: the code-repo half of a nested repo is checked too.
@@ -228,13 +229,14 @@ describe('WK-0272 admission — nested-private wiki', () => {
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error).toBe('UNCOMMITTED_READ_FIRST');
+    expect(result.message).toContain('dispatch');
     expect(result.detail).toEqual({ uncommitted: ['wiki/issues/WK-9272.md'], remedy: 'commit' });
   });
 });
 
 /** The implement handoff of the fixture work item: generated from its one slice. */
 function sliceOpts(dir: string): CreateHandoffInput {
-  return { dir, subject: 'kb:dispatch', allowed_agents: ['claude'], wk: 'WK-9272', slice: SLICE_ID };
+  return { dir, wk: 'WK-9272', slice: SLICE_ID };
 }
 
 /** Explicit fields for a code_review handoff; an implement handoff comes from `sliceOpts`. */
@@ -242,8 +244,6 @@ function advisoryOpts(dir: string, overrides: Partial<CreateHandoffOpts> = {}): 
   return {
     dir,
     title: 'Full-path fixture',
-    subject: 'kb:dispatch',
-    allowed_agents: ['claude'],
     mode: 'code_review',
     work_item: 'WK-9272',
     write_scope: ['src/'],

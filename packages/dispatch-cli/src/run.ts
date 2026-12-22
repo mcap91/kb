@@ -129,8 +129,7 @@ Command Options:
                              redteam, research or explore_code starts a job with no work item of its own
                              instead, from --title, --acceptance and --validation (each required; a
                              missing one is refused MISSING_FIELD, naming it); it writes the handoff
-                             for the same fields (subject the title, allowed_agents
-                             the named model, or '*' with none named) and starts it. It takes no
+                             for the same fields and starts it. It takes no
                              --wk, --slice or --fixup-context — any given is refused
                              INVALID_HANDOFF, naming every one given; a job names a linked work item, if
                              any, with --work-item, never --wk. Every other refusal admission
@@ -152,7 +151,7 @@ Command Options:
     --work-item <WK-id>      With a job mode: the work item the job is linked to, if any. Refused on
                              every other form
     --model <alias>          Model alias from registry (optional — resolved by HO mode when omitted).
-                             With --wk or a job mode, also names the written handoff's allowed_agents ('*' when omitted)
+                             Picks the model the run uses
     --backend <name>         Backend name from registry, e.g. openrouter, ollama (optional — resolved by HO mode when omitted)
     --effort <level>         Effort/reasoning level (refused if unsupported)
     --no-preflight           Skip bwrap preflight check

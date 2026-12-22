@@ -390,7 +390,7 @@ function failedSteps(steps: RegistrySteps): ValidationStepResult[] {
 /**
  * True when at least one step failed and every one of them timed out: the case that tells
  * nothing about the code, so a second run never starts for it, and a stored result holding
- * only this case is the one `create-handoff` runs again.
+ * only this case is the one `createHandoff` runs again.
  */
 export function allFailedStepsTimedOut(steps: RegistrySteps): boolean {
   const failed = failedSteps(steps);
@@ -819,9 +819,9 @@ export async function stageReviewEvidence(opts: {
   if (!sourceCheck.ok) return sourceCheck;
   const source = sourceCheck.data;
   const evidence = await readValidationEvidence(source);
-  if (!evidence.ok) return fail(evidence.error, `${evidence.message} Next step: re-run derive-review for ${implementId}.`, evidence);
+  if (!evidence.ok) return fail(evidence.error, `${evidence.message} Next step: run dispatch (wk and mode: code_review) again for ${implementId}.`, evidence);
   if (evidence.data === null) {
-    return fail('BAD_RECORD', `Derived review has no host validation evidence at ${source}; re-run derive-review for ${implementId}.`);
+    return fail('BAD_RECORD', `Derived review has no host validation evidence at ${source}; run dispatch (wk and mode: code_review) again for ${implementId}.`);
   }
   let response: string;
   const responseSource = join(opts.dir, 'wiki', 'handoffs', `${implementId}.response.md`);

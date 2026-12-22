@@ -48,8 +48,6 @@ function baseOpts(overrides: Partial<CreateHandoffOpts> = {}): CreateHandoffOpts
   return {
     dir: '/does-not-matter-until-past-the-work-item-check',
     title: 'WK-0120 validation test handoff',
-    subject: 'kb:dispatch',
-    allowed_agents: ['claude'],
     mode: 'implement',
     acceptance: ['AC-1: example'],
     validation: ['npm test'],
@@ -106,8 +104,8 @@ describe('createHandoff — an implement handoff comes from a slice', () => {
 
     it('refuses an explicit implement HO that carries every explicit field and a work_item', async () => {
       const result = await createHandoff({
-        dir: tempDir, subject: 'kb:dispatch', allowed_agents: ['claude'], title: 'T', mode: 'implement',
-        acceptance: ['a'], validation: ['v'], write_scope: ['src/a.ts'], work_item: 'WK-0120',
+        dir: tempDir, title: 'T', mode: 'implement',
+        acceptance: ['a'], validation: ['v'], work_item: 'WK-0120',
       });
       expect(result.ok).toBe(false);
       if (result.ok) return;
@@ -117,7 +115,7 @@ describe('createHandoff — an implement handoff comes from a slice', () => {
     it('refuses wk without slice, naming the rule', async () => {
       await setupBootstrappedRepo(tempDir);
       await writeSliceWorkItem(tempDir, 'WK-0120');
-      const result = await createHandoff({ dir: tempDir, subject: 'kb:dispatch', allowed_agents: ['claude'], wk: 'WK-0120' });
+      const result = await createHandoff({ dir: tempDir, wk: 'WK-0120' });
       expect(result.ok).toBe(false);
       if (result.ok) return;
       expect(result.message).toContain('generated from a slice');
@@ -127,7 +125,7 @@ describe('createHandoff — an implement handoff comes from a slice', () => {
       await setupBootstrappedRepo(tempDir);
       await mkdir(join(tempDir, 'wiki', 'issues'), { recursive: true });
       await writeFile(join(tempDir, 'wiki', 'issues', 'WK-0120.md'), '---\nid: "WK-0120"\n---\n\n# WK-0120\n\n## Objective\n\nx\n');
-      const result = await createHandoff({ dir: tempDir, subject: 'kb:dispatch', allowed_agents: ['claude'], wk: 'WK-0120', slice: SLICE_ID });
+      const result = await createHandoff({ dir: tempDir, wk: 'WK-0120', slice: SLICE_ID });
       expect(result.ok).toBe(false);
       if (result.ok) return;
       expect(result.message).toContain('has no "## Slices" table');
@@ -140,7 +138,7 @@ describe('createHandoff — an implement handoff comes from a slice', () => {
       await setupBootstrappedRepo(tempDir);
       await writeSliceWorkItem(tempDir, 'WK-0120');
 
-      const result = await createHandoff({ dir: tempDir, subject: 'kb:dispatch', allowed_agents: ['claude'], wk: 'WK-0120', slice: SLICE_ID });
+      const result = await createHandoff({ dir: tempDir, wk: 'WK-0120', slice: SLICE_ID });
       expect(result.ok).toBe(true);
       if (!result.ok) return;
 
@@ -168,7 +166,7 @@ describe('createHandoff — an implement handoff comes from a slice', () => {
   // same rule admission applies at dispatch time, now enforced at authoring
   // time too, for every family (the rule itself carries no family notion).
   describe('write_scope entry-shape rule', () => {
-    const sliceInput = () => ({ dir: tempDir, subject: 'kb:dispatch', allowed_agents: ['claude'], wk: 'WK-0120', slice: SLICE_ID });
+    const sliceInput = () => ({ dir: tempDir, wk: 'WK-0120', slice: SLICE_ID });
 
     // A slice row cannot hold an empty entry (the empty cell has no entries), so the
     // empty-string form is unreachable here; `.`, `./` and `/` cover the root forms.

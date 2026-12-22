@@ -144,7 +144,7 @@ export async function commitPaths(opts: {
  * wiki (see `probeWikiSource`/`classifyWikiShape` elsewhere in dispatch-core
  * for the two shapes this can mean). Lets a seat that may not run git commit
  * its own work-item record before the next dispatch reads it — the same
- * path `create-handoff`'s `resolveSliceOpts` and `checkUncommittedReadFirst`
+ * path `createHandoff`'s `resolveSliceOpts` and `checkUncommittedReadFirst`
  * already treat as the record of a slice handoff.
  *
  * Refuses, in order: a malformed `wk` or `message` (`MISSING_FIELD`); a

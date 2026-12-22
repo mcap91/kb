@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
+import { execFileSync } from 'node:child_process';
 import { tools } from '../packages/dispatch-mcp/src/tools.js';
 
 const repoRoot = path.resolve(__dirname, '..');
@@ -57,48 +58,75 @@ describe('restamp is deleted', () => {
 });
 
 // ---------------------------------------------------------------------------
-// The six source files name neither `create-handoff`, `derive-review`, `restamp`
-// nor `createHandoffRecord`, except inside the exact import paths `./create-handoff.js`
-// and `./derive-review.js`.
+// Every file under packages/*/src (tracked, or untracked and not ignored) names
+// neither `create-handoff`, `derive-review` nor `restamp` in any case, inside a
+// word included, except on an import/export line of `./create-handoff.js` or
+// `./derive-review.js` (static or dynamic `import()`); and names none of
+// `createHandoffRecord`, "re-dispatch the handoff", "(dispatch it)" or
+// "re-dispatch (same base_ref)" anywhere.
 // ---------------------------------------------------------------------------
 
-const FORBIDDEN_NAMES = ['create-handoff', 'derive-review', 'restamp', 'createHandoffRecord'];
-const ALLOWED_IMPORT_PATHS = ['./create-handoff.js', './derive-review.js'];
+const WORD_BANNED_NAMES = ['create-handoff', 'derive-review', 'restamp'];
+const PHRASE_BANNED_NAMES = ['createHandoffRecord', 're-dispatch the handoff', '(dispatch it)', 're-dispatch (same base_ref)'];
 
-const SIX_SOURCE_FILES = [
-  'packages/dispatch-mcp/src/tools.ts',
-  'packages/dispatch-mcp/src/create-server.ts',
-  'packages/dispatch-cli/src/run.ts',
-  'packages/dispatch-core/src/index.ts',
-  'packages/dispatch-core/src/wrapper.ts',
-  'packages/dispatch-core/src/dispatch-background.ts',
-];
+/** An import/export line naming `./create-handoff.js` or `./derive-review.js`, static or `import()`. */
+const ALLOWED_IMPORT_LINE_RE = /^\s*(import|export)\b.*from '\.\/(create-handoff|derive-review)\.js'/;
+const ALLOWED_DYNAMIC_IMPORT_RE = /\bimport\(\s*['"]\.\/(create-handoff|derive-review)\.js['"]\s*\)/;
 
-/** Strips the two allowed import-path substrings first, then names which forbidden names remain. */
-function forbiddenNamesOutsideAllowedImports(content: string): string[] {
-  let stripped = content;
-  for (const allowed of ALLOWED_IMPORT_PATHS) {
-    stripped = stripped.split(allowed).join('');
-  }
-  return FORBIDDEN_NAMES.filter((name) => stripped.includes(name));
+function listPackagesSrcFiles(): string[] {
+  const tracked = execFileSync('git', ['ls-files', '-co', '--exclude-standard'], { cwd: repoRoot, encoding: 'utf-8' });
+  return tracked
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => /^packages\/[^/]+\/src\//.test(line));
 }
 
-describe('the six source files name none of the removed calls outside the two allowed import paths', () => {
-  for (const relPath of SIX_SOURCE_FILES) {
-    it(`${relPath} carries none of create-handoff, derive-review, restamp, createHandoffRecord`, () => {
+/** Every banned name this content carries, word-banned names checked line-by-line (skipping the one allowed import shape), phrase-banned names checked over the whole content. */
+function forbiddenMentions(content: string): string[] {
+  const found = new Set<string>();
+  for (const rawLine of content.split('\n')) {
+    if (ALLOWED_IMPORT_LINE_RE.test(rawLine)) continue;
+    const line = rawLine.replace(ALLOWED_DYNAMIC_IMPORT_RE, '');
+    const lower = line.toLowerCase();
+    for (const name of WORD_BANNED_NAMES) {
+      if (lower.includes(name)) found.add(name);
+    }
+  }
+  for (const phrase of PHRASE_BANNED_NAMES) {
+    if (content.includes(phrase)) found.add(phrase);
+  }
+  return [...found];
+}
+
+describe('every file under packages/*/src names none of the removed calls', () => {
+  for (const relPath of listPackagesSrcFiles()) {
+    it(`${relPath} carries none of create-handoff, derive-review, restamp, createHandoffRecord, "re-dispatch the handoff", "(dispatch it)", "re-dispatch (same base_ref)"`, () => {
       const content = fs.readFileSync(path.join(repoRoot, relPath), 'utf-8');
-      expect(forbiddenNamesOutsideAllowedImports(content), relPath).toEqual([]);
+      expect(forbiddenMentions(content), relPath).toEqual([]);
     });
   }
 
-  it('the check fails on a planted forbidden name outside an allowed import path', () => {
+  it('the check fails on a planted forbidden word outside the allowed import shape, in any case, inside a word', () => {
     const planted = "import { restamp } from './restamp.js';\n";
-    expect(forbiddenNamesOutsideAllowedImports(planted)).toContain('restamp');
+    expect(forbiddenMentions(planted)).toContain('restamp');
+    expect(forbiddenMentions('// the handoff was Restamped\n')).toContain('restamp');
+    expect(forbiddenMentions('// commit_then_restamp\n')).toContain('restamp');
   });
 
-  it('the check does not flag the two allowed import paths themselves', () => {
-    const clean = "import { createHandoff } from './create-handoff.js';\nimport { deriveReview } from './derive-review.js';\n";
-    expect(forbiddenNamesOutsideAllowedImports(clean)).toEqual([]);
+  it('the check does not flag the allowed import shapes themselves, static or dynamic', () => {
+    const clean =
+      "import { createHandoff } from './create-handoff.js';\n" +
+      "import { deriveReview } from './derive-review.js';\n" +
+      "export { createHandoff } from './create-handoff.js';\n" +
+      "const m = await import('./derive-review.js');\n";
+    expect(forbiddenMentions(clean)).toEqual([]);
+  });
+
+  it('the check fails on each planted banned phrase', () => {
+    expect(forbiddenMentions('const createHandoffRecord = 1;\n')).toContain('createHandoffRecord');
+    expect(forbiddenMentions('// re-dispatch the handoff\n')).toContain('re-dispatch the handoff');
+    expect(forbiddenMentions('// (dispatch it)\n')).toContain('(dispatch it)');
+    expect(forbiddenMentions('// re-dispatch (same base_ref)\n')).toContain('re-dispatch (same base_ref)');
   });
 });
 

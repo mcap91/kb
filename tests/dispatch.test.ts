@@ -364,8 +364,6 @@ describe('dispatch', () => {
 
       const result = await createHandoff({
         dir: repoRoot,
-        subject: 'kb:dispatch',
-        allowed_agents: ['codex', 'claude'],
         wk: 'WK-0001',
         slice: SLICE_ID,
         constraints: ['Preserve signed review and launch tokens.'],
@@ -382,10 +380,7 @@ describe('dispatch', () => {
       const content = await readFile(join(repoRoot, result.data.handoffRelativePath), 'utf-8');
       expect(content).toContain('id: "HO-0001"');
       expect(content).toContain('title: "Implement reviewed bundle launch"');
-      expect(content).toContain('subject: "kb:dispatch"');
       expect(content).toContain('work_item: "WK-0001"');
-      expect(content).toContain('- codex');
-      expect(content).toContain('- claude');
       expect(content).toContain('- wiki/issues/WK-0001.md');
       expect(content).toContain('Launch agents from reviewed bundles instead of the live repo root.');
       expect(content).toContain('acceptance:');
@@ -405,8 +400,6 @@ describe('dispatch', () => {
 
       const r1 = await createHandoff({
         dir: repoRoot,
-        subject: 'kb:dispatch',
-        allowed_agents: ['codex'],
         wk: 'WK-0001',
         slice: SLICE_ID,
       });
@@ -416,8 +409,6 @@ describe('dispatch', () => {
 
       const r2 = await createHandoff({
         dir: repoRoot,
-        subject: 'kb:dispatch',
-        allowed_agents: ['codex'],
         wk: 'WK-0002',
         slice: SLICE_ID,
       });
@@ -442,8 +433,6 @@ describe('dispatch', () => {
 
       const result = await createHandoff({
         dir: repoRoot,
-        subject: 'kb:dispatch',
-        allowed_agents: ['claude'],
         wk: 'WK-0003',
         slice: SLICE_ID,
         web: true,

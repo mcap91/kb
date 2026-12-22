@@ -139,6 +139,19 @@ describe('BASE_DRIFT (WK-0152) — tracked wiki (the normal repo shape)', () => 
     expect(result.detail).toMatchObject({ field: 'base_sha', changed: ['src/app.ts'] });
   });
 
+  // Why: there is no restamp call any more — the remedy is to call dispatch again, which
+  // writes a brand-new handoff, freshly stamped.
+  it('tells the caller to call dispatch again, and names no restamp', async () => {
+    await writeFile(join(repo, 'src', 'app.ts'), 'export const v = 2;\n');
+    commitAll(repo, 'touch app');
+    const result = await checkAdmission(makeHandoff({ base_sha: stampSha }), repo);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('BASE_DRIFT');
+    expect(result.message).toContain('dispatch');
+    expect(result.message).not.toContain('restamp');
+  });
+
   // Why: instructions built on a changed read_first file or ticket may be wrong (decision 3).
   it.each(['README.md', 'wiki/issues/WK-9152.md'])('refuses when declared file %s changed', async (path) => {
     // The ticket keeps its Slices row: a ticket that lost it is refused by the slice gate, not as drift.
@@ -322,8 +335,6 @@ describe('probeWikiSource (WK-0152)', () => {
 function handoffOpts(dir: string, overrides: Partial<CreateHandoffInput> = {}): CreateHandoffInput {
   return {
     dir,
-    subject: 'kb:dispatch',
-    allowed_agents: ['claude'],
     wk: 'WK-9152',
     slice: SLICE_ID,
     ...overrides,
@@ -393,7 +404,7 @@ describe('createHandoff stamping (WK-0152)', () => {
     initRepo(repo);
     commitAll(repo, 'init');
     const head = await makeDeliveredHead({ dir: repo, hoId: 'HO-0001', workItem: 'WK-9152', slice: SLICE_ID });
-    const created = await createHandoff(handoffOpts(repo, { base_ref: head.branch, fixup_context: 'F1: fix it' }));
+    const created = await createHandoff(handoffOpts(repo, { fixup_context: 'F1: fix it' }));
     expect(created.ok).toBe(true);
     if (!created.ok) return;
     const parsed = await parseHandoff(created.data.handoffPath);
