@@ -1331,7 +1331,11 @@ describe('mergeDelivery: work_item input and the active-run gate', () => {
     const activeRunId = 'RUN-00000000-0000-4000-8000-000000000099';
     const runDir = join(repoDir, '.agent-runs', 'runs', 'HO-0001', activeRunId);
     await mkdir(runDir, { recursive: true });
-    await writeFile(join(runDir, 'state.json'), JSON.stringify({ status: 'running', pid: process.pid }));
+    // WK-0461 s3: findActiveWorkItemRun reads work_item/mode from the run's own state.json.
+    await writeFile(
+      join(runDir, 'state.json'),
+      JSON.stringify({ status: 'running', pid: process.pid, work_item: 'WK-0001', mode: 'implement' }),
+    );
 
     const before = await headSha(repoDir);
     const result = await mergeDelivery({ dir: repoDir, work_item: 'WK-0001' });

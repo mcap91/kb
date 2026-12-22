@@ -14,7 +14,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { access, mkdir, readdir, readFile, rm } from 'node:fs/promises';
+import { access, mkdir, readFile, rm } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -111,44 +111,8 @@ async function tryReadJson(path: string): Promise<Record<string, unknown> | null
   }
 }
 
-async function listRunIds(repoRoot: string, handoffId: string): Promise<string[]> {
-  try {
-    return await readdir(join(repoRoot, '.agent-runs', 'runs', handoffId));
-  } catch {
-    return [];
-  }
-}
-
 function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
-}
-
-
-/**
- * s1-rulings ruling 3 — the `ACTIVE_RUN_EXISTS` single-flight guard. Same-HO
- * only (cross-HO concurrency is S4, tracker T14 note): scans
- * `.agent-runs/runs/<handoffId>/` for any run dir whose `state.json` reports
- * a still-active run. Exported for direct unit testing.
- */
-export async function checkActiveRunExists(
-  repoRoot: string,
-  handoffId: string,
-): Promise<DispatchResult<{ active: false }>> {
-  const runIds = await listRunIds(repoRoot, handoffId);
-
-  for (const runId of runIds) {
-    const runDir = join(repoRoot, '.agent-runs', 'runs', handoffId, runId);
-    const state = await tryReadJson(join(runDir, 'state.json'));
-    if (state && isRunActive(state)) {
-      return fail(
-        'ACTIVE_RUN_EXISTS',
-        `An active run already exists for handoff "${handoffId}" (run ${runId}). Wait for it to finish or cancel it before dispatching again.`,
-        { handoffId, runId, runDir },
-      );
-    }
-  }
-
-  return ok({ active: false });
 }
 
 /** True when `code` is one of the known v2 refusal codes (`errors.ts` is the single source). */
@@ -182,7 +146,10 @@ function parseRecordedRefusal(
  * a free-text error is named in the fallback message; a missing state or a null
  * `error` keeps the original failure text. Every path carries `runId` and
  * `controllerPid` in `detail` — the run id is the parent directory of the
- * deterministic state path the launcher minted pre-spawn.
+ * deterministic state path the launcher minted pre-spawn — plus `controllerSpawned:
+ * true` (WK-0461 s3): the controller process was spawned before it exited, so the caller
+ * (`controllerWasSpawned`, below) keeps the handoff file as this run's own record instead
+ * of removing it.
  */
 async function controllerExitFailure(
   statePath: string,
@@ -195,26 +162,30 @@ async function controllerExitFailure(
   if (recorded !== null) {
     const refusal = parseRecordedRefusal(recorded);
     if (refusal !== null) {
-      return fail(refusal.code, refusal.message, { runId, controllerPid });
+      return fail(refusal.code, refusal.message, { runId, controllerPid, controllerSpawned: true });
     }
     return fail(
       'BACKGROUND_LAUNCH_FAILED',
       `Controller process exited before start gate was satisfied. Controller error: ${recorded}`,
-      { runId, controllerPid },
+      { runId, controllerPid, controllerSpawned: true },
     );
   }
 
   return fail(
     'BACKGROUND_LAUNCH_FAILED',
     'Controller process exited before start gate was satisfied.',
-    { runId, controllerPid },
+    { runId, controllerPid, controllerSpawned: true },
   );
 }
 
 /**
  * Poll for the controller's `state.json` at the exact known path (the
  * launcher mints the run id pre-spawn, so the path is deterministic).
- * Exported for direct unit testing.
+ * Exported for direct unit testing. The timeout failure's `detail` carries
+ * `controllerSpawned: true` (WK-0461 s3) alongside `timeoutMs` and `runId` — a timeout only
+ * ever fires while the controller's pid is still alive (a dead pid takes the
+ * `controllerExitFailure` path above instead), so the run this handoff started may still be
+ * live when the caller sees this refusal.
  */
 export async function pollDispatchStartGate(
   statePath: string,
@@ -247,29 +218,72 @@ export async function pollDispatchStartGate(
   return fail(
     'BACKGROUND_LAUNCH_FAILED',
     'Startup timeout expired before confirmed controller start.',
-    { timeoutMs },
+    { timeoutMs, runId: basename(dirname(statePath)), controllerSpawned: true },
   );
 }
 
 /**
- * shortcut: salvage and the start lock are keyed by work item and slice
- * through the handoff files, while runs and branches are still keyed by
- * handoff id; upgrade when one branch per work item is built, which removes
- * this lookup and the salvage branch family.
- *
- * One start at a time: an implement handoff with a
- * `work_item` takes `.agent-runs/locks/start-<work item>.lock` (creating
- * the `locks` directory) before `checkAdmission` runs, closing the window
- * where two dispatches of implement handoffs of one work item start within
- * the same few seconds and both pass admission's own `findActiveWorkItemRun`
- * check before either controller has written its own `running` state.json.
- * A handoff with no `work_item`, or another mode, takes no lock (`null`).
- * `staleMs` is the start gate's timeout in force: a lock whose holder pid is
- * dead and whose file is older than that is taken over (`acquireLock`'s own
- * rule, file-lock.ts) — a launcher killed hard leaves the lock until then.
- * A caller that cannot take the lock refuses `ACTIVE_RUN_EXISTS`, naming the
- * work item and the holder handoff (`acquireLock`'s label, this handoff's
- * own id on the acquiring side) in both the message and `detail`.
+ * True when `result`'s `detail` carries the "a controller process was spawned for this run"
+ * marker (`controllerExitFailure` / the start-gate timeout above set it; never a pre-spawn
+ * refusal — admission, model resolution, the start lock, a failed spawn itself). Exported so
+ * `dispatch`/`dispatchCodeReview`/`dispatchJob` (below) and their tests can tell a post-spawn
+ * launch failure, whose handoff file stays as that run's own record, from a pre-spawn one,
+ * whose file is removed as before.
+ */
+export function controllerWasSpawned(result: DispatchResult<unknown>): boolean {
+  return (
+    !result.ok &&
+    typeof result.detail === 'object' &&
+    result.detail !== null &&
+    (result.detail as { controllerSpawned?: unknown }).controllerSpawned === true
+  );
+}
+
+/**
+ * What every `dispatch`/`dispatchCodeReview`/`dispatchJob` call site (below) does with a
+ * launch failure (WK-0461 s3). Before a controller was spawned, the handoff file this call
+ * wrote is removed — the id was never claimed by a run, so `allocate` can hand it out again.
+ * Once a controller was spawned, the file stays as that run's own record, whatever the start
+ * gate said (a timeout, or a controller that failed before the gate); the refusal returned
+ * here names the handoff id and the run id and says the run may still be live — check
+ * `status` or stop it with `stop-run`.
+ */
+async function handleLaunchFailure<T>(
+  launched: DispatchResult<T>,
+  handoffPath: string,
+  handoffId: string,
+): Promise<DispatchResult<T>> {
+  if (launched.ok) return launched;
+  if (!controllerWasSpawned(launched)) {
+    await rm(handoffPath, { force: true });
+    return launched;
+  }
+  const { detail } = launched;
+  const runIdText =
+    typeof detail === 'object' && detail !== null && typeof (detail as { runId?: unknown }).runId === 'string'
+      ? ` (run ${(detail as { runId: string }).runId})`
+      : '';
+  return fail(
+    launched.error,
+    `${launched.message} ${handoffId}'s handoff file is kept as the record of this run${runIdText}; ` +
+      'it may still be live — check status or stop it with stop-run.',
+    detail,
+  );
+}
+
+/**
+ * The work item's start reservation: one start at a time, per work item. An implement
+ * handoff with a `work_item` takes `.agent-runs/locks/start-<work item>.lock` (creating the
+ * `locks` directory) before `checkAdmission` runs, closing the window where two dispatches of
+ * implement handoffs of one work item start within the same few seconds and both pass
+ * admission's own `findActiveWorkItemRun` check — itself keyed by work item, read from run
+ * states alone (work-item-chain.ts) — before either controller has written its own `running`
+ * state.json. A handoff with no `work_item`, or another mode, takes no lock (`null`).
+ * `staleMs` is the start gate's timeout in force: a lock whose holder pid is dead and whose
+ * file is older than that is taken over (`acquireLock`'s own rule, file-lock.ts) — a launcher
+ * killed hard leaves the lock until then. A caller that cannot take the lock refuses
+ * `ACTIVE_RUN_EXISTS`, naming the work item and the holder handoff (`acquireLock`'s label,
+ * this handoff's own id on the acquiring side) in both the message and `detail`.
  */
 async function acquireWorkItemStartLock(
   repoRoot: string,
@@ -355,9 +369,6 @@ export async function launchDispatchBackground(
         backend: opts.backend,
       });
     }
-
-    const activeCheck = await checkActiveRunExists(repoRoot, handoffId);
-    if (!activeCheck.ok) return activeCheck;
 
     const argvResult = await buildControllerArgv();
     if (!argvResult.ok) return argvResult;
@@ -588,8 +599,9 @@ async function resolveWorkItemSlice(
  * any of `REVIEW_FORM_FORBIDDEN_FIELDS` given is refused `INVALID_HANDOFF`, naming every one given.
  *
  * No chain end at all is `deriveReview`'s own `BAD_RECORD` refusal, naming `work_item` and saying it
- * has nothing unmerged to review. A refusal from the launch step removes the review handoff
- * `deriveReview` wrote; `allocate` can hand its id out again.
+ * has nothing unmerged to review. A refusal from the launch step before a controller was spawned
+ * removes the review handoff `deriveReview` wrote, and `allocate` can hand its id out again; once a
+ * controller was spawned, the file stays as that run's own record instead (`handleLaunchFailure`).
  */
 async function dispatchCodeReview(opts: DispatchCallOpts): Promise<DispatchResult<DispatchOutcome>> {
   if (opts.work_item === undefined) {
@@ -621,8 +633,7 @@ async function dispatchCodeReview(opts: DispatchCallOpts): Promise<DispatchResul
   });
 
   if (!launched.ok) {
-    await rm(derived.data.reviewPath, { force: true });
-    return launched;
+    return handleLaunchFailure(launched, derived.data.reviewPath, derived.data.reviewId);
   }
 
   return ok({
@@ -652,7 +663,9 @@ async function dispatchCodeReview(opts: DispatchCallOpts): Promise<DispatchResul
  * handoff (`MISSING_FIELD` for a missing `title`, `acceptance` or `validation`;
  * `ENVELOPE_EXCEEDS_MODE` for `write_scope`, `web: true` outside `research`, or `runtime_envs`,
  * none of which a job mode other than `implement` may declare) is given here too, with the
- * same code. A refusal after the write removes the handoff file, as for every other form.
+ * same code. A refusal after the write, before a controller was spawned, removes the handoff
+ * file, as for every other form; once a controller was spawned, the file stays instead
+ * (`handleLaunchFailure`).
  */
 async function dispatchJob(opts: DispatchCallOpts & { mode: JobMode }): Promise<DispatchResult<DispatchOutcome>> {
   const mixExtra = JOB_FORM_MIX_FIELDS.filter((field) => opts[field] !== undefined);
@@ -699,8 +712,7 @@ async function dispatchJob(opts: DispatchCallOpts & { mode: JobMode }): Promise<
   });
 
   if (!launched.ok) {
-    await rm(created.data.handoffPath, { force: true });
-    return launched;
+    return handleLaunchFailure(launched, created.data.handoffPath, created.data.handoffId);
   }
 
   return ok({ ...launched.data, handoffRelativePath: created.data.handoffRelativePath, writeScope: created.data.writeScope });
@@ -730,9 +742,11 @@ async function dispatchJob(opts: DispatchCallOpts & { mode: JobMode }): Promise<
  * (`FIXUP_LIMIT`, `SLICE_NOT_READY` — `conflicts_with_head` and the rest) comes from
  * `createHandoff` itself.
  *
- * No refused call leaves a handoff file behind: a refusal from the launch step (an unknown
- * model, an active run, admission) removes the file the earlier `createHandoff` call wrote;
- * `allocate` can hand the handoff id it used out again.
+ * A refusal from the launch step before a controller was spawned (an unknown model, an active
+ * run, admission) removes the file the earlier `createHandoff` call wrote, and `allocate` can
+ * hand the handoff id it used out again. Once a controller was spawned, the file stays instead,
+ * as the record of that run (`handleLaunchFailure`) — whatever the start gate says, naming the
+ * handoff id and the run id and saying the run may still be live (`status`, `stop-run`).
  */
 export async function dispatch(opts: DispatchCallOpts): Promise<DispatchResult<DispatchOutcome>> {
   if (isJobMode(opts.mode)) {
@@ -809,8 +823,7 @@ export async function dispatch(opts: DispatchCallOpts): Promise<DispatchResult<D
   });
 
   if (!launched.ok) {
-    await rm(created.data.handoffPath, { force: true });
-    return launched;
+    return handleLaunchFailure(launched, created.data.handoffPath, created.data.handoffId);
   }
 
   return ok({ ...launched.data, handoffRelativePath: created.data.handoffRelativePath, writeScope: created.data.writeScope });

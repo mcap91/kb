@@ -113,12 +113,15 @@ describe('abandonDelivery', () => {
 
   it('refuses an active implement run of the same work item, naming the run', async () => {
     const head = await makeDeliveredHead({ dir: repo, hoId: 'HO-0001', workItem: WK, slice: SLICE_ID });
-    // HO-0002 only needs its handoff file (for findActiveWorkItemRun to read work_item from),
-    // never a delivery branch of its own — the raw helper writes it, then its own
-    // dispatch/HO-0002 branch is deleted without touching the work item's branch.
-    const other = await makeDeliveredHandoffBranch({ dir: repo, hoId: 'HO-0002', workItem: WK, slice: SLICE_ID, hasDeliveredRun: false, storedEvidence: 'none' });
-    git(repo, 'branch', '-D', other.branch);
-    await writeRunState(repo, 'HO-0002', 'RUN-0001', { status: 'running', heartbeat_at: new Date().toISOString(), pid: 999999999 });
+    // WK-0461 s3: findActiveWorkItemRun reads work_item/mode from the run's own state.json,
+    // never a handoff file — HO-0002 has no handoff file on disk at all here.
+    await writeRunState(repo, 'HO-0002', 'RUN-0001', {
+      status: 'running',
+      heartbeat_at: new Date().toISOString(),
+      pid: 999999999,
+      work_item: WK,
+      mode: 'implement',
+    });
 
     const result = await abandonDelivery({ dir: repo, work_item: WK });
     expect(result.ok).toBe(false);
@@ -128,9 +131,15 @@ describe('abandonDelivery', () => {
     expect(branchSha(repo, head.branch)).toBe(head.sha);
   });
 
-  it('refuses its own branch\'s active run too (findActiveWorkItemRun excludes no handoff here)', async () => {
+  it('refuses its own branch\'s active run too (abandonDelivery excludes no run here)', async () => {
     const head = await makeDeliveredHead({ dir: repo, hoId: 'HO-0001', workItem: WK, slice: SLICE_ID });
-    await writeRunState(repo, 'HO-0001', 'RUN-0001', { status: 'running', heartbeat_at: new Date().toISOString(), pid: 999999999 });
+    await writeRunState(repo, 'HO-0001', 'RUN-0001', {
+      status: 'running',
+      heartbeat_at: new Date().toISOString(),
+      pid: 999999999,
+      work_item: WK,
+      mode: 'implement',
+    });
 
     const result = await abandonDelivery({ dir: repo, work_item: WK });
     expect(result.ok).toBe(false);

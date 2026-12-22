@@ -365,12 +365,15 @@ describe('dispatch (work_item form)', () => {
       await writeHostConfig({ backends: { openrouter: null } });
       await commitAll(repo);
 
-      // The next createHandoff call allocates HO-0001 (fresh repo, first allocation).
+      // WK-0461 s3: findActiveWorkItemRun reads work_item/mode from the run's own state.json,
+      // never a handoff file — a run dir named for the id the next createHandoff call will
+      // allocate (HO-0001, fresh repo, first allocation) stands in for "another implement run
+      // of this work item is active" without needing a real second handoff on disk.
       const runDir = join(repo, '.agent-runs', 'runs', 'HO-0001', 'RUN-active');
       await mkdir(runDir, { recursive: true });
       await writeFile(
         join(runDir, 'state.json'),
-        `${JSON.stringify({ schema_version: 2, status: 'running', pid: process.pid, heartbeat_at: new Date().toISOString() }, null, 2)}\n`,
+        `${JSON.stringify({ schema_version: 2, status: 'running', pid: process.pid, heartbeat_at: new Date().toISOString(), work_item: WK_ID, mode: 'implement' }, null, 2)}\n`,
       );
 
       const result = await dispatch({ dir: repo, work_item: WK_ID, model: 'deepseek', backend: 'openrouter' });

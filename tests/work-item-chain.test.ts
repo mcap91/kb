@@ -489,12 +489,16 @@ describe('findWorkItemChainHead', () => {
   });
 });
 
-/** Writes `.agent-runs/runs/<hoId>/<runId>/state.json` for `findActiveWorkItemRun` fixtures. */
+/**
+ * Writes `.agent-runs/runs/<hoId>/<runId>/state.json` for `findActiveWorkItemRun` fixtures.
+ * WK-0461 s3: `findActiveWorkItemRun` reads `work_item`/`mode` from the state itself — these
+ * fixtures write NO handoff file at all, proving the match never comes from a parse of one.
+ */
 async function writeRunState(
   dir: string,
   hoId: string,
   runId: string,
-  state: { status: string; heartbeat_at?: string; pid?: number },
+  state: { status: string; heartbeat_at?: string; pid?: number; work_item?: string; mode?: string },
 ): Promise<void> {
   const runDir = join(dir, '.agent-runs', 'runs', hoId, runId);
   await mkdir(runDir, { recursive: true });
@@ -520,9 +524,14 @@ describe('findActiveWorkItemRun', () => {
     expect(result.data).toBeNull();
   });
 
-  it('finds a running implement handoff of the work item with a fresh heartbeat', async () => {
-    await writeHandoff(repo, 'HO-0002', { workItem: WK });
-    await writeRunState(repo, 'HO-0002', 'RUN-0001', { status: 'running', heartbeat_at: new Date().toISOString(), pid: 999999999 });
+  it('finds a running implement run of the work item with a fresh heartbeat, with no handoff file on disk', async () => {
+    await writeRunState(repo, 'HO-0002', 'RUN-0001', {
+      status: 'running',
+      heartbeat_at: new Date().toISOString(),
+      pid: 999999999,
+      work_item: WK,
+      mode: 'implement',
+    });
 
     const result = await findActiveWorkItemRun(repo, WK);
     expect(result.ok).toBe(true);
@@ -530,9 +539,29 @@ describe('findActiveWorkItemRun', () => {
     expect(result.data).toEqual({ hoId: 'HO-0002', runId: 'RUN-0001' });
   });
 
-  it('a running handoff of another work item is not found', async () => {
-    await writeHandoff(repo, 'HO-0002', { workItem: 'WK-0002' });
-    await writeRunState(repo, 'HO-0002', 'RUN-0001', { status: 'running', heartbeat_at: new Date().toISOString(), pid: 999999999 });
+  it('a running run recording another work_item is not found', async () => {
+    await writeRunState(repo, 'HO-0002', 'RUN-0001', {
+      status: 'running',
+      heartbeat_at: new Date().toISOString(),
+      pid: 999999999,
+      work_item: 'WK-0002',
+      mode: 'implement',
+    });
+
+    const result = await findActiveWorkItemRun(repo, WK);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data).toBeNull();
+  });
+
+  it('a running run recording a non-implement mode is not found, even with a matching work_item', async () => {
+    await writeRunState(repo, 'HO-0002', 'RUN-0001', {
+      status: 'running',
+      heartbeat_at: new Date().toISOString(),
+      pid: 999999999,
+      work_item: WK,
+      mode: 'code_review',
+    });
 
     const result = await findActiveWorkItemRun(repo, WK);
     expect(result.ok).toBe(true);
@@ -541,8 +570,13 @@ describe('findActiveWorkItemRun', () => {
   });
 
   it('a running state with an old heartbeat and a dead pid is not active', async () => {
-    await writeHandoff(repo, 'HO-0002', { workItem: WK });
-    await writeRunState(repo, 'HO-0002', 'RUN-0001', { status: 'running', heartbeat_at: '2000-01-01T00:00:00.000Z', pid: 999999999 });
+    await writeRunState(repo, 'HO-0002', 'RUN-0001', {
+      status: 'running',
+      heartbeat_at: '2000-01-01T00:00:00.000Z',
+      pid: 999999999,
+      work_item: WK,
+      mode: 'implement',
+    });
 
     const result = await findActiveWorkItemRun(repo, WK);
     expect(result.ok).toBe(true);
@@ -550,13 +584,40 @@ describe('findActiveWorkItemRun', () => {
     expect(result.data).toBeNull();
   });
 
-  it('the excluded handoff is not found, even with a fresh heartbeat', async () => {
-    await writeHandoff(repo, 'HO-0002', { workItem: WK });
-    await writeRunState(repo, 'HO-0002', 'RUN-0001', { status: 'running', heartbeat_at: new Date().toISOString(), pid: 999999999 });
+  it('excludeRunId leaves out that one run by run id, even with a fresh heartbeat', async () => {
+    await writeRunState(repo, 'HO-0002', 'RUN-0001', {
+      status: 'running',
+      heartbeat_at: new Date().toISOString(),
+      pid: 999999999,
+      work_item: WK,
+      mode: 'implement',
+    });
 
-    const result = await findActiveWorkItemRun(repo, WK, 'HO-0002');
+    const result = await findActiveWorkItemRun(repo, WK, 'RUN-0001');
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.data).toBeNull();
+  });
+
+  it('excludeRunId does not leave out a different run id under the same handoff id', async () => {
+    await writeRunState(repo, 'HO-0002', 'RUN-0001', {
+      status: 'running',
+      heartbeat_at: new Date().toISOString(),
+      pid: 999999999,
+      work_item: WK,
+      mode: 'implement',
+    });
+    await writeRunState(repo, 'HO-0002', 'RUN-0002', {
+      status: 'running',
+      heartbeat_at: new Date().toISOString(),
+      pid: 999999999,
+      work_item: WK,
+      mode: 'implement',
+    });
+
+    const result = await findActiveWorkItemRun(repo, WK, 'RUN-0001');
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data).toEqual({ hoId: 'HO-0002', runId: 'RUN-0002' });
   });
 });

@@ -1153,36 +1153,14 @@ ${slicesSection()}`, 'utf8');
     expect(result.ok).toBe(true);
   });
 
-  it('an active run of another implement handoff of the same work item refuses ACTIVE_RUN_EXISTS naming it', async () => {
-    await mkdir(join(repo, 'wiki', 'handoffs'), { recursive: true });
-    await writeFile(
-      join(repo, 'wiki', 'handoffs', 'HO-9403.md'),
-      [
-        '---',
-        'id: HO-9403',
-        'title: "Running fixture"',
-        'mode: implement',
-        'write_scope: []',
-        'base_ref: null',
-        'web: false',
-        'credentials: []',
-        'read_first: []',
-        `work_item: ${WK}`,
-        `slice: ${SLICE_ID}`,
-        'acceptance:',
-        '  - "AC-1: placeholder"',
-        'validation: ["true"]',
-        'status: draft',
-        '---',
-        '',
-        '# HO-9403',
-        '',
-      ].join('\n'),
-      'utf8',
-    );
+  it('an active run of another implement handoff of the same work item refuses ACTIVE_RUN_EXISTS naming it, with no handoff file on disk at all (WK-0461 s3: run states alone)', async () => {
     const runDir = join(repo, '.agent-runs', 'runs', 'HO-9403', 'RUN-0001');
     await mkdir(runDir, { recursive: true });
-    await writeFile(join(runDir, 'state.json'), JSON.stringify({ status: 'running', heartbeat_at: new Date().toISOString(), pid: 999999999 }), 'utf8');
+    await writeFile(
+      join(runDir, 'state.json'),
+      JSON.stringify({ status: 'running', heartbeat_at: new Date().toISOString(), pid: 999999999, work_item: WK, mode: 'implement' }),
+      'utf8',
+    );
 
     const result = await checkAdmission(chainHandoff({ id: 'HO-9401', base_ref: null }), repo);
     expect(result.ok).toBe(false);
@@ -1194,37 +1172,32 @@ ${slicesSection()}`, 'utf8');
   });
 
   it('an active run of another work item does not block', async () => {
-    await mkdir(join(repo, 'wiki', 'handoffs'), { recursive: true });
-    await writeFile(
-      join(repo, 'wiki', 'handoffs', 'HO-9404.md'),
-      [
-        '---',
-        'id: HO-9404',
-        'title: "Running fixture, other work item"',
-        'mode: implement',
-        'write_scope: []',
-        'base_ref: null',
-        'web: false',
-        'credentials: []',
-        'read_first: []',
-        'work_item: WK-9999',
-        `slice: ${SLICE_ID}`,
-        'acceptance:',
-        '  - "AC-1: placeholder"',
-        'validation: ["true"]',
-        'status: draft',
-        '---',
-        '',
-        '# HO-9404',
-        '',
-      ].join('\n'),
-      'utf8',
-    );
     const runDir = join(repo, '.agent-runs', 'runs', 'HO-9404', 'RUN-0001');
     await mkdir(runDir, { recursive: true });
-    await writeFile(join(runDir, 'state.json'), JSON.stringify({ status: 'running', heartbeat_at: new Date().toISOString(), pid: 999999999 }), 'utf8');
+    await writeFile(
+      join(runDir, 'state.json'),
+      JSON.stringify({ status: 'running', heartbeat_at: new Date().toISOString(), pid: 999999999, work_item: 'WK-9999', mode: 'implement' }),
+      'utf8',
+    );
 
     const result = await checkAdmission(chainHandoff({ id: 'HO-9401', base_ref: null, base_sha: headSha() }), repo);
     expect(result.ok).toBe(true);
+  });
+
+  it('the handoff\'s own excludeRunId admits it; omitting it refuses ACTIVE_RUN_EXISTS against its own just-written run', async () => {
+    const runDir = join(repo, '.agent-runs', 'runs', 'HO-9401', 'RUN-self');
+    await mkdir(runDir, { recursive: true });
+    await writeFile(
+      join(runDir, 'state.json'),
+      JSON.stringify({ status: 'running', heartbeat_at: new Date().toISOString(), pid: 999999999, work_item: WK, mode: 'implement' }),
+      'utf8',
+    );
+
+    const withoutExclude = await checkAdmission(chainHandoff({ id: 'HO-9401', base_ref: null, base_sha: headSha() }), repo);
+    expect(withoutExclude.ok).toBe(false);
+    if (!withoutExclude.ok) expect(withoutExclude.error).toBe('ACTIVE_RUN_EXISTS');
+
+    const withExclude = await checkAdmission(chainHandoff({ id: 'HO-9401', base_ref: null, base_sha: headSha() }), repo, 'RUN-self');
+    expect(withExclude.ok).toBe(true);
   });
 });

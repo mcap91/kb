@@ -98,7 +98,10 @@ passes: the jail, host validation, a code review, a judgment per finding, the fi
 `merge-delivery`. Every refusal writing that row can give is given here too — `MISSING_FIELD` when the
 table has several rows and no `slice` is given, listing the row ids; `SLICE_NOT_READY` when the row is
 already delivered. A refusal after the handoff is written (an unknown model, `ACTIVE_RUN_EXISTS`, an
-admission refusal) removes the file; `allocate` can hand the handoff id it used out again. A job-only field (`title`,
+admission refusal), before a controller was spawned, removes the file; `allocate` can hand the handoff id
+it used out again. Once a controller was spawned, the file stays instead, as the record of that run,
+whatever the start gate says — the refusal names the handoff id and the run id and says the run may
+still be live (`status`, `stop-run`). A job-only field (`title`,
 `acceptance`, `validation`, `objective`, `context`, `constraints`, `expected_output`, `read_first`)
 given on `work_item` or `mode: code_review` is refused `INVALID_HANDOFF`, naming every one given.
 
@@ -130,8 +133,9 @@ its run started; the reviewer starts whether that evidence is green or red. `mod
 other inputs are `work_item`, `model`, `backend`, `effort`, `preflight` and `verbose`: `slice`, `fixup_context`,
 `vars`, or any grant given with it is refused `INVALID_HANDOFF`, naming every one given, because a
 review's envelope comes from the implement handoff it reviews, never from this call. No `work_item` is refused
-`MISSING_FIELD`, naming `work_item`. A refusal after the review handoff is written removes it, the same as any
-other form; a second call writes a new review handoff.
+`MISSING_FIELD`, naming `work_item`. A refusal after the review handoff is written, before a controller
+was spawned, removes it, the same as any other form (once a controller was spawned, the file stays
+instead, as that run's own record); a second call writes a new review handoff.
 
 A job `mode` (`redteam`, `research` or `explore_code`) writes the handoff for the same `title`,
 `acceptance`, `validation` and optional fields (`objective`, `context`, `constraints`, `expected_output`,
@@ -140,8 +144,9 @@ A job `mode` (`redteam`, `research` or `explore_code`) writes the handoff for th
 work item, if any, with `work_item`. A job `mode` missing `title`, `acceptance` or
 `validation` is refused `MISSING_FIELD`, naming the missing inputs; every other refusal admission gives
 for it (for example `ENVELOPE_EXCEEDS_MODE` for `web: true` on `explore_code`, or for `runtime_envs`) is
-given here too, with the same code. A refusal after the write removes the handoff file, as for every
-other form.
+given here too, with the same code. A refusal after the write, before a controller was spawned,
+removes the handoff file, as for every other form; once a controller was spawned, the file stays
+instead, as that run's own record.
 
 Every successful `dispatch` result carries `handoffRelativePath`, the repository-relative path of the
 handoff the run uses, and `writeScope`, the write scope written into it — except a `mode: code_review`
@@ -1859,14 +1864,20 @@ consuming repo, the write scope never overlaps them — those trees belong to th
 handoff's write scope names. `status` and `stop-run` still work while stale, so a stale session can see and
 stop its runs.
 
-`ACTIVE_RUN_EXISTS` refuses a second active run of one handoff, and an implement run while another
-implement handoff of the same work item is running. Other handoffs dispatch concurrently, each in its
-own clone of `base_sha`. Only merges to main serialize.
+`ACTIVE_RUN_EXISTS` refuses one implement run per work item at a time: an implement handoff of a work
+item while another implement handoff of that same work item is running. Other handoffs dispatch
+concurrently, each in its own clone of `base_sha`. Only merges to main serialize. This is the one
+check admission, `merge-delivery` and `abandon-delivery` each run (`findActiveWorkItemRun`,
+work-item-chain.ts) — from run states alone, never a handoff file read: a run's `state.json` records
+its own `work_item`, `slice` and `mode` from its first write, so the check still finds an active run
+once its handoff file is gone. The run being admitted excludes only itself, by run id, so the
+controller's own re-run of admission (inside its spawned run) never refuses itself.
 
-The second of those two checks is itself a check-then-act race: admission's own scan of `state.json`
+This check is itself a check-then-act race: admission's own scan of `state.json`
 files only sees a run once its controller has written one, so two `dispatch` calls for implement
 handoffs of the same work item, started within the same few seconds, can both pass admission before
-either controller exists. `launchDispatchBackground` closes that window with a start lock, taken right
+either controller exists. `launchDispatchBackground` closes that window with a start lock — the work
+item's own start reservation — taken right
 after the handoff parses and before admission runs: an implement handoff with a `work_item` takes
 `.agent-runs/locks/start-<work item>.lock` — one file per work item, not per handoff or per slice, since
 kb already allows only one implement run per work item at a time. The lock is held until its own start
@@ -1877,6 +1888,13 @@ refusal means a START is in progress, not necessarily a running worker yet. The 
 over, when its holder's pid is dead and the file's mtime is older than the start gate's own timeout; a
 launcher killed hard (the controller spawn never even completing) leaves the lock in place until both
 of those are true, same as any other holder.
+
+A start refused before its controller process was spawned (admission, model resolution, the start lock
+itself) removes the handoff file the earlier write wrote, so `allocate` can hand that id out again. Once
+a controller was spawned, the handoff file stays as the record of that run instead, whatever the start
+gate says afterward — a timeout, or the controller exiting before the gate confirmed it: the refusal
+names the handoff id and the run id and says the run may still be live (check `status`, or stop it with
+`stop-run`). The same rule holds for a review handoff and a job handoff.
 
 `dispatch` itself is background-only: it returns a `watch` command immediately rather than blocking on
 the worker. A refusal above happens synchronously, before that background run is even started. A refusal the

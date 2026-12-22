@@ -2187,7 +2187,11 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
   // missing/stale_write_scope, missing_read_first, dirty_repo, bad_base_ref,
   // bad_data_mount, base_drift; resolves base_sha.
   logVerbose(verbose, `running admission checks for ${handoff.id}`);
-  const admission = await checkAdmission(handoff, dir);
+  // opts.runId is already known here (the controller's own --run-id, injected pre-spawn by
+  // launchDispatchBackground): this re-run of admission is the controller checking itself in,
+  // after its own `running` state.json write — excludeRunId (checkWorkItemChain's
+  // findActiveWorkItemRun) is what keeps that self-write from refusing this very call.
+  const admission = await checkAdmission(handoff, dir, opts.runId);
   if (!admission.ok) return admission;
 
   // Per-HO watchdog override, admission-capped (WORKER_TIMEOUT_EXCEEDS_CAP)

@@ -296,21 +296,22 @@ export async function findWorkItemChainHead(
 }
 
 /**
- * `excludeHoId`'s own run directories are skipped (a run checks the OTHER implement
- * handoffs of its work item, never itself). For each other `.agent-runs/runs/HO-NNNN`
- * directory and each run directory inside it whose `state.json` reads as an object
- * `isRunActive` accepts, parses `wiki/handoffs/<id>.md` live from disk and returns the
- * first whose handoff parses with `mode: implement` and `work_item` equal to `workItem`. No
- * runs directory (`ENOENT`), or no match: `ok(null)`. Another error listing the runs
- * directory is `fail('LOOKUP_FAILED', ...)` with the cause; an unreadable run directory
- * or state file is skipped. Uses its own small readdir/JSON reader rather than
- * dispatch-background.ts's private `listRunIds`/`tryReadJson`, which would make an
- * import cycle (dispatch-background.ts imports admission.ts, which needs this function).
+ * WK-0461 s3: run states alone, never a handoff file read — a run's own `state.json` records its
+ * `work_item` and `mode` from its first write (`buildRunningState`, dispatch-controller-entry.ts),
+ * so this never parses `wiki/handoffs/<id>.md` and finds a match even once that file is gone (a
+ * refused start before its controller spawned removes it; see `dispatch-background.ts`). `excludeRunId`
+ * leaves out one run BY RUN ID, never by handoff id: the controller's own re-run of admission passes
+ * its own run id so it never refuses itself, while every OTHER run of the same handoff id (there is
+ * normally at most one) still counts. For each other `.agent-runs/runs/HO-NNNN` directory and each run
+ * directory inside it whose `state.json` reads as an object `isRunActive` accepts, returns the first
+ * whose state records `mode: 'implement'` and `work_item` equal to `workItem`. No runs directory
+ * (`ENOENT`), or no match: `ok(null)`. Another error listing the runs directory is
+ * `fail('LOOKUP_FAILED', ...)` with the cause; an unreadable run directory or state file is skipped.
  */
 export async function findActiveWorkItemRun(
   repoRoot: string,
   workItem: string,
-  excludeHoId?: string,
+  excludeRunId?: string,
 ): Promise<DispatchResult<{ hoId: string; runId: string } | null>> {
   const runsRoot = join(repoRoot, '.agent-runs', 'runs');
   let hoIds: string[];
@@ -322,7 +323,6 @@ export async function findActiveWorkItemRun(
   }
 
   for (const hoId of hoIds) {
-    if (hoId === excludeHoId) continue;
     let runIds: string[];
     try {
       runIds = await readdir(join(runsRoot, hoId));
@@ -330,6 +330,7 @@ export async function findActiveWorkItemRun(
       continue; // Unreadable run directory — skipped.
     }
     for (const runId of runIds) {
+      if (runId === excludeRunId) continue;
       let state: Record<string, unknown>;
       try {
         state = JSON.parse(await readFile(join(runsRoot, hoId, runId, 'state.json'), 'utf-8')) as Record<string, unknown>;
@@ -337,11 +338,8 @@ export async function findActiveWorkItemRun(
         continue; // Unreadable or malformed state file — skipped.
       }
       if (typeof state !== 'object' || state === null || !isRunActive(state)) continue;
-
-      const parsed = await parseHandoff(join(repoRoot, 'wiki', 'handoffs', `${hoId}.md`));
-      if (!parsed.ok) continue;
-      if (parsed.data.mode !== 'implement') continue;
-      if (parsed.data.work_item !== workItem) continue;
+      if (state.mode !== 'implement') continue;
+      if (state.work_item !== workItem) continue;
       return ok({ hoId, runId });
     }
   }
