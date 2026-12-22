@@ -49,6 +49,26 @@ const ORCHESTRATOR_PARALLEL_SENTENCE =
   'Two work items build at once only when `parallel-check` passes for them; the slices of one work ' +
   'item are always sequential.';
 
+const overseerPath = path.join(repoRoot, 'contract/roles/overseer.md');
+
+const OVERSEER_PARALLEL_SENTENCE =
+  'Before you recommend that two work items build at once, run `parallel-check` for them, and ' +
+  'recommend it only when the check passes.';
+
+const OVERSEER_DEFECT_SENTENCE =
+  "When you confirm a defect, take the orchestrator's path: if it lies inside the scope of an open " +
+  'work item, it goes to that work item, as a finding for its orchestrator or an edit to its record; ' +
+  'if not, settle with the resolve skill whether the work needs to exist, and when it does, file a ' +
+  'work item for it with the kb-wiki `create` tool, with the evidence, and name it in your report; ' +
+  'filing it needs no operator ruling.';
+
+const OVERSEER_EDIT_SENTENCE =
+  'You write and run no code, dispatch nothing and author no handoffs; you may edit wiki records.';
+
+const OVERSEER_RULING_SHAPE =
+  'what to update in the wiki (the orchestrator executes an update to its own running work item; you ' +
+  'make every other update)';
+
 const ORCHESTRATOR_WIDENING_SENTENCE_1 =
   "When the host's run of a delivery is red on a test file outside its slice row, add that file to the " +
   "row's `write_scope` and, in the same edit, to the work item's own `write_scope` field, with a Notes " +
@@ -134,6 +154,19 @@ describe('a slice names the test files it writes', () => {
     const orchestratorText = fs.readFileSync(orchestratorPath, 'utf-8');
     expect(orchestratorText).toContain(ORCHESTRATOR_PARALLEL_SENTENCE);
     expect(orchestratorText).not.toContain('Decide which work items can be dispatched in parallel');
+  });
+
+  // Why: the overseer recommends what builds side by side and files the work a defect needs, so its
+  // role names the check it runs first and the path a defect takes.
+  it('states the parallel-check sentence, the defect path, the wiki-edit sentence and the ruling shape in the overseer role', () => {
+    const overseerText = fs.readFileSync(overseerPath, 'utf-8');
+    expect(overseerText).toContain(OVERSEER_PARALLEL_SENTENCE);
+    expect(overseerText).toContain(OVERSEER_DEFECT_SENTENCE);
+    expect(overseerText).toContain(OVERSEER_EDIT_SENTENCE);
+    expect(overseerText).toContain(OVERSEER_RULING_SHAPE);
+    expect(overseerText).toContain('dispatch nothing');
+    expect(overseerText).not.toContain('never edit WK or IN records');
+    expect(overseerText).not.toContain('never edits WK or IN records');
   });
 
   // Why: each widening sentence is its own pin, so a planted removal of just one fails only that pin.
