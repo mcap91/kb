@@ -86,3 +86,49 @@ describe('buildClaudeSettingsJson — exact-file binds, no Edit allow entries', 
     );
   });
 });
+
+// ---------------------------------------------------------------------------
+// The one rule for a worker's own harness web tools — granted when,
+// and only when, mode is "research" AND web is true. Every other mode/web
+// combination denies WebSearch/WebFetch exactly as before this slice, and
+// every other allow/deny entry is unaffected by the `web` input.
+// ---------------------------------------------------------------------------
+describe('buildClaudeSettingsJson — web tools granted only for research + web:true', () => {
+  const modes = ['implement', 'code_review', 'redteam', 'research', 'explore_code'];
+
+  it('allows and leaves undenied WebSearch/WebFetch only for research+web:true; denies both in every other of the ten mode/web combinations; every other allow/deny entry is identical across all ten', () => {
+    for (const mode of modes) {
+      for (const web of [false, true]) {
+        const writeScope = mode === 'implement' ? ['docs/notes.md'] : [];
+        const json = buildClaudeSettingsJson(writeScope, clonePath, mode, [], web);
+        const settings = JSON.parse(json);
+        const granted = mode === 'research' && web;
+
+        if (granted) {
+          expect(settings.permissions.allow).toEqual(
+            expect.arrayContaining(['WebSearch', 'WebFetch']),
+          );
+          expect(settings.permissions.deny).not.toContain('WebSearch');
+          expect(settings.permissions.deny).not.toContain('WebFetch');
+        } else {
+          expect(settings.permissions.allow).not.toContain('WebSearch');
+          expect(settings.permissions.allow).not.toContain('WebFetch');
+          expect(settings.permissions.deny).toEqual(
+            expect.arrayContaining(['WebSearch', 'WebFetch']),
+          );
+        }
+
+        // Every other allow/deny entry (Read/Bash allow; Task/Agent/Workflow/
+        // Skill/Monitor/Edit/Write/NotebookEdit deny) is unaffected by `web`.
+        const nonWebAllow = settings.permissions.allow.filter(
+          (entry: string) => entry !== 'WebSearch' && entry !== 'WebFetch',
+        );
+        const nonWebDeny = settings.permissions.deny.filter(
+          (entry: string) => entry !== 'WebSearch' && entry !== 'WebFetch',
+        );
+        expect(nonWebAllow).toEqual([`Read(//${clonePath.slice(1)}/**)`, 'Bash']);
+        expect(nonWebDeny).toEqual(['Task', 'Agent', 'Workflow', 'Skill', 'Monitor', 'Edit', 'Write', 'NotebookEdit']);
+      }
+    }
+  });
+});

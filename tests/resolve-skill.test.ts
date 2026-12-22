@@ -117,18 +117,16 @@ describe('contract/templates/escalation.md', () => {
   });
 });
 
-describe('contract/skills/resolve/SKILL.md — no in-session subagent with kb-dispatch; a headless seat\'s cold check is pending', () => {
+describe('contract/skills/resolve/SKILL.md — no repo-without-kb-dispatch fallback; a headless seat\'s cold check is pending', () => {
   const normalized = skillText.replace(/\s+/g, ' ');
 
-  const sentence1 = 'Never start an in-session subagent for them in a repository with kb-dispatch.';
-  const sentence2 =
+  const sentence1 = 'Never start an in-session subagent for them.';
+  const removedSentence2 =
     'In a repository without kb-dispatch, an in-session read-only subagent may ' +
     'run them, unless a rule of the repository or of your launcher forbids it; such a rule ' +
     'always wins.';
-  const sentence3 =
-    'An interactive seat, with the operator in session: run the check as one kb-dispatch ' +
-    '`redteam` handoff (in a repository without kb-dispatch, one fresh read-only subagent), ' +
-    'given only the choice and its evidence, asked to refute it.';
+  const removedSentence3Clause = '(in a repository without kb-dispatch, one fresh read-only subagent)';
+  const removedQualifier = 'in a repository with kb-dispatch';
 
   it('drops the old in-session-subagent-by-default text', () => {
     expect(normalized).not.toContain('use a read-only explore subagent');
@@ -136,20 +134,24 @@ describe('contract/skills/resolve/SKILL.md — no in-session subagent with kb-di
     expect(normalized).not.toContain('Subagents are read-only');
   });
 
-  it('tells a seat never to start an in-session subagent with kb-dispatch, and step 5 to write pending and run the cold check as a kb-dispatch redteam handoff', () => {
-    expect(normalized).toContain('Never start an in-session subagent');
+  it('drops every repository-without-kb-dispatch sentence and qualifier', () => {
+    expect(normalized).not.toContain(removedSentence2);
+    expect(normalized).not.toContain(removedSentence3Clause);
+    expect(normalized).not.toContain(removedQualifier);
+  });
+
+  it('tells a seat never to start an in-session subagent, and step 5 to write pending and run the cold check as a kb-dispatch redteam handoff', () => {
+    expect(normalized).toContain(sentence1);
     expect(normalized).toContain('write `pending`');
     expect(normalized).toContain('kb-dispatch `redteam` handoff');
   });
 
-  it('carries "subagent" in exactly the three allowed sentences: cutting them out of the normalized text leaves none', () => {
-    expect(normalized).toContain(sentence1);
-    expect(normalized).toContain(sentence2);
-    expect(normalized).toContain(sentence3);
-    const withoutAllowed = normalized
-      .split(sentence1).join('')
-      .split(sentence2).join('')
-      .split(sentence3).join('');
+  it('step 3 tells the seat to set web: true on the research handoff it runs for a web leg', () => {
+    expect(normalized).toContain('`research` for the web — set `web: true` on the `research` handoff.');
+  });
+
+  it('carries "subagent" in exactly the one allowed sentence: cutting it out of the normalized text leaves none', () => {
+    const withoutAllowed = normalized.split(sentence1).join('');
     expect(withoutAllowed).not.toContain('subagent');
   });
 });

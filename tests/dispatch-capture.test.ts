@@ -161,6 +161,52 @@ describe('capture.ts — writeResponseDoc resumedFrom', () => {
 });
 
 // ---------------------------------------------------------------------------
+// capture.ts — writeResponseDoc's web_granted frontmatter field
+// ---------------------------------------------------------------------------
+
+describe('capture.ts — writeResponseDoc web_granted', () => {
+  let runDir: string | undefined;
+
+  afterEach(async () => {
+    if (runDir) await rm(runDir, { recursive: true, force: true });
+    runDir = undefined;
+  });
+
+  const delivery: DeliveryOutcome = {
+    status: 'delivered',
+    branch: 'dispatch/HO-0004',
+    commitSha: 'abc123',
+    changedFiles: ['src/a.ts'],
+  };
+
+  it('records the web grant as granted when webGranted is true', async () => {
+    runDir = await mkdtemp(join(tmpdir(), 'kb-capture-web-granted-'));
+    const result = await writeResponseDoc({
+      runDir,
+      handoff: { id: 'HO-0004', title: 'Web fixture', mode: 'research' },
+      delivery,
+      webGranted: true,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data.responseContent).toContain('web_granted: true');
+  });
+
+  it('records the web grant as not granted when webGranted is false or omitted', async () => {
+    runDir = await mkdtemp(join(tmpdir(), 'kb-capture-web-not-granted-'));
+    const result = await writeResponseDoc({
+      runDir,
+      handoff: { id: 'HO-0004', title: 'Web fixture', mode: 'implement' },
+      delivery,
+      webGranted: false,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data.responseContent).toContain('web_granted: false');
+  });
+});
+
+// ---------------------------------------------------------------------------
 // capture.ts — writeResponseDoc's started_at / completed_at frontmatter
 // ---------------------------------------------------------------------------
 

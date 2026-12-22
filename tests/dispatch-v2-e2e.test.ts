@@ -2366,6 +2366,82 @@ describe('dispatch v2 e2e (fake-tier) — WK-0125 implement-mode constrained dec
 });
 
 // ---------------------------------------------------------------------------
+// A worker gets its harness's own web tools when, and only when,
+// its mode is "research" and its handoff carries web: true. Codex has no
+// settings.json allow/deny list (that's Claude's own mechanism, covered in
+// tests/dispatch-v2-claude-settings.test.ts); instead the exec line itself
+// turns Codex CLI 0.166.0's default-on live web search off explicitly via
+// `-c web_search=disabled`, in every combination except research+web:true,
+// which turns it on via `-c web_search=live`.
+// ---------------------------------------------------------------------------
+
+describe('dispatch v2 e2e (fake-tier) — Codex web_search config key (mocked spawnIsolated)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const CODEX_BACKENDS = {
+    'codex-saas': { family: 'codex', base_url: null, api_key_env: null },
+  };
+  const CODEX_MODELS = {
+    'gpt-5.5': { available_on: ['codex-saas'], model_id: 'gpt-5.5' },
+  };
+
+  it('research + web:true turns live web search on (-c web_search=live) — fails on the code at this slice\'s base', async () => {
+    const repoRoot = await setupS3Repo({ backends: CODEX_BACKENDS, models: CODEX_MODELS, mode: 'research', web: true });
+    const { getInnerScript } = mockSpawnIsolated(readFixtureFile('codex-exec-output-stream-json.jsonl'));
+    stubToolchainProbes({ name: 'codex', path: '/usr/bin/codex' });
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-S3TEST.md',
+        model: 'gpt-5.5',
+        backend: 'codex-saas',
+        preflight: false,
+      });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+
+      const innerScript = getInnerScript();
+      expect(innerScript).toContain('-c web_search=live');
+      expect(innerScript).not.toContain('-c web_search=disabled');
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    { mode: 'implement' as const, web: true },
+    { mode: 'implement' as const, web: false },
+    { mode: 'research' as const, web: false },
+    { mode: 'code_review' as const, web: false },
+    { mode: 'redteam' as const, web: false },
+    { mode: 'explore_code' as const, web: false },
+  ])('every admission-admitted combination other than research+web:true turns web search off ($mode, web:$web)', async ({ mode, web }) => {
+    const repoRoot = await setupS3Repo({ backends: CODEX_BACKENDS, models: CODEX_MODELS, mode, web });
+    const { getInnerScript } = mockSpawnIsolated(readFixtureFile('codex-exec-output-stream-json.jsonl'));
+    stubToolchainProbes({ name: 'codex', path: '/usr/bin/codex' });
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-S3TEST.md',
+        model: 'gpt-5.5',
+        backend: 'codex-saas',
+        preflight: false,
+      });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+
+      const innerScript = getInnerScript();
+      expect(innerScript).toContain('-c web_search=disabled');
+      expect(innerScript).not.toContain('-c web_search=live');
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Value-list secret scrubber wiring — runDispatch builds the list from the
 // exact resolved credential pairs (profile inject vars + the backend key)
 // and hands it to spawnIsolated, per family. These go through the real

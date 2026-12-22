@@ -1127,6 +1127,19 @@ export async function computeKeptWorkSkeletonPaths(clonePath: string, headSha: s
 
 
 /**
+ * The one rule for a worker's own harness web tools (Claude `WebSearch`/
+ * `WebFetch`, Codex live search): granted when, and only when, the
+ * handoff's mode is `research` AND its `web` field is `true`. Every other
+ * mode/web combination — including `implement` with `web: true`, which only
+ * opens the jail's forwarder — gets none of the harness's own web tools.
+ * Read from both the Claude settings builder and the Codex launch below;
+ * do not re-derive this condition at either call site.
+ */
+function webToolsGranted(mode: string, web: boolean): boolean {
+  return mode === 'research' && web;
+}
+
+/**
  * Build the Claude settings.json content injected at
  * `/tmp/.claude-settings/settings.json`. `Edit`, `Write`
  * and `NotebookEdit` are denied in EVERY mode — a managed Claude worker
@@ -1149,15 +1162,20 @@ export async function computeKeptWorkSkeletonPaths(clonePath: string, headSha: s
  * of `Bash` would otherwise hit a permission denial and fail the run. Each
  * entry is absolute and is emitted as `Read(//<path>)` (an exact file, no
  * `/**`); an empty list renders exactly the clone-wide `Read` plus `Bash`.
- * The rest of the deny list closes off subagent/web tools
- * entirely — `--permission-mode default` + `--settings <path>` (pipeline.ts's
- * Claude branch) make this allow-list the SOLE grant.
+ * `Task`/`Agent`/`Workflow`/`Skill`/`Monitor` are denied in every mode — a
+ * worker never gets subagent/orchestration tools. `WebFetch`/`WebSearch` are
+ * denied UNLESS `webToolsGranted(mode, web)` holds, in which case both are
+ * allowed outright and dropped from the deny list instead — off the deny
+ * list alone is not enough, because `--permission-mode default` (pipeline.ts's
+ * Claude branch) makes this allow list the SOLE grant, so a tool only off
+ * the deny list with no matching allow entry is still refused.
  */
 export function buildClaudeSettingsJson(
   writeScope: string[],
   clonePath: string,
   mode: string,
   readFiles: ReadonlyArray<string>,
+  web: boolean = false,
 ): string {
   // WK-0131: mode=implement requires a non-empty write_scope (admission.ts's
   // MISSING_WRITE_SCOPE gate already guarantees this pre-spawn — this is
@@ -1192,10 +1210,14 @@ export function buildClaudeSettingsJson(
   // absolute pattern is immune to `cd`.
   const clonePathTrimmed = clonePath.replace(/^\/+/, '');
   const readFileRules = readFiles.map((entry) => `Read(//${entry.replace(/^\/+/, '')})`);
+  const webGranted = webToolsGranted(mode, web);
   const settings = {
     permissions: {
-      allow: [`Read(//${clonePathTrimmed}/**)`, ...readFileRules, 'Bash'],
-      deny: ['WebFetch', 'WebSearch', 'Task', 'Agent', 'Workflow', 'Skill', 'Monitor', 'Edit', 'Write', 'NotebookEdit'],
+      allow: [`Read(//${clonePathTrimmed}/**)`, ...readFileRules, 'Bash', ...(webGranted ? ['WebSearch', 'WebFetch'] : [])],
+      deny: [
+        ...(webGranted ? [] : ['WebFetch', 'WebSearch']),
+        'Task', 'Agent', 'Workflow', 'Skill', 'Monitor', 'Edit', 'Write', 'NotebookEdit',
+      ],
       disableBypassPermissionsMode: 'disable',
     },
   };
@@ -2441,6 +2463,14 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       // no read-back needed (contrast the claude branch below).
       const codexSchemaSuffix =
         recoverySchemaContent !== undefined ? ` --output-schema ${shQuote(RECOVERY_SCHEMA_JAIL_PATH)}` : '';
+      // webToolsGranted(mode, web) above is the one rule. Codex CLI 0.166.0
+      // has live web search on by default and the jail gives it no
+      // config.toml, so every non-granted case must turn it off explicitly
+      // or the default would hold. `-c web_search=<value>` sets the config
+      // key directly (`"live"` | `"disabled"`), the same form for both
+      // cases, so it needs no `--search`-style positional placement before
+      // the `exec` subcommand.
+      const codexWebSearchSuffix = ` -c web_search=${webToolsGranted(handoff.mode, handoff.web) ? 'live' : 'disabled'}`;
       // WK-0174: exec by the resolve-first absolute path, never bare `codex`
       // — a bare-name exec relies on the jail's inherited PATH, which points
       // at symlink-farm dirs (e.g. fnm multishell's /run/user/.../bin) that
@@ -2453,7 +2483,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       execLines = [
         `PROMPT=$(cat ${shQuote(promptPath)})`,
         buildJailPathExport(toolchainResult, admission.data.runtimeEnvPaths),
-        `exec ${shQuote(toolchainResult.cliRealPath)} exec "$PROMPT" --sandbox ${sandbox} --json -o ${shQuote(codexOutputPath)} --model ${shQuote(model.modelId)}${codexEffortSuffix}${codexSchemaSuffix}`,
+        `exec ${shQuote(toolchainResult.cliRealPath)} exec "$PROMPT" --sandbox ${sandbox} --json -o ${shQuote(codexOutputPath)} --model ${shQuote(model.modelId)}${codexEffortSuffix}${codexSchemaSuffix}${codexWebSearchSuffix}`,
       ];
       if (recoverySchemaContent !== undefined) {
         bwrapInjectedFiles = [{ content: recoverySchemaContent, dest: RECOVERY_SCHEMA_JAIL_PATH }];
@@ -2472,7 +2502,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       // those two files so a reviewer can open them with its own tool. Every
       // other run passes an empty list.
       const readFiles = stagedEvidence.data === null ? [] : [stagedEvidence.data.evidencePath, stagedEvidence.data.responsePath];
-      const claudeSettingsContent = buildClaudeSettingsJson(handoff.write_scope, clonePath, handoff.mode, readFiles);
+      const claudeSettingsContent = buildClaudeSettingsJson(handoff.write_scope, clonePath, handoff.mode, readFiles, handoff.web);
 
       buildClaudeInvocation(assembled.data.text, model, clonePath, claudeSettingsPath, opts.effort);
       // WK-0122: config-driven effort splice, inserted BEFORE the `--`
@@ -3468,6 +3498,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       accumulatedText,
       claudeReportedModels,
       credentialsGranted: credResult.data.granted,
+      webGranted: handoff.web,
       recoveryEvidence,
       agentFile: assembled.data.agentFile,
       // Resolved-value provenance (S3 ruling 8): the real endpoint the tunnel

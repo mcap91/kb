@@ -697,6 +697,15 @@ export interface CaptureOpts {
   accumulatedText?: string;
   /** Credential profile names granted for this run (names only; S3 T10). */
   credentialsGranted?: string[];
+  /**
+   * Whether this run's handoff carried `web: true` — the open
+   * forwarder grant, not whether the harness's own web tools (Claude
+   * WebSearch/WebFetch, Codex live search) were granted; that is a
+   * narrower condition (`research` mode AND this flag) decided in
+   * pipeline.ts, never here. Rendered as `web_granted` in the response
+   * doc frontmatter, beside `credentials_granted`, for every run.
+   */
+  webGranted?: boolean;
   /** Resolved backend base_url actually used (never the {{WIN_HOST}} template; S3 ruling 8). */
   baseUrl?: string;
   /** Resolved backend name (S3 ruling 1/8). */
@@ -1312,6 +1321,7 @@ export async function writeResponseDoc(opts: CaptureOpts): Promise<DispatchResul
     `branch: ${branch}`,
     `changed_files: ${changedFilesYaml}`,
     `credentials_granted: ${credentialsGrantedYaml}`,
+    `web_granted: ${opts.webGranted ?? false}`,
     `effort_requested: ${opts.effort ?? ''}`,
     ...(opts.startedAt ? [`started_at: ${opts.startedAt}`] : []),
     `completed_at: ${new Date().toISOString()}`,

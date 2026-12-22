@@ -58,10 +58,8 @@ task states the question, the output fields you need, and "cite every claim". Bu
 four search handoffs.
 
 Search legs that need a separate reader run as kb-dispatch handoffs: `explore_code` for
-code, `research` for the web. Never start an in-session subagent for them in a repository
-with kb-dispatch. In a repository without kb-dispatch, an in-session read-only subagent may
-run them, unless a rule of the repository or of your launcher forbids it; such a rule
-always wins.
+code, `research` for the web — set `web: true` on the `research` handoff. Never start an
+in-session subagent for them.
 
 /resolve is for host-side interactive seats (planner, interactive orchestrator, overseer); a
 headless planner may invoke it too, and follows step 5's headless rule. Jailed workers and
@@ -78,11 +76,10 @@ You never check your own choice with a reader you steer. A headless seat, launch
 another session: write `pending` in the row's `cold check` and continue; whoever launched
 you, or the operator, settles the row and writes the cell. A `pending` row stays open until
 someone settles it, and no build starts while it is open. An interactive seat, with the
-operator in session: run the check as one kb-dispatch `redteam` handoff (in a repository
-without kb-dispatch, one fresh read-only subagent), given only the choice and its evidence,
-asked to refute it. Apply its amendments. A refuted choice is chosen again once and checked
-again the same way; for a headless seat, the launcher sends the row back to a planner pass.
-A second refutation goes to the operator.
+operator in session: run the check as one kb-dispatch `redteam` handoff, given only the
+choice and its evidence, asked to refute it. Apply its amendments. A refuted choice is
+chosen again once and checked again the same way; for a headless seat, the launcher sends
+the row back to a planner pass. A second refutation goes to the operator.
 
 ### 6. Record
 
