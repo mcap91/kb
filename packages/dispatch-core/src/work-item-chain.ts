@@ -120,8 +120,8 @@ export async function refuseConflictsWithHead(dir: string, branch: string, label
     `${label} would be built on ${branch}, which no longer merges with HEAD: a trial merge conflicts in ` +
       `${trial.data.conflicts.join(', ')}. The chain cannot reach HEAD through merge-delivery as it stands, ` +
       'and a fix-up does not clear a conflict. Next step: stop and report to the operator. The way out through ' +
-      'tools: give the chain up with abandon-delivery, from its end, one end at a time, then build its slices ' +
-      'again from HEAD with dispatch.',
+      "tools: give the branch up with abandon-delivery (work_item, whole_branch: true), on the operator's ruling, " +
+      'then build its slices again from HEAD with dispatch.',
     { reason: 'conflicts_with_head', base_ref: branch, conflicts: trial.data.conflicts },
   );
 }
@@ -635,8 +635,35 @@ export function checkUnfinishedTailBlocks(
     'SLICE_NOT_READY',
     `${label}: the branch has unfinished work for slice ${first.slice} (${kindLabel(first.kind)}): ` +
       `${tail.map((entry) => `${entry.commitSha} (${entry.hoId})`).join(', ')}. Next step: dispatch slice ${first.slice} again` +
-      `${first.kind === 'fixup' ? ' (with fixup_context)' : ''}.`,
+      `${first.kind === 'fixup' ? ' (with fixup_context)' : ''}, or drop the unfinished work with abandon-delivery (work_item); the delivered slices stay.`,
     { reason: 'unfinished_work', slice: first.slice, kind: first.kind, tail },
+  );
+}
+
+/**
+ * Default cap on how many consecutive \`unfinished:\` commits of the same slice and kind may sit
+ * at a work item branch's tip before a further resume refuses -- \`wiki/.dispatch/limits.json\`'s
+ * \`max_resumes_per_slice\` (repo-config.ts) overrides it.
+ */
+export const MAX_RESUMES_PER_SLICE = 3;
+
+/**
+ * Refuses a resume once its tail already holds more than \`limit\` consecutive \`unfinished:\`
+ * commits of the resuming slice and kind -- called only once \`checkUnfinishedTailBlocks\` has
+ * already matched \`tail\` against the dispatch being attempted (a stop with no change still lands
+ * one commit, so each stopped run counts once). \`SLICE_NOT_READY\` with \`detail.reason\`
+ * \`resume_limit\`, naming the count and the limit.
+ */
+export function checkResumeLimit(tail: readonly UnfinishedTailEntry[], limit: number, label: string): DispatchResult<null> {
+  if (tail.length <= limit) return ok(null);
+
+  const first = tail[0]!;
+  return fail(
+    'SLICE_NOT_READY',
+    `${label}: the branch ends in ${tail.length} unfinished: commits of slice ${first.slice} (${kindLabel(first.kind)}), ` +
+      `past the limit of ${limit} ("max_resumes_per_slice" in wiki/.dispatch/limits.json). Next step: report to the ` +
+      'operator; the unfinished work can be dropped with abandon-delivery (work_item).',
+    { reason: 'resume_limit', slice: first.slice, kind: first.kind, count: tail.length, limit },
   );
 }
 
@@ -692,7 +719,7 @@ export async function checkUnfinishedTailScope(
   if (!scopeCheck.ok) {
     return fail(
       'SLICE_NOT_READY',
-      `${label}: the kept work on its branch changes ${scopeCheck.offendingPaths.join(', ')}, outside the slice row's current write_scope. Next step: restore the row's write_scope.`,
+      `${label}: the kept work on its branch changes ${scopeCheck.offendingPaths.join(', ')}, outside the slice row's current write_scope. Next step: restore the row's write_scope, or drop the unfinished work with abandon-delivery (work_item); the delivered slices stay.`,
       { reason: 'unfinished_out_of_scope', paths: scopeCheck.offendingPaths },
     );
   }
@@ -702,7 +729,7 @@ export async function checkUnfinishedTailScope(
   if (deletedExactFiles.length > 0) {
     return fail(
       'SLICE_NOT_READY',
-      `${label}: the kept work on its branch deletes ${deletedExactFiles.join(', ')}, an exact-file write_scope entry. Next step: restore the row's write_scope.`,
+      `${label}: the kept work on its branch deletes ${deletedExactFiles.join(', ')}, an exact-file write_scope entry. Next step: restore the row's write_scope, or drop the unfinished work with abandon-delivery (work_item); the delivered slices stay.`,
       { reason: 'unfinished_out_of_scope', paths: deletedExactFiles },
     );
   }

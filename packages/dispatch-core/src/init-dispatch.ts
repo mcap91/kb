@@ -43,7 +43,7 @@ to configure models and backends for your repository.
 | \`backends.json\` | Backend name → family, base_url, api_key_env | \`{}\` |
 | \`profiles.json\` | Credential profiles (schema_version 1, inject variable names + optional endpoints; an endpoint is \`host\` or \`host:port\`, port 443 when none is named) | \`{"schema_version": 1}\` |
 | \`validation.json\` | Optional, not scaffolded: commands the host runs against a delivery before review (docs/dispatch-protocol.md "Host Validation Evidence") | \`absent = no command; merge-delivery refuses NO_VALIDATION_REGISTRY unless an operator overrides\` |
-| \`limits.json\` | Optional, not scaffolded: the operator cap on a handoff's \`worker_timeout_seconds\`, plus an optional repo default, plus an optional cap on a work item's fix-up chain | absent = 3600s cap, no repo default, three-fix-up chain cap |
+| \`limits.json\` | Optional, not scaffolded: the operator cap on a handoff's \`worker_timeout_seconds\`, plus an optional repo default, plus an optional cap on a work item's fix-up chain, plus an optional cap on how many times a slice may resume | absent = 3600s cap, no repo default, three-fix-up chain cap, three-resume cap |
 | \`reading.json\` | Optional, not scaffolded: the repository's standing reading-list docs per handoff kind and per seat, plus a menu of optional docs a planner/orchestrator may pick from (docs/dispatch-protocol.md "Reading lists") | absent = no standing docs, no menu |
 
 Secrets paths and backend reachability live outside this directory, in the host-local host config —
@@ -215,6 +215,26 @@ A fix-up call that would add one past the limit is refused (\`FIXUP_LIMIT\`), na
 already in the chain and the limit in force. Absent file, or the key absent, the limit is 3, as
 today. A value that is not a positive integer — zero, negative, a fraction, or a string — refuses at
 config load, naming the file and the key.
+
+The same file also caps how many times, in a row, a slice or a fix-up may resume from its own kept
+work before a further resume refuses, with its own key, \`max_resumes_per_slice\`; \`max_worker_timeout_seconds\`
+stays required whenever the file exists, so this key too is set alongside it, not alone:
+
+\`\`\`json
+{
+  "schema_version": 1,
+  "max_worker_timeout_seconds": 7200,
+  "max_resumes_per_slice": 5
+}
+\`\`\`
+
+A dispatch that would resume a slice or fix-up whose branch already ends in more \`unfinished:\` commits
+of that same slice and kind than the limit is refused (\`SLICE_NOT_READY\`, \`detail.reason\`
+\`resume_limit\`), naming the count and the limit in force. Absent file, or the key absent, the limit is
+3 (\`MAX_RESUMES_PER_SLICE\`, work-item-chain.ts). A value that is not a positive integer refuses at
+config load, naming the file and the key, the same way \`max_fixups_per_chain\` does. The way out of a
+stuck resume is \`abandon-delivery\` (\`work_item\`): it drops only the unfinished tail, leaving the
+work item's delivered slices in place.
 
 ## reading.json (optional, not scaffolded)
 

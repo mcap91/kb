@@ -265,6 +265,17 @@ update, a `dispatch/HO-NNNN` branch left behind is not read, not built on, and n
 here: build its slice again with `dispatch` (`work_item` and `slice`), which starts a fresh chain on the
 work item's new one branch, and dispose of the old branch by hand.
 
+Before this upgrade, a stopped run's kept work landed on its own per-run branch,
+`salvage/<handoff id>/<run id>`, and a later dispatch of the same handoff restored it into a fresh
+clone. After it, kept work lands directly as an `unfinished:` commit on the work item's one branch, and
+nothing reads a `salvage/` branch any more: not a resume, not `abandon-delivery`, not the kept-clone
+recovery, nothing. Before updating kb, dispatch again any stopped slice whose work still sits on a
+`salvage/` branch (`git for-each-ref 'refs/heads/salvage/*'` lists them): the same `dispatch` call
+(`work_item` and `slice`, or with `fixup_context` for a fix-up) builds a fresh clone and, finding no
+kept work for it on the new one branch, starts over from the work item's current chain end. After the
+update, a `salvage/` branch left behind is not read and not deleted by anything here; dispose of it by
+hand.
+
 <!-- one-branch-text: migration section ends -->
 
 ## MCP Client Setup

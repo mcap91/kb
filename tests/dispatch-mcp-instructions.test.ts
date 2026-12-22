@@ -418,7 +418,7 @@ describe('kb-dispatch MCP instructions', () => {
     expect(REFERENCE).toContain(
       'then run the same `dispatch` call again (same `work_item`, `slice`, and `fixup_context` for a fix-up)',
     );
-    expect(REFERENCE).toContain("when that salvage's parent is the run's base");
+    expect(REFERENCE).toContain("the clone it cuts is already at the work item's branch tip");
     expect(REFERENCE).not.toContain('re-dispatch the same handoff');
   });
 

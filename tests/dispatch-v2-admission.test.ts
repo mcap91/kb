@@ -335,13 +335,13 @@ describe('admission.ts — S4 full admission gate (new refusal codes)', () => {
       expect(result.message).toContain('does not exist in');
     });
 
-    // A salvage branch is evidence/recovery material, never a
-    // base to build on — even when it exists, it is not "dispatch-owned" by
-    // this gate's own rule (only the `dispatch/` prefix is), so it refuses
-    // the same way any other non-"dispatch/" ref does.
-    it('refuses an existing "salvage/<id>/<run id>" branch as base_ref', async () => {
-      execFileSync('git', ['branch', 'salvage/HO-0321/RUN-abc'], { cwd: tempDir });
-      const result = await checkAdmission(makeHandoff({ base_ref: 'salvage/HO-0321/RUN-abc' }), tempDir);
+    // A branch outside dispatch/ is never a base to build on, even when it
+    // exists: it is not "dispatch-owned" by this gate's own rule (only the
+    // `dispatch/` prefix is), so it refuses the same way any other
+    // non-"dispatch/" ref does.
+    it('refuses an existing branch outside "dispatch/" as base_ref', async () => {
+      execFileSync('git', ['branch', 'other/HO-0321/RUN-abc'], { cwd: tempDir });
+      const result = await checkAdmission(makeHandoff({ base_ref: 'other/HO-0321/RUN-abc' }), tempDir);
       expect(result.ok).toBe(false);
       if (result.ok) return;
       expect(result.error).toBe('BAD_BASE_REF');

@@ -1,11 +1,15 @@
 /**
  * One check over `packages/*\/src`, `contract/` and the top-level `docs/*.md` pages (not
  * `docs/scratch_space/` or `docs/superpowers/`): no per-handoff dispatch branch spelling, no
- * per-handoff abandoned-branch spelling, and no `two_chain_heads` text remains — every delivery
- * now lands on `dispatch/<work item>`, one branch per work item, and `abandon-delivery` renames
- * that branch to `abandoned/<work item>/<sha>`. `docs/upgrade-consuming-repo.md`'s own migration
- * section names the old per-handoff shape on purpose, to tell an operator what to clean
- * up before updating kb; it is the one place this scan never reads.
+ * per-handoff abandoned-branch spelling, no `two_chain_heads` text, and no salvage branch
+ * spelling remains — every delivery now lands on `dispatch/<work item>`, one branch per work
+ * item; `abandon-delivery` drops a work item's kept work there (by default its unfinished tail,
+ * or the whole branch, renamed to `abandoned/<work item>/<sha>`); and a stopped run's kept work
+ * is a commit on that same branch, never a `salvage/` branch (`salvage` alone still names the
+ * act of saving a stopped run's work, so it stays unbanned). `docs/upgrade-consuming-repo.md`'s
+ * own migration section names both the old per-handoff shape and the old salvage branches on
+ * purpose, to tell an operator what to clean up before updating kb; it is the one place this
+ * scan never reads.
  */
 import { describe, expect, it } from 'vitest';
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -14,7 +18,11 @@ import * as path from 'node:path';
 
 const KB_ROOT = path.resolve(__dirname, '..');
 
-/** Exact substrings; any spelling of a per-handoff dispatch/abandoned branch, or the removed `two_chain_heads` reason. */
+/**
+ * Exact substrings; any spelling of a per-handoff dispatch/abandoned branch, the removed
+ * `two_chain_heads` reason, or a salvage branch -- `salvage` alone still names the act of saving
+ * a stopped run's work, so only `salvage/` (a ref name) and `salvage branch` (the phrase) are banned.
+ */
 const BANNED_PATTERNS = [
   'dispatch/HO-',
   'dispatch/<handoff',
@@ -25,6 +33,8 @@ const BANNED_PATTERNS = [
   'abandoned/<id>',
   'abandoned/HO-',
   'two_chain_heads',
+  'salvage/',
+  'salvage branch',
 ] as const;
 
 interface Hit {

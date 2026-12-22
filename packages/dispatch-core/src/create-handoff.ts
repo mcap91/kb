@@ -16,7 +16,7 @@ import { parseHandoff } from './ho.js';
 import { buildReadingList } from './reading-list.js';
 import { allFailedStepsTimedOut, evidenceForDelivery, readValidationEvidence, validationEvidencePath, type ValidationEvidence } from './host-validation.js';
 import { loadLimitsConfig, loadValidationRegistry } from './repo-config.js';
-import { checkUnfinishedTailBlocks, checkUnfinishedTailScope, findWorkItemChainHead, latestDeliveredRun, mergedSliceDeliveries, refuseConflictsWithHead, sliceChainState, walkChain, MAX_FIXUPS_PER_CHAIN, type WorkItemChainHead } from './work-item-chain.js';
+import { checkResumeLimit, checkUnfinishedTailBlocks, checkUnfinishedTailScope, findWorkItemChainHead, latestDeliveredRun, mergedSliceDeliveries, refuseConflictsWithHead, sliceChainState, walkChain, MAX_FIXUPS_PER_CHAIN, MAX_RESUMES_PER_SLICE, type WorkItemChainHead } from './work-item-chain.js';
 import { probeWikiSource } from './wiki-source.js';
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
@@ -342,6 +342,10 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
 
   const isFixup = Boolean(input.fixup_context?.trim());
 
+  const limitsConfig = await loadLimitsConfig(targetDir);
+  if (!limitsConfig.ok) return limitsConfig;
+  const resumeLimit = limitsConfig.data.maxResumesPerSlice ?? MAX_RESUMES_PER_SLICE;
+
   // The chain end this call finds itself: a fix-up is built on it, and a fresh slice
   // chains on it when one exists. No caller passes base_ref.
   const head = await findWorkItemChainHead(targetDir, workItem);
@@ -462,6 +466,9 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
 
     const tailCheck = checkUnfinishedTailBlocks(unfinishedTail, { slice, kind: 'slice' }, `Slice ${slice} of ${workItem}`);
     if (!tailCheck.ok) return tailCheck;
+
+    const resumeCheck = checkResumeLimit(unfinishedTail, resumeLimit, `Slice ${slice} of ${workItem}`);
+    if (!resumeCheck.ok) return resumeCheck;
 
     if (chainResult !== null) {
       const scopeCheck = await checkUnfinishedTailScope(
@@ -590,6 +597,9 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
     const tailCheck = checkUnfinishedTailBlocks(unfinishedTail, { slice, kind: 'fixup' }, `A fix-up of slice ${slice} of ${workItem}`);
     if (!tailCheck.ok) return tailCheck;
 
+    const resumeCheck = checkResumeLimit(unfinishedTail, resumeLimit, `A fix-up of slice ${slice} of ${workItem}`);
+    if (!resumeCheck.ok) return resumeCheck;
+
     const scopeCheck = await checkUnfinishedTailScope(
       targetDir,
       unfinishedTail,
@@ -601,15 +611,13 @@ async function resolveSliceOpts(input: CreateHandoffInput, targetDir: string): P
     if (!scopeCheck.ok) return scopeCheck;
 
     const fixups = membersNewestFirst.filter((member) => (member.handoff.fixup_context ?? '').trim() !== '');
-    const limitsConfig = await loadLimitsConfig(targetDir);
-    if (!limitsConfig.ok) return limitsConfig;
     const fixupLimit = limitsConfig.data.maxFixupsPerChain ?? MAX_FIXUPS_PER_CHAIN;
     if (fixups.length >= fixupLimit) {
       return fail(
         'FIXUP_LIMIT',
         `The chain of ${workItem} already holds ${fixups.length} fix-up(s) (the limit is ${fixupLimit}; raise it with "max_fixups_per_chain" in wiki/.dispatch/limits.json): ${fixups.map((m) => m.hoId).join(', ')}. ` +
           'One more is refused. Next step: report to the operator, the slice or the spec is wrong. The chain can still merge, ' +
-          "on the operator's ruling, while its last delivery is green, or be given up with abandon-delivery.",
+          "on the operator's ruling, while its last delivery is green, or be given up with abandon-delivery (work_item, whole_branch: true).",
         { fixups: fixups.map((m) => m.hoId), limit: fixupLimit },
       );
     }

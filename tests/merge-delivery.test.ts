@@ -717,34 +717,6 @@ describe('mergeDelivery (WK-0132 Slice 3)', () => {
     expect(result.error).toBe('BAD_RECORD');
   });
 
-  // merge-delivery resolves the chain end itself from the work item
-  // (findWorkItemChainHead, which lists only dispatch/ branches, never salvage/). A salvage branch
-  // is therefore invisible to it: a work item with only a salvage branch and no dispatch/ branch
-  // refuses BAD_RECORD naming the work item, the same as having nothing unmerged at all — there is
-  // no handoff_id input left for a caller to point at a wrong branch, so the old salvage-specific
-  // naming (reachable only through that input) no longer applies.
-  it('refuses BAD_RECORD naming the work item when only a salvage branch exists for it', async () => {
-    await writeAndCommit(
-      repoDir,
-      {
-        'wiki/handoffs/HO-0100.md': makeImplementHO('HO-0100', 'Implement thing that got watchdog-killed', 'WK-0004'),
-      },
-      'add implement HO (watchdog-killed, salvage only)',
-    );
-    const base = (await execFile('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: repoDir })).stdout.trim();
-    await execFile('git', ['checkout', '-b', 'salvage/HO-0100/RUN-abc'], { cwd: repoDir });
-    await writeAndCommit(repoDir, { 'partial.ts': 'export const partial = 1;\n' }, 'salvage: HO-0100 RUN-abc');
-    await execFile('git', ['checkout', base], { cwd: repoDir });
-
-    const result = await mergeDelivery({ dir: repoDir, work_item: await workItemOf(repoDir, 'HO-0100') });
-
-    expect(result.ok).toBe(false);
-    if (result.ok) throw new Error('expected refusal, got ok');
-    expect(result.error).toBe('BAD_RECORD');
-    expect(result.message).toContain('WK-0004');
-    expect(result.message).toContain('has nothing unmerged to merge');
-  });
-
   it('merges when the only dirty path is an unrelated untracked file', async () => {
     await writeAndCommit(
       repoDir,

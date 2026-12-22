@@ -220,15 +220,24 @@ export function buildTools(opts: BuildToolsOpts = {}): ToolDef[] {
   {
     name: 'abandon-delivery',
     description:
-      'Move a work item\'s unmerged delivery branch out of its chain: renames dispatch/<work item> to ' +
-      'abandoned/<work item>/<sha>; no commit is lost. Use it when its chain no longer merges with HEAD ' +
-      '(SLICE_NOT_READY, conflicts_with_head), or a chain is given up. Refuses a missing branch, a merged ' +
-      'branch, and any active implement run of the work item.',
+      "Drop a work item's kept work. By default drops only the unfinished tail at the end of " +
+      'dispatch/<work item> (moves it back to its newest delivery, keeping the dropped commits reachable as ' +
+      'abandoned/<work item>/<sha>); the delivered slices stay. A branch that ends in a delivery refuses, naming ' +
+      "the next step. whole_branch: true gives up the whole branch instead, delivered slices included -- use it " +
+      "when the chain no longer merges with HEAD (SLICE_NOT_READY, conflicts_with_head), or on the operator's " +
+      'own ruling. No commit is ever lost. Refuses a missing branch, a merged branch, and any active implement ' +
+      'run of the work item.',
     inputSchema: z.object({
       dir: z.string().describe('Target repo directory'),
-      work_item: z.string().describe('Work item id (WK-####) whose unmerged delivery branch to abandon'),
+      work_item: z.string().describe('Work item id (WK-####) whose kept work to drop'),
+      whole_branch: z.boolean().optional().describe("Give up the whole branch, delivered slices included, rather than only its unfinished tail. On the operator's ruling."),
     }),
-    handler: async (input) => abandonDelivery({ dir: input.dir as string, work_item: input.work_item as string }),
+    handler: async (input) =>
+      abandonDelivery({
+        dir: input.dir as string,
+        work_item: input.work_item as string,
+        ...(input.whole_branch !== undefined ? { whole_branch: input.whole_branch as boolean } : {}),
+      }),
   },
   {
     name: 'commit-record',
@@ -248,7 +257,7 @@ export function buildTools(opts: BuildToolsOpts = {}): ToolDef[] {
   },
   {
     name: 'stop-run',
-    description: "Stop a run's worker, save its work on a salvage branch, and wait up to a minute for the result. Already-terminal runs return ok with a note, not an error.",
+    description: "Stop a run's worker, keeping its work as a commit on the work item's branch, and wait up to a minute for the result. Already-terminal runs return ok with a note, not an error.",
     inputSchema: z.object({
       dir: z.string().describe('Target repo directory'),
       run_id: z.string().describe('The run id to stop, e.g. RUN-<uuid>'),

@@ -603,8 +603,8 @@ async function resolveWorkItemSlice(
   return ok(slices.data[0]!.id);
 }
 
-/** One kept clone of an earlier run of this work item, found entirely from run state and that run's own handoff file. `matchesSliceKind` is set once against the dispatch about to run; a candidate of another slice or kind is listed (so it can be named) but never landed by this dispatch. */
-interface KeptCloneCandidate {
+/** One kept clone of an earlier run of this work item, found entirely from run state and that run's own handoff file. `matchesSliceKind` is set once against the dispatch about to run; a candidate of another slice or kind is listed (so it can be named) but never landed by this dispatch. Exported so `abandon-delivery.ts` can list every kept clone of a work item, to mark them `kept_clone_abandoned` when it drops or gives up the branch. */
+export interface KeptCloneCandidate {
   hoId: string;
   runId: string;
   clonePath: string;
@@ -621,10 +621,12 @@ interface KeptCloneCandidate {
  * for it — `handleLaunchFailure`) is read to set `matchesSliceKind` against `sliceId`/
  * `wantFixupBlank`. Skips a run still active (`isRunActive`), one whose exit was never confirmed
  * (`worker_exit_confirmed: false` — its clone may still be written to), and one already
- * delivered (its commit already supersedes any clone). Unreadable run directories, state files
- * and handoff files are skipped, never refused.
+ * delivered (its commit already supersedes any clone). A candidate whose own `state.json` already
+ * carries `kept_clone_abandoned` (written by `abandon-delivery`, which drops or gives up the
+ * branch the clone would otherwise land on) is skipped too -- recovering it would bring dropped
+ * work back. Unreadable run directories, state files and handoff files are skipped, never refused.
  */
-async function listKeptCloneCandidates(
+export async function listKeptCloneCandidates(
   repoRoot: string,
   workItem: string,
   sliceId: string,
@@ -661,6 +663,7 @@ async function listKeptCloneCandidates(
       if (isRunActive(state)) continue;
       if (state.worker_exit_confirmed === false) continue;
       if (state.status === 'delivered') continue;
+      if (typeof state.kept_clone_abandoned === 'string') continue;
 
       const clonePath = getClonePathForRun(runId);
       if (!existsSync(clonePath)) continue;

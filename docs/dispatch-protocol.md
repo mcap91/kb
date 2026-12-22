@@ -674,7 +674,7 @@ is written only if absent):
 | `backends.json` | name → `family` (`pi` \| `codex` \| `claude`), `base_url`, `api_key_env`, optional `effort_mapping`, optional `rate_key_prefix` — no secrets path; see "Host config" below |
 | `profiles.json` | credential profiles — see "Credentials" |
 | `validation.json` | optional, not scaffolded: commands the host runs against a delivery before review — see "Host Validation Evidence"; absent = no command; `merge-delivery` refuses `NO_VALIDATION_REGISTRY` unless an operator overrides |
-| `limits.json` | optional, not scaffolded: operator cap on a handoff's `worker_timeout_seconds`, plus an optional repo default applied when a handoff declares none, plus an optional cap on a work item's unmerged fix-up chain — `{ "schema_version": 1, "max_worker_timeout_seconds": <positive integer>, "default_worker_timeout_seconds": <positive integer, optional, <= the cap>, "max_fixups_per_chain": <positive integer, optional> }`; absent = 3600s timeout cap, no repo default, three-fix-up chain cap |
+| `limits.json` | optional, not scaffolded: operator cap on a handoff's `worker_timeout_seconds`, plus an optional repo default applied when a handoff declares none, plus an optional cap on a work item's unmerged fix-up chain, plus an optional cap on how many times a slice may resume — `{ "schema_version": 1, "max_worker_timeout_seconds": <positive integer>, "default_worker_timeout_seconds": <positive integer, optional, <= the cap>, "max_fixups_per_chain": <positive integer, optional>, "max_resumes_per_slice": <positive integer, optional> }`; absent = 3600s timeout cap, no repo default, three-fix-up chain cap, three-resume cap |
 | `reading.json` | optional, not scaffolded: the repository's standing reading-list docs per kind and its menu of optional docs — see "Reading lists" below; absent = no standing docs, no menu |
 
 ### Reading lists
@@ -744,9 +744,9 @@ carries five named fields so the kill is diagnosable from the run state alone:
 `configured_limit_seconds` (the effective timeout in effect at the kill), `elapsed_seconds` and
 `heartbeat_age_seconds` (seconds since `started_at`, and age in seconds of the last `heartbeat_at` —
 both measured at the terminal write, not at the watchdog firing, so on a killed run they include the
-salvage attempt's own time), and `salvage_status`/`salvage_branch` (below). The three kill fields
+kept-work land's own time), and `salvage_status`/`kept_commit` (below). The three kill fields
 (`configured_limit_seconds`, `elapsed_seconds`, `heartbeat_age_seconds`) are written only on a watchdog kill;
-`salvage_status` and `salvage_branch` are written by every run end that salvages (below), watchdog
+`salvage_status` and `kept_commit` are written by every run end that lands kept work (below), watchdog
 kill or not.
 
 `wiki/.dispatch/limits.json`'s `max_fixups_per_chain` caps how many fix-ups a work item's unmerged
@@ -756,118 +756,98 @@ fix-up and the limit in force. Absent file, or the key absent, the limit is `MAX
 fraction, or a string — refuses at config load (`BAD_RECORD`, naming the file and the key), which
 blocks every dispatch in the repo, same as a bad `max_worker_timeout_seconds`. `max_worker_timeout_seconds` stays required whenever `limits.json` exists, whether or not `max_fixups_per_chain` is also set.
 
+The same file's `max_resumes_per_slice` caps how many consecutive `unfinished:` commits of the same
+slice and kind a work item branch's tip may hold before a further resume refuses: a dispatch of that
+slice and kind once past the cap is refused `SLICE_NOT_READY` with `detail.reason` `resume_limit`,
+naming the count and the limit in force. Absent file, or the key absent, the limit is
+`MAX_RESUMES_PER_SLICE` (three, work-item-chain.ts). A value that is not a positive integer refuses at
+config load the same way a bad `max_fixups_per_chain` does. The way out of a stuck resume is
+`abandon-delivery` (`work_item`): by default it drops only the branch's unfinished tail, leaving the
+work item's delivered slices in place (see "`abandon-delivery`" below).
+
 Independently of a watchdog kill, every v2 run's `state.json` also carries `worker_limit_seconds`: the
 effective watchdog bound resolved by the same three-step order above, written once a run starts and
 spread onto every later write (heartbeat, terminal, cancelled). `wait-for-run`'s watcher (below) reads
 it to derive its own default timeout from the run's actual limit instead of a fixed constant.
 
-Before the clone is removed, a watchdog kill salvages the clone's uncommitted working tree — the
-worker cannot commit (`.git` is read-only in the jail), so this is the only way a killed run's
-unfinished work survives. The salvage takes the same stage -> check -> land protocol delivery.ts's
-implement branch uses (`runStageScript`, `classifyStage`, `writeQuarantineDiff`, `buildLandScript`):
-one gitlink, out-of-scope path, or granted credential value anywhere in the diff means nothing lands
-(the quarantine diff in the run dir still holds the scrubbed changes); a clean tree lands on
-`salvage/<handoff id>/<run id>`, parented on the same `base_sha` the worker's clone was cut from,
-with commit subject `salvage: <handoff id> <run id>`. `state.json` carries `salvage_status` (one of
-`saved`, `no_delta`, `refused_out_of_scope`, `secret_in_diff`, `skipped_advisory` — a non-`implement`
-handoff grants no write authority to salvage in the first place — or `failed`) and `salvage_branch`
-(the branch name when `saved`, `null` otherwise); the kill message's trailing sentence names the same
-outcome. A salvage branch never merges: `merge-delivery` merges only `dispatch/<work item>`, a
-dispatch chain whose branch carries a `salvage:` commit is refused the same way a hand edit is, and
-admission's `base_ref` gate refuses anything that doesn't start with `dispatch/` — a salvage branch
-included. It is kept on the mother repo until an operator deletes it (`git branch -D
-salvage/<handoff id>/<run id>`); a later clone of the repo shows it as `origin/salvage/<handoff
-id>/<run id>`.
+Before the clone is removed, a watchdog kill lands the clone's uncommitted working tree as a
+commit -- the worker cannot commit (`.git` is read-only in the jail), so this is the only way a
+killed run's unfinished work survives. The land takes the same stage -> check -> land protocol
+delivery.ts's implement branch uses (`runStageScript`, `classifyStage`, `writeQuarantineDiff`,
+`buildLandScript`): one gitlink, out-of-scope path, or granted credential value anywhere in the diff
+means the landed commit carries its parent's own tree instead -- an effectively empty commit (the
+quarantine diff in the run dir still holds the scrubbed changes), so every stopped run still leaves a
+marker on the branch. A clean tree lands on `dispatch/<work item>` -- the work item's own branch,
+shared by every handoff that builds it -- with commit subject `unfinished: <handoff id>`, parented on
+the run's own `base_sha` (a land whose branch tip has since moved past that base lands nothing and
+reports `failed`, same as any other land failure). `state.json` carries `salvage_status` (one of
+`saved`, `no_delta`, `refused_out_of_scope`, `secret_in_diff`, `skipped_advisory` -- a non-`implement`
+handoff grants no write authority to land in the first place -- or `failed`) and `kept_commit` (the
+landed sha, `null` for `skipped_advisory`/`failed`); the kill message's trailing sentence names the
+same outcome. A kept commit never merges on its own: `merge-delivery` merges `dispatch/<work item>`
+only up to the point a finished review covers, and the chain's own unfinished-tail gate
+(`checkUnfinishedTailBlocks`, work-item-chain.ts) blocks a review or a merge while the tail is
+unresolved -- see "Post-Run Lifecycle Tools" and "`abandon-delivery`" below for the way out of one
+that is stuck.
 
-A run that ends without delivering after its worker ran salvages the clone the same way, whether it
+A run that ends without delivering after its worker ran lands the clone the same way, whether it
 fails outright (a non-zero exit, a failed export-mount scan, an unreadable or unparseable worker
 output, a failed stage or land step, a pipeline error after the worker ran) or lands a `conflict`; a
 run refused before the worker ever started, and a run that delivers, finds no delta, or is refused
 out of scope or for a granted credential value in the diff, does not (a refused delivery's record
-stays its quarantine diff, not a salvage branch). A salvage that itself fails keeps the clone instead
-of removing it, and names the kept path in `kept_clone` (`state.json`, the message, or the cancelled
-report, whichever this run end carries). A `conflict`'s salvage is resumed on a later dispatch only
-while the base has not moved — and the conflict run's own artifact commit (the response doc /
-provenance write-back auto-commit below) moves `HEAD` in a repo whose wiki is tracked, so that resume
-window is already closed by the time the conflict run itself finishes.
+stays its quarantine diff, never an `unfinished:` commit). A land that itself fails keeps the clone
+instead of removing it, and names the kept path in `kept_clone` (`state.json`, the message, or the
+cancelled report, whichever this run end carries).
 
 Before any of that, each dispatch of an implement handoff first recovers the kept clones its OTHER
-runs left behind: a failed salvage, a stop after the worker had already finished (the
-controller's own 15s cleanup bound usually beats the pipeline's own `finally` to the punch, so the
-clone survives uncleaned), a stop whose pipeline did not settle within its bound, and a controller
-that died outright (killed, out of memory, a host restart — its `state.json` stays `running` forever)
-all leave a clone at `$HOME/.kb-dispatch/clones/<run id>` with nothing to show for it until something
-recovers it. Candidates are every OTHER run directory under `.agent-runs/runs/<handoff id>/` whose
-kept clone directory still exists, oldest `state.json` `started_at` first (a run with no readable
-`started_at` last); a run still active by the same liveness rule `ACTIVE_RUN_EXISTS` uses, a run whose
-`state.json` reads `worker_exit_confirmed: false` (a process may still be writing to it), a `delivered`
-run, and a run whose kept clone's `HEAD` is the parent of an existing `dispatch/<work item>` (a
-delivery on that base supersedes it) are all skipped outright — no salvage, no removal, nothing
-written; the 24h orphan sweep removes the clone instead. A kept clone whose `state.json` is missing or
-does not parse is skipped the same way, since none of the rules above can be read for it. Everything
-else runs the same stage -> check -> land protocol a watchdog kill uses, lands on
-`salvage/<handoff id>/<run id>` exactly as before (or, when that branch already exists, is simply
-removed and recorded against it), and writes the outcome back onto THAT run's own `state.json`
-(`salvage_status`, `salvage_branch`, `recovered_by_run: <the recovering run's id>`, and `kept_clone`
-set to the clone path when kept or removed from the object when the clone was removed); a run whose
-`state.json` still read `status: running` (the dead-controller case) also gets `status: failed`, a
-fresh `completed_at`, and an error naming the recovering run. The scan list this recovery checks a
-clone's diff against is its own, built once per dispatch and only when a candidate exists —
-`loadKnownSecretValues` (every profile variable and backend key the repo's tables name) plus the
-snapshot of every family login file (`claude`, `codex`) that exists on the host, never the dispatching
-run's own value list, since an earlier run may have carried other grants, another backend key, or
-another family entirely; a value rotated since that earlier run's launch, or no longer named by the
-repo's tables, is not in this scan (a rotated login's old token is revoked by the rotation, so this is
-not a live leak). Recovery never fails the dispatch that runs it: a `git` failure, an unreadable file,
-or a failed salvage is written to that candidate's own `state.json` and logged, and the dispatch
-continues to its own salvage-resume selection below — a branch a recovery just created is resumed
-exactly like any other.
+runs left behind: a failed land, a stop after the worker had already finished (the controller's own
+15s cleanup bound usually beats the pipeline's own `finally` to the punch, so the clone survives
+uncleaned), a stop whose pipeline did not settle within its bound, and a controller that died outright
+(killed, out of memory, a host restart -- its `state.json` stays `running` forever) all leave a clone
+at `$HOME/.kb-dispatch/clones/<run id>` with nothing to show for it until something recovers it.
+Candidates are every OTHER run directory under `.agent-runs/runs/<handoff id>/` of the SAME work
+item, whose kept clone directory still exists; a run still active by the same liveness rule
+`ACTIVE_RUN_EXISTS` uses, a run whose `state.json` reads `worker_exit_confirmed: false` (a process may
+still be writing to it), a `delivered` run, and a run whose `state.json` already carries
+`kept_clone_abandoned` (written by `abandon-delivery`, below) are all skipped outright -- no land, no
+removal, nothing written; the 24h orphan sweep removes the clone instead. A kept clone whose
+`state.json` is missing or does not parse is skipped the same way. Landable candidates (matching the
+dispatch's own slice and kind) land in turn: a candidate is landable only when the work item's current
+chain head is exactly the commit its own clone was cut from, or, when the work item has no unmerged
+chain at all, when that commit is an ancestor of the mother's current `HEAD` (which then creates the
+branch there); a candidate cut from the tip of a branch since given up is left in place, not landed --
+landing it would bring the given-up work back. A candidate of another slice or kind is listed (named
+in the dispatch result's `unlandedKeptClones`) but never landed by this dispatch; it is left for the
+dispatch of its own slice and kind to recover. Everything landable runs the same stage -> check -> land
+protocol a watchdog kill uses, and writes the outcome back onto THAT run's own `state.json`
+(`salvage_status`, `kept_commit`, `recovered_at`, and `kept_clone` set to the clone path when kept or
+removed from the object when the clone was removed); a run whose `state.json` still read
+`status: running` (the dead-controller case) also gets `status: failed`, a fresh `completed_at`, and
+an error naming the recovering run. The scan list this recovery checks a clone's diff against is its
+own, built once per dispatch and only when a candidate exists -- `loadKnownSecretValues` (every
+profile variable and backend key the repo's tables name) plus the snapshot of every family login file
+(`claude`, `codex`) that exists on the host, never the dispatching run's own value list, since an
+earlier run may have carried other grants, another backend key, or another family entirely; a value
+rotated since that earlier run's launch, or no longer named by the repo's tables, is not in this scan
+(a rotated login's old token is revoked by the rotation, so this is not a live leak). Recovery never
+fails the dispatch that runs it: a `git` failure, an unreadable file, or a failed land is written to
+that candidate's own `state.json` and logged, and the dispatch continues to admission against whatever
+the branch's tip now is.
 
-Starting the same slice or fix-up again — the same `dispatch` call, with the same `work_item`, `slice`, and
-`fixup_context` for a fix-up — resumes automatically from its newest salvage on the same base, when
-that salvage's parent is the new run's base: before the clone is created, the pipeline lists `salvage/<handoff id>/*`, newest committer date
-first (ties broken by refname, descending), and takes the first branch whose commit has exactly one
-parent equal to the admission `base_sha`. A salvage parented on a different base — main moved, the
-a later `dispatch` call stamped the handoff afresh, or it chains on a different `base_ref` — is skipped, not refused: the run
-simply starts from its base, with no resume paragraph in the prompt and no `resumed_from` in the
-response doc. A matched salvage's changed paths are checked against the handoff's CURRENT
-`write_scope` before anything is cloned; a path outside that scope refuses the run (`PIPELINE_FAILED`,
-naming the branch and every offending path), with the remedy to start fresh (`git branch -D
-<branch>`, then dispatch again) or restore the write_scope the salvage was made under — a resume
-never widens scope and never drops part of the salvage. The matched salvage is untrusted worker
-output, so it is restored into the clone's working tree only after every host-side setup step has run
-against the trusted base tree (the pre-jail `npm ci --ignore-scripts` included) and before the worker
-starts; the worker's prompt then carries a short paragraph telling it the changes are already there.
-Both clone-time guards — the write_scope mount guard and the `.env`/`.claude` secret-mask symlink
-check — run again on the restored tree, so a restored symlink refuses the same way a cloned one
-would, and the message names the salvage branch. Two limits follow from this ordering: dependencies
-still come from the base lockfile, so a salvage that changed `package.json` or the lockfile resumes
-over stale `node_modules` until the worker installs inside the jail; and a file the repo ignores is
-never staged by a salvage any more than by delivery, so it is never carried into a resume. Salvage
-branches are never deleted automatically by a resume — delete one (`git branch -D
-salvage/<handoff id>/<run id>`) to force the next dispatch of that handoff to start fresh.
-
-When the handoff being run has no matching salvage of its own, and it declares a `work_item` and a
-`slice`, the lookup widens to every OTHER handoff of that same work item and slice — the shortcut a
-second dispatch of a slice needs, since a new handoff's own salvage is always empty (shortcut: salvage
-and the start lock are keyed by work item and slice through the handoff files, while runs and branches
-are still keyed by handoff id; upgrade when one branch per work item is built, which removes this
-lookup and the salvage branch family). It lists `refs/heads/salvage/` once, same
-ordering, and considers a candidate only when its own handoff parses, is `mode: implement`, names the
-same work item and slice, and has the same blankness of `fixup_context` as the handoff being run — a
-fix-up's salvage is never resumed into a slice run, nor the reverse. One branch per work item means
-neither of the two branches a cross-handoff candidate used to be skipped for (its own unmerged delivery
-branch, an abandoned-delivery branch) is made any more: a candidate is skipped, newest first, only when
-its parent is not the admission `base_sha`, or its changes fail the same write_scope check above — a
-candidate that fails the write_scope check is skipped, not refused, so a later handoff's
-narrowed scope never blocks a resume from an earlier one. A delivery that has already merged has no
-branch left (`merge-delivery` deletes it), so for every handoff's salvage the parent test is the only
-guard, exactly as it already is for a merged handoff. The chosen candidate restores exactly as any other matched salvage does. Every salvage this
-lookup passed over, of the handoff itself or of another handoff of the same work item and slice, is
-named with its reason (the two above, or, for a branch whose handoff could not be parsed at all, one
-count line rather than a name) in the response doc's `## Skipped Salvage` section and in the details
-of a 6c refusal — which still fires only for the handoff's own out-of-scope salvage, never for a
-cross-handoff candidate.
+Starting the same slice or fix-up again -- the same `dispatch` call, with the same `work_item`,
+`slice`, and `fixup_context` for a fix-up -- simply reads whatever `dispatch/<work item>`'s current
+tip already is: admission's chain-position gate (`checkWorkItemChain`) re-applies the unfinished-tail
+match, so only a dispatch of the SAME slice and kind as the tail's own kept commits is accepted, and
+the clone it cuts is cut from that tip, kept commits included -- there is no separate restore step, and
+the pre-jail setup (the lockfile-gated `npm ci --ignore-scripts`) runs against this already-kept tree,
+after the clone is made. The pipeline's own read of the tail (`peekUnfinishedTail`) is purely
+informational at this point: it names the kept commits as `resumedFrom` in the dispatch result and the
+response doc, and tells the worker in its prompt that the changes are already there. A kept tail whose
+changes no longer fit the handoff's CURRENT `write_scope` refuses the dispatch before any of this runs
+(`SLICE_NOT_READY`, `unfinished_out_of_scope`, naming the offending paths), with the remedy to restore
+the write_scope or drop the kept work with `abandon-delivery` (below). `wiki/.dispatch/limits.json`'s
+`max_resumes_per_slice` bounds how many times this can happen in a row before a further resume itself
+refuses (`resume_limit`, above).
 
 `backends.json` never carries a secrets path: a `secrets_file` key there — any value, `null` too —
 refuses `BAD_RECORD`, naming the file, the backend and the field, and pointing at the host config
@@ -1167,21 +1147,21 @@ runs) a log tail and turn/file-touched projection.
 an already-dead process is a no-op success, not an error. For a v2 run it signals the recorded `pid`
 only, never the process group: the controller (dispatch-controller-entry.ts) owns teardown of its own
 non-detached children itself (the forwarder, any setup child, and — once a cancel reaches that point — a
-salvage's own bash/git children), so signaling the group directly, as a repeated `stop-run` call would,
-could kill a salvage mid-flight. v1 runs, which have no such controller, still signal the process group. A
-second `stop-run` call while a cancel is already under way reaches the same controller, which the
-in-flight SIGTERM handler already guards against running twice, so the repeat is a no-op rather than a
-second signal race.
+kept-work land's own bash/git children), so signaling the group directly, as a repeated `stop-run` call
+would, could kill a land mid-flight. v1 runs, which have no such controller, still signal the process
+group. A second `stop-run` call while a cancel is already under way reaches the same controller, which
+the in-flight SIGTERM handler already guards against running twice, so the repeat is a no-op rather than
+a second signal race.
 
 What the controller's SIGTERM handler does depends on whether the worker had already finished:
 
 - **Worker not yet finished** (still spawning, or the worker call is still running): the handler stops the
-  worker the same way a watchdog timeout does, salvages its uncommitted work with the same stage ->
-  check -> land protocol a watchdog kill uses (see "Model and Backend Configuration" above), removes the
-  clone (a failed salvage keeps it and names it in `kept_clone`), then writes `cancelled`. This can take up
-  to about 31 minutes in the worst case (`SALVAGE_BUDGET_MS`, the same budget a watchdog-kill salvage
-  uses), when the stage and land steps each run to their own 900 s limit, on top of the plain cleanup bound
-  below.
+  worker the same way a watchdog timeout does, lands its uncommitted work as a kept commit with the same
+  stage -> check -> land protocol a watchdog kill uses (see "Model and Backend Configuration" above),
+  removes the clone (a failed land keeps it and names it in `kept_clone`), then writes `cancelled`. This
+  can take up to about 31 minutes in the worst case (`SALVAGE_BUDGET_MS`, the same budget a watchdog-kill
+  land uses), when the stage and land steps each run to their own 900 s limit, on top of the plain cleanup
+  bound below.
 - **Worker already finished** (delivery, host validation, or capture is in flight, or already done): the
   handler keeps the simpler behavior it always had — it marks the state `cancelled` first, then stops the
   tunnel forwarder and scrubs the run dir's forwarder files, both bounded by a 15 s cleanup cap. Because
@@ -1191,13 +1171,13 @@ What the controller's SIGTERM handler does depends on whether the worker had alr
   (the cancel handler's own write wins the race); the clone in that case stays, named in `kept_clone`, until
   the next dispatch of the handoff recovers it, or the 24 h orphan sweep removes it.
 
-Either way, `state.json`'s cancelled write carries `salvage_status` and `salvage_branch` when a salvage
-was attempted — the same two fields a watchdog kill writes (see "Model and Backend Configuration" above)
-— and omits them otherwise. `stop-run` itself returns within about a minute (`STOP_RUN_WAIT_MS`,
+Either way, `state.json`'s cancelled write carries `salvage_status` and `kept_commit` when a kept-work
+land was attempted — the same two fields a watchdog kill writes (see "Model and Backend Configuration"
+above) — and omits them otherwise. `stop-run` itself returns within about a minute (`STOP_RUN_WAIT_MS`,
 stop-run.ts): it waits for the signaled process to actually exit, or for `state.json` to reach a terminal
 status, whichever comes first; if neither happens within that minute it returns a note saying the cancel
 cleanup may still be running and names `state.json` as the place to read the final outcome, including the
-two salvage fields, once it ends.
+two kept-work fields, once it ends.
 
 ### `dispatch` with `mode: code_review`
 
@@ -1684,25 +1664,47 @@ evidence passed, `override` when an override cleared step 7.
 
 ### `abandon-delivery`
 
-Takes `work_item` (shape `WK-####`), never `handoff_id`. Moves a work item's unmerged dispatch branch
-(`dispatch/<work item>`) out of its chain by renaming it to `abandoned/<work item>/<full commit sha>`,
-never deleting a commit: a work item abandoned again after a new delivery gets a new name, since the sha
-differs. It is the way out of a `SLICE_NOT_READY` / `conflicts_with_head` refusal (abandon the chain end,
-then build its slices again from `HEAD`), and of a chain the operator gives
-up on. It refuses, in order: a `work_item` of the wrong shape (`MISSING_FIELD`); no `dispatch/<work item>`
-branch (`BAD_RECORD`); a branch already merged into
-`HEAD` — nothing to abandon (`BAD_RECORD`); and an active implement run of the work item
-(`ACTIVE_RUN_EXISTS`) — a running fix-up built on the branch would bring its commits back. When the target
-name already exists (a second abandon of the same work item landing on the same commit), it deletes
-`refs/heads/dispatch/<work item>` instead of renaming, since the old name would no longer point anywhere new.
+Takes `work_item` (shape `WK-####`), never `handoff_id`. Drops the operator's way out of kept work
+stuck on `dispatch/<work item>`. By default drops only its unfinished tail: the `unfinished:` commits a
+stopped run left at the branch's tip. The branch moves back to its newest delivery (a compare-and-swap
+from the tip this call read), and the dropped commits stay reachable as `abandoned/<work item>/<full
+commit sha of the dropped tip>`; the work item's delivered slices stay in place, and no commit is ever
+lost. A branch that ends in a delivery (nothing unfinished to drop) refuses `BAD_RECORD`, naming its
+delivered slices, with the next step `whole_branch: true`. When the branch holds no delivery at all
+(every commit on it is unfinished work), the whole branch is renamed the same way `whole_branch: true`
+does, so the next dispatch of any slice starts fresh from `HEAD`.
 
-When a work item's chain end no longer merges with `HEAD`, a seat stops and reports rather than trying to
-clear the conflict itself (a fix-up does not clear a conflict). The tool path back is `abandon-delivery`
-from the chain end, one end at a time, then the slices again from `HEAD` with `dispatch` — which
-gives up the built work on that chain. Any other path, such as a merge by hand, is outside dispatch: it
-needs the operator's own waiver of the rule that merges go through `merge-delivery` only, it skips every
-`merge-delivery` gate (test evidence, review judgments, the slice-delivered check), and it leaves the
-validation run on the merged tree as a host step.
+`whole_branch: true` gives up the whole branch instead, delivered slices included, the way this tool
+always worked before kept work landed on one branch per work item: it renames `dispatch/<work item>` to
+`abandoned/<work item>/<full commit sha>` outright. A work item abandoned again after a new delivery
+gets a new name, since the sha differs; when the target name already exists (a second abandon landing on
+the same commit), it deletes `refs/heads/dispatch/<work item>` instead of renaming, since the old name
+would no longer point anywhere new. It is the way out of a `SLICE_NOT_READY` / `conflicts_with_head`
+refusal and of a `FIXUP_LIMIT` refusal (give the chain up, then build its slices again from `HEAD`), and
+of a chain the operator gives up on outright.
+
+Either path -- the default drop or `whole_branch: true` -- also drops the work item's kept clones: for
+every run of the work item whose kept clone directory still exists (the same candidate list the
+kept-clone recovery above scans), it writes `kept_clone_abandoned: <the abandoned/ name this call just
+wrote>` onto that run's own `state.json`, deletes nothing, and names the clone paths in its own result
+(`keptClonesDropped`; empty when there is none) -- otherwise a later kept-clone recovery would land one
+of them onto the branch's new tip, or recreate the branch, and bring the dropped work back. A refused
+call marks nothing.
+
+It refuses, in order: a `work_item` of the wrong shape (`MISSING_FIELD`); no `dispatch/<work item>`
+branch (`BAD_RECORD`); a branch already merged into `HEAD` — nothing to abandon (`BAD_RECORD`); a held
+start lock on the work item (`ACTIVE_RUN_EXISTS`, naming the holder's label) — taken from here through
+the active-run check, the move or rename, and the kept-clone marking, so no recovery or launch runs in
+between; and an active implement run of the work item (`ACTIVE_RUN_EXISTS`) — a running fix-up built on
+the branch would bring its commits back.
+
+When a work item's chain end no longer merges with `HEAD`, or a chain has already spent its fix-up
+budget, a seat stops and reports rather than trying to clear it itself (a fix-up does not clear a
+conflict). The tool path back is `abandon-delivery` with `whole_branch: true`, on the operator's ruling,
+then the slices again from `HEAD` with `dispatch` — which gives up the built work on that chain. Any
+other path, such as a merge by hand, is outside dispatch: it needs the operator's own waiver of the rule
+that merges go through `merge-delivery` only, it skips every `merge-delivery` gate (test evidence, review
+judgments, the slice-delivered check), and it leaves the validation run on the merged tree as a host step.
 
 ### `commit-record`
 
@@ -1815,6 +1817,7 @@ orchestrator judges each finding → fix | dismiss | defer, per the judgment rul
 orchestrator sends one fix-up    → dispatch --work-item --fixup-context (the findings to fix); writes the fix-up handoff on the chain end automatically and starts the run in one call
 orchestrator reviews the fix-up  → dispatch --work-item --mode code_review (covers only the fix-up)
 orchestrator merges the chain    → merge-delivery with --work-item, once, with a judgment for every finding of every review on the chain
+orchestrator hits a stuck resume → abandon-delivery with --work-item (drops only the unfinished tail; the delivered slices stay), or --whole-branch too (on the operator's ruling) to give the whole chain up
 ```
 
 The review audits the delivered code. Its findings advise the orchestrator; the review outcome does not
@@ -1827,7 +1830,12 @@ then reviews only the fix-up; skip it only for a trivial fix-up. One budget cove
 review-driven or not: at most three; past that, the orchestrator stops and reports to the operator,
 because the slice or the spec is wrong. `dispatch` enforces this itself: it builds a fix-up only on
 the work item's chain end and refuses a fourth with `FIXUP_LIMIT`, naming the existing fix-ups and the
-limit (`MAX_FIXUPS_PER_CHAIN`, work-item-chain.ts).
+limit (`MAX_FIXUPS_PER_CHAIN`, work-item-chain.ts); its next step names giving the branch up with
+`abandon-delivery` (`work_item`, `whole_branch: true`), on the operator's ruling. A resume has its own
+budget, independent of the fix-up one: past `max_resumes_per_slice` consecutive `unfinished:` commits
+of the same slice and kind (default three), a further resume refuses `resume_limit` the same way; its
+own way out is `abandon-delivery` (`work_item`) with no `whole_branch`, which drops only the unfinished
+tail and leaves the work item's delivered slices in place.
 A timed-out step gets the gate called again, never a fix-up: a timeout is not a test failure.
 Red tests: send a fix-up, or report. A fix-up's `fixup_context` names the failing steps, the failing
 test names and the command that runs those tests; read them from the delivery's `validation-evidence.json`
@@ -1856,6 +1864,14 @@ is the source list; a test fails if this table and that list disagree:
 | Slice chain (`dispatch`, `merge-delivery`) | `SLICE_NOT_READY`, `SLICES_UNDELIVERED`, `FIXUP_LIMIT` |
 | MCP server | `SERVER_STALE` |
 | Merge (`merge-delivery`) | `NO_VALIDATION_REGISTRY` |
+
+`SLICE_NOT_READY`'s `detail.reason` carries, among the cases named elsewhere in this reference,
+`resume_limit`: a dispatch of a slice or fix-up whose branch already ends in more `unfinished:` commits
+of that same slice and kind than `max_resumes_per_slice` allows (naming the count and the limit). This
+is new alongside kept work landing on one branch per work item: `abandon-delivery`'s own two new
+`BAD_RECORD`/`ACTIVE_RUN_EXISTS` reasons, `nothing_unfinished` (a branch that ends in a delivery, so
+there is nothing unfinished to drop) and `start_lock_held` (another start or kept-clone recovery of the
+same work item holds its start lock), are documented in its own section below.
 
 A kb-dispatch MCP server refuses with `SERVER_STALE` after its sources change on disk: it loads its code
 once, when the client session connects, and keeps the loaded copy until that session restarts. The fix is

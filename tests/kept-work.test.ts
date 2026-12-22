@@ -7,7 +7,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFile as execFileCallback, execFileSync } from 'node:child_process';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -23,6 +23,7 @@ import { runDispatch } from '../packages/dispatch-core/src/pipeline.js';
 import { dispatch, type DispatchCallOpts } from '../packages/dispatch-core/src/dispatch-background.js';
 import { ok as dispatchOk } from '../packages/dispatch-core/src/errors.js';
 import { getClonePathForRun } from '../packages/dispatch-core/src/clone.js';
+import { abandonDelivery } from '../packages/dispatch-core/src/abandon-delivery.js';
 import type { CreateHandoffInput } from '../packages/dispatch-core/src/types.js';
 import * as spawnIsolatedModule from '../packages/dispatch-core/src/spawn-isolated.js';
 import { stubToolchainProbes } from './helpers/toolchain-stub.js';
@@ -278,6 +279,74 @@ describe('createHandoff resumes or waits on kept work', () => {
     expect(result.error).toBe('SLICE_NOT_READY');
     expect((result.detail as { reason: string }).reason).toBe('unfinished_out_of_scope');
     expect((result.detail as { paths: string[] }).paths).toContain('src/s1.ts');
+  });
+});
+
+describe('createHandoff enforces the resume limit (max_resumes_per_slice)', () => {
+  let repo: string;
+
+  beforeEach(async () => {
+    repo = await mkdtemp(join(tmpdir(), 'kb-kept-work-resume-limit-'));
+    await setupWkRepo(repo);
+  });
+
+  afterEach(async () => {
+    await rm(repo, { recursive: true, force: true });
+  });
+
+  function input(overrides: Partial<CreateHandoffInput> = {}): CreateHandoffInput {
+    return { dir: repo, work_item: WK_ID, slice: 's1', ...overrides };
+  }
+
+  // The counting is by commit, never by diff content -- a stop that lands an "effectively
+  // empty" commit (landKeptWork's own no-delta/out-of-scope/secret cases) still adds one
+  // `unfinished:` commit to the tail and counts once toward the limit, the same as any other.
+  it('with no max_resumes_per_slice key, a slice resumes after three stopped runs and is refused resume_limit after four', async () => {
+    await authorHandoff(repo, 'HO-9210', { slice: 's1' });
+    commitOnWorkItemBranch(repo, 'unfinished: HO-9210', { write: { 'src/s1.ts': 'export const s1 = 2;\n' } });
+    await authorHandoff(repo, 'HO-9211', { slice: 's1' });
+    commitOnWorkItemBranch(repo, 'unfinished: HO-9211', { write: { 'src/s1.ts': 'export const s1 = 3;\n' } });
+    await authorHandoff(repo, 'HO-9212', { slice: 's1' });
+    commitOnWorkItemBranch(repo, 'unfinished: HO-9212', { write: { 'src/s1.ts': 'export const s1 = 4;\n' } });
+
+    const third = await createHandoff(input({ slice: 's1' }));
+    expect(third.ok).toBe(true);
+
+    await authorHandoff(repo, 'HO-9213', { slice: 's1' });
+    commitOnWorkItemBranch(repo, 'unfinished: HO-9213', { write: { 'src/s1.ts': 'export const s1 = 5;\n' } });
+
+    const fourth = await createHandoff(input({ slice: 's1' }));
+    expect(fourth.ok).toBe(false);
+    if (fourth.ok) return;
+    expect(fourth.error).toBe('SLICE_NOT_READY');
+    expect((fourth.detail as { reason: string }).reason).toBe('resume_limit');
+    expect((fourth.detail as { count: number }).count).toBe(4);
+    expect((fourth.detail as { limit: number }).limit).toBe(3);
+    expect(fourth.message).toContain('max_resumes_per_slice');
+  });
+
+  it('a max_resumes_per_slice of 1 refuses after two', async () => {
+    await mkdir(join(repo, 'wiki', '.dispatch'), { recursive: true });
+    await writeFile(
+      join(repo, 'wiki', '.dispatch', 'limits.json'),
+      JSON.stringify({ schema_version: 1, max_worker_timeout_seconds: 3600, max_resumes_per_slice: 1 }),
+    );
+
+    await authorHandoff(repo, 'HO-9220', { slice: 's1' });
+    commitOnWorkItemBranch(repo, 'unfinished: HO-9220', { write: { 'src/s1.ts': 'export const s1 = 2;\n' } });
+
+    const first = await createHandoff(input({ slice: 's1' }));
+    expect(first.ok).toBe(true);
+
+    await authorHandoff(repo, 'HO-9221', { slice: 's1' });
+    commitOnWorkItemBranch(repo, 'unfinished: HO-9221', { write: { 'src/s1.ts': 'export const s1 = 3;\n' } });
+
+    const second = await createHandoff(input({ slice: 's1' }));
+    expect(second.ok).toBe(false);
+    if (second.ok) return;
+    expect(second.error).toBe('SLICE_NOT_READY');
+    expect((second.detail as { reason: string }).reason).toBe('resume_limit');
+    expect((second.detail as { limit: number }).limit).toBe(1);
   });
 });
 
@@ -942,6 +1011,159 @@ describe('dispatch — kept-clone recovery with no work item branch yet', () => 
 
       const state = await readCandidateState('HO-9609', 'RUN-00000000-0000-4000-8000-00000000a702');
       expect(state.salvage_status).toBeUndefined();
+    } finally {
+      await rm(clonePath, { recursive: true, force: true });
+    }
+  });
+});
+
+
+// ---------------------------------------------------------------------------
+// abandon-delivery marks a work item's kept clones kept_clone_abandoned; the
+// kept-clone recovery a later dispatch runs before admission must skip them,
+// never resurrecting dropped work, and the next run cuts from wherever
+// abandon-delivery left the branch.
+// ---------------------------------------------------------------------------
+
+describe("abandon-delivery drops a kept clone: the next dispatch's recovery never resurrects it", () => {
+  let repo: string;
+
+  beforeEach(async () => {
+    repo = await mkdtemp(join(tmpdir(), 'kb-kept-work-abandon-'));
+    await setupWkRepo(repo);
+    await mkdir(join(repo, 'wiki', '.dispatch'), { recursive: true });
+    await writeFile(
+      join(repo, 'wiki', '.dispatch', 'validation.json'),
+      JSON.stringify({ schema_version: 1, commands: [{ name: 'test', argv: ['bash', '-c', 'exit 0'], timeout_ms: 30000 }] }),
+    );
+  });
+
+  afterEach(async () => {
+    await rm(repo, { recursive: true, force: true });
+  });
+
+  function mockLaunch(): { launch: DispatchCallOpts['launch']; calls: unknown[] } {
+    const calls: unknown[] = [];
+    const launch = (async (opts: unknown) => {
+      calls.push(opts);
+      return dispatchOk({
+        runId: 'RUN-mock',
+        handoffId: 'HO-mock',
+        model: 'claude-sonnet-5',
+        status: 'running' as const,
+        runDir: '/mock/run-dir',
+        statePath: '/mock/run-dir/state.json',
+        logPath: '/mock/run-dir/worker-output.log',
+        responsePath: '/mock/HO-mock.response.md',
+        pid: 4242,
+        watch: 'npx tsx mock-watch --run-id RUN-mock',
+      });
+    }) as DispatchCallOpts['launch'];
+    return { launch, calls };
+  }
+
+  async function writeCandidateState(hoId: string, runId: string, state: Record<string, unknown>): Promise<string> {
+    const runDir = join(repo, '.agent-runs', 'runs', hoId, runId);
+    await mkdir(runDir, { recursive: true });
+    await writeFile(join(runDir, 'state.json'), `${JSON.stringify(state, null, 2)}\n`, 'utf8');
+    return runDir;
+  }
+
+  async function readCandidateState(hoId: string, runId: string): Promise<Record<string, unknown>> {
+    return JSON.parse(await readFile(join(repo, '.agent-runs', 'runs', hoId, runId, 'state.json'), 'utf8')) as Record<string, unknown>;
+  }
+
+  function baseState(hoId: string, runId: string, slice: string): Record<string, unknown> {
+    return {
+      schema_version: 2, run_id: runId, handoff_id: hoId, work_item: WK_ID, slice, mode: 'implement',
+      model: 'claude-sonnet-5', status: 'failed', pid: 999999999, pgid: 999999999,
+      started_at: '2026-01-01T00:00:00.000Z', heartbeat_at: '2026-01-01T00:00:05.000Z', completed_at: '2026-01-01T00:00:05.000Z',
+      outcome: 'failed', delivery_status: null, branch: null, error: 'kept.',
+    };
+  }
+
+  it('a kept clone cut from the branch\'s new tip is skipped after abandon-delivery drops the unfinished tail; the next dispatch cuts from that tip', async () => {
+    // s1 is delivered for real (with a delivered run + passing evidence, needed for the
+    // next dispatch's own head-evidence check); s2's unfinished tail is what gets dropped.
+    await writeAndCommit(repo, { 'wiki/handoffs/HO-0001.md': makeImplementHO('HO-0001', 'Slice one', WK_ID, undefined, 's1') }, 'add implement HO');
+    await deliverChainCommit(repo, 'HO-0001', { 'src/s1-delivered.ts': 'export const delivered = 1;\n' });
+    const deliverySha = (await execFile('git', ['rev-parse', `dispatch/${WK_ID}`], { cwd: repo })).stdout.trim();
+
+    await writeAndCommit(repo, { 'wiki/handoffs/HO-0002.md': makeImplementHO('HO-0002', 'Slice two', WK_ID, undefined, 's2') }, 'add implement HO');
+    await keepChainCommit(repo, 'HO-0002', { 'src/s2-kept.ts': 'export const kept = 1;\n' });
+
+    // A kept clone of an EARLIER run (HO-0003) of slice s2, cut exactly from the delivery sha
+    // the branch moves back to once abandon-delivery drops HO-0002's unfinished tail.
+    const clonePath = getClonePathForRun('RUN-00000000-0000-4000-8000-00000000ab21');
+    await execFile('git', ['clone', repo, clonePath]);
+    await execFile('git', ['checkout', deliverySha], { cwd: clonePath });
+    await writeFile(join(clonePath, 'src', 's2-recovered.ts'), 'export const recovered = 1;\n', 'utf8');
+    await writeAndCommit(repo, { 'wiki/handoffs/HO-0003.md': makeImplementHO('HO-0003', 'Another attempt at slice two', WK_ID, undefined, 's2') }, 'add implement HO');
+    await writeCandidateState('HO-0003', 'RUN-00000000-0000-4000-8000-00000000ab21', baseState('HO-0003', 'RUN-00000000-0000-4000-8000-00000000ab21', 's2'));
+
+    const abandon = await abandonDelivery({ dir: repo, work_item: WK_ID });
+    expect(abandon.ok).toBe(true);
+    if (!abandon.ok) return;
+    expect(abandon.data.keptClonesDropped).toEqual([clonePath]);
+    expect((await execFile('git', ['rev-parse', `dispatch/${WK_ID}`], { cwd: repo })).stdout.trim()).toBe(deliverySha);
+
+    try {
+      const { launch, calls } = mockLaunch();
+      const result = await dispatch({ dir: repo, work_item: WK_ID, slice: 's2', launch });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(calls).toHaveLength(1);
+      expect(result.data.unlandedKeptClones).toBeUndefined();
+
+      expect(existsSync(clonePath)).toBe(true);
+      const state = await readCandidateState('HO-0003', 'RUN-00000000-0000-4000-8000-00000000ab21');
+      expect(state.kept_clone_abandoned).toBe(abandon.data.to);
+
+      const launchedOpts = calls[0] as { handoff: string };
+      const parsed = await parseHandoff(join(repo, launchedOpts.handoff));
+      if (!parsed.ok) throw new Error(parsed.message);
+      expect(parsed.data.base_ref).toBe(`dispatch/${WK_ID}`);
+    } finally {
+      await rm(clonePath, { recursive: true, force: true });
+    }
+  });
+
+  it('a kept clone cut from an ancestor of HEAD is skipped after abandon-delivery renames a branch of only unfinished work; the next dispatch cuts from HEAD', async () => {
+    const baseSha = (await execFile('git', ['rev-parse', 'HEAD'], { cwd: repo })).stdout.trim();
+
+    await writeAndCommit(repo, { 'wiki/handoffs/HO-0001.md': makeImplementHO('HO-0001', 'Slice one', WK_ID, undefined, 's1') }, 'add implement HO');
+    await keepChainCommit(repo, 'HO-0001', { 'src/s1-kept.ts': 'export const kept = 1;\n' });
+
+    const clonePath = getClonePathForRun('RUN-00000000-0000-4000-8000-00000000ab22');
+    await execFile('git', ['clone', repo, clonePath]);
+    await execFile('git', ['checkout', baseSha], { cwd: clonePath });
+    await writeFile(join(clonePath, 'src', 's1-recovered.ts'), 'export const recovered = 1;\n', 'utf8');
+    await writeAndCommit(repo, { 'wiki/handoffs/HO-0002.md': makeImplementHO('HO-0002', 'Another attempt at slice one', WK_ID, undefined, 's1') }, 'add implement HO');
+    await writeCandidateState('HO-0002', 'RUN-00000000-0000-4000-8000-00000000ab22', baseState('HO-0002', 'RUN-00000000-0000-4000-8000-00000000ab22', 's1'));
+
+    const abandon = await abandonDelivery({ dir: repo, work_item: WK_ID });
+    expect(abandon.ok).toBe(true);
+    if (!abandon.ok) return;
+    expect(abandon.data.wholeBranchGivenUp).toBe(true);
+    expect(abandon.data.keptClonesDropped).toEqual([clonePath]);
+    await expect(execFile('git', ['rev-parse', '--verify', `refs/heads/dispatch/${WK_ID}`], { cwd: repo })).rejects.toBeTruthy();
+
+    try {
+      const { launch, calls } = mockLaunch();
+      const result = await dispatch({ dir: repo, work_item: WK_ID, slice: 's1', launch });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(calls).toHaveLength(1);
+      expect(result.data.unlandedKeptClones).toBeUndefined();
+
+      expect(existsSync(clonePath)).toBe(true);
+      const state = await readCandidateState('HO-0002', 'RUN-00000000-0000-4000-8000-00000000ab22');
+      expect(state.kept_clone_abandoned).toBe(abandon.data.to);
+
+      const launchedOpts = calls[0] as { handoff: string };
+      const parsed = await parseHandoff(join(repo, launchedOpts.handoff));
+      if (!parsed.ok) throw new Error(parsed.message);
+      expect(parsed.data.base_ref).toBeNull();
     } finally {
       await rm(clonePath, { recursive: true, force: true });
     }

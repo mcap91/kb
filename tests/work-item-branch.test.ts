@@ -525,7 +525,7 @@ describe('abandon-delivery (fake-tier pipeline)', () => {
       'utf-8',
     );
 
-    const blocked = await abandonDelivery({ dir: repoRoot, work_item: WK_ID });
+    const blocked = await abandonDelivery({ dir: repoRoot, work_item: WK_ID, whole_branch: true });
     expect(blocked.ok).toBe(false);
     if (blocked.ok) return;
     expect(blocked.error).toBe('ACTIVE_RUN_EXISTS');
@@ -534,10 +534,19 @@ describe('abandon-delivery (fake-tier pipeline)', () => {
 
     await rm(join(repoRoot, '.agent-runs', 'runs', 'HO-9532-OTHER'), { recursive: true, force: true });
 
-    const result = await abandonDelivery({ dir: repoRoot, work_item: WK_ID });
+    // The branch ends in a real delivery (s1), nothing unfinished to drop --
+    // whole_branch: true gives the whole branch up, as this test's own title names.
+    const result = await abandonDelivery({ dir: repoRoot, work_item: WK_ID, whole_branch: true });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.data).toEqual({ work_item: WK_ID, from: `dispatch/${WK_ID}`, to: `abandoned/${WK_ID}/${sha}`, sha });
+    expect(result.data).toEqual({
+      work_item: WK_ID,
+      from: `dispatch/${WK_ID}`,
+      to: `abandoned/${WK_ID}/${sha}`,
+      sha,
+      wholeBranchGivenUp: true,
+      keptClonesDropped: [],
+    });
     expect(branchSha(repoRoot, `dispatch/${WK_ID}`)).toBeNull();
     expect(branchSha(repoRoot, `abandoned/${WK_ID}/${sha}`)).toBe(sha);
   });
