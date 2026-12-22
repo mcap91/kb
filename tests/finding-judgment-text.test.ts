@@ -23,7 +23,7 @@ const guidelinesText = fs.readFileSync(guidelinesPath, 'utf-8');
 // The MCP client delivers only the first 2,048 characters of the server instructions.
 const DELIVERED_CHARS = 2048;
 
-// The one rule sentence for points 1-4, held once here and checked against both texts it must
+// The one rule sentence for the failing-case and rule clauses, held once here and checked against both texts it must
 // appear in, word for word.
 const JUDGMENT_SENTENCE =
   "A finding that states a failing case (input or call, wrong result) or quotes a rule from a " +
@@ -116,23 +116,23 @@ describe('finding-judgment rule texts', () => {
     expect(orchestratorText).not.toContain('worth a fix-up handoff');
   });
 
-  // Why: point 5 names where the reading list behind the rule's point 2 actually lives; without
+  // Why: the rule's reading-list clause names where the review's reading list actually lives; without
   // read_first, the work-item record and write_scope named together, a session could not locate it.
-  it("states point 5: the reading list is the review's read_first minus the work-item record and write_scope entries", () => {
+  it("states where the reading list is: the review's read_first minus the work-item record and write_scope entries", () => {
     expect(orchestratorText).toContain('`read_first`');
     expect(orchestratorText).toContain('work-item record');
     expect(orchestratorText).toContain('`write_scope`');
   });
 
-  // Why: point 6 is the escape hatch for a fix that would change what the work item promises;
+  // Why: the stop clause is the escape hatch for a fix that would change what the work item promises;
   // without the exact quoting instruction, a session could silently widen scope instead of stopping.
-  it('states point 6: quote the line that the fix would change and report an open design decision', () => {
+  it('states the stop: quote the line that the fix would change and report an open design decision', () => {
     expect(orchestratorText).toContain(
       'quote the line of the Objective, the Scope or the Acceptance criteria that the fix would change',
     );
   });
 
-  // Why: guideline 34 is the reviewer-facing form of points 1 and 2; it must ask for the same two
+  // Why: guideline 34 is the reviewer-facing form of the failing-case and rule clauses; it must ask for the same two
   // alternatives the rule allows.
   it('guideline 34 ends asking for a failing case or the rule quoted with its doc', () => {
     expect(guidelinesText).toContain(
