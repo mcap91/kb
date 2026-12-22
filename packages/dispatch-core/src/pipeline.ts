@@ -91,7 +91,7 @@ import {
   describeExecStepFailure,
   type DeliveryOutcome,
 } from './delivery.js';
-import { writeResponseDoc, buildProvenanceWriteBack, normalizeRawTokenCounts, type WorkerUsageDetail, type ProviderCostCoverage, type ResponseOutcome } from './capture.js';
+import { writeResponseDoc, buildProvenanceWriteBack, normalizeRawTokenCounts, computeTranscriptSha256, type WorkerUsageDetail, type ProviderCostCoverage, type ResponseOutcome } from './capture.js';
 import { commitArtifacts, hostPathRoots, redactHostPaths } from './commit-artifacts.js';
 import { stageReviewEvidence, validateDelivery, type HostValidationSummary } from './host-validation.js';
 import { runPreflight, gateGitVersion } from './preflight.js';
@@ -2543,7 +2543,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
         `PROMPT=$(cat ${shQuote(promptPath)})`,
         ...(recoverySchemaContent !== undefined ? [`SCHEMA=$(cat ${shQuote(RECOVERY_SCHEMA_JAIL_PATH)})`] : []),
         buildJailPathExport(toolchainResult, admission.data.runtimeEnvPaths),
-        `exec ${shQuote(toolchainResult.cliRealPath)} -p --output-format json --permission-mode default --settings ${shQuote(claudeSettingsPath)}${claudeSchemaSuffix} --model ${shQuote(model.modelId)}${claudeEffortSuffix} -- "$PROMPT"`,
+        `exec ${shQuote(toolchainResult.cliRealPath)} -p --output-format stream-json --verbose --permission-mode default --settings ${shQuote(claudeSettingsPath)}${claudeSchemaSuffix} --model ${shQuote(model.modelId)}${claudeEffortSuffix} -- "$PROMPT"`,
       ];
       bwrapInjectedFiles = [{ content: claudeSettingsContent, dest: claudeSettingsPath }];
       if (recoverySchemaContent !== undefined) {
@@ -3487,6 +3487,11 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
     // field and the advisory-mode empty-transcript backstop are live on real
     // runs, not just in unit tests that call deriveVerdict/writeResponseDoc
     // directly.
+    // Computed only now, step 20 — the worker has already exited (step 15
+    // above parsed its output), and every finish path of `spawnIsolated`
+    // flushes the scrubber before returning, so `worker-output.log` is
+    // complete at this point for every family and mode (docs/run_metrics.md).
+    const transcriptSha256 = computeTranscriptSha256(runDir);
     const captureResult = await writeResponseDoc({
       secretValues: ctx.secretValues,
       runDir,
@@ -3522,6 +3527,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       deniedDestinations,
       hostValidation,
       ...(resumedFrom !== null ? { resumedFrom: resumedFrom.commits } : {}),
+      ...(transcriptSha256 !== null ? { transcriptSha256 } : {}),
     });
     if (!captureResult.ok) return captureResult;
 

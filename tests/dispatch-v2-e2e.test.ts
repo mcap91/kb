@@ -1874,7 +1874,7 @@ describe('dispatch v2 e2e (fake-tier) — WK-0156 relay cleanup (mocked spawnIso
       // name — so the invocation is matched on its flag shape, not the CLI
       // name, and separately asserted to be an absolute single-quoted path.
       const promptIdx = script.indexOf('PROMPT=$(cat');
-      const workerIdx = script.indexOf('-p --output-format json');
+      const workerIdx = script.indexOf('-p --output-format stream-json --verbose');
       const workerPidIdx = script.indexOf('WORKER_PID=$!');
       expect(promptIdx).toBeGreaterThan(-1);
       expect(workerIdx).toBeGreaterThan(promptIdx);
@@ -1882,7 +1882,7 @@ describe('dispatch v2 e2e (fake-tier) — WK-0156 relay cleanup (mocked spawnIso
       // The backgrounded worker line has its leading `exec ` stripped
       // (buildInnerScript's own contract, unchanged by WK-0174) — the
       // absolute-path assertion is on the single-quoted CLI path itself.
-      expect(script).toMatch(/'\/\S+' -p --output-format json/);
+      expect(script).toMatch(/'\/\S+' -p --output-format stream-json --verbose/);
     } finally {
       await rm(repoRoot, { recursive: true, force: true });
     }

@@ -3,15 +3,26 @@
  * interface: "Adapters may not gate, decide policy, touch credentials, or
  * build shell strings elsewhere" — the launcher owns all policy). This
  * module only reports the invocation shape and parses `claude -p`'s own
- * result object; it never spawns a process itself.
+ * event stream, reading its final `result` event; it never spawns a
+ * process itself.
  *
- * Key facts baked in from real `claude -p --output-format json` captures
- * (DEC-0009 golden fixtures under `tests/fixtures/claude-p-output*`):
- * - `--output-format json` produces exactly ONE JSON object on stdout (not
- *   JSON-lines like Pi/Codex) — the whole of stdout is one blob to parse.
- *   Verified against `claude-p-output.txt` (success),
- *   `claude-p-output-model-not-found.txt` (error), and
- *   `claude-p-output-permission-denied.txt` (denied), each a single line.
+ * Key facts baked in from real `claude -p --output-format stream-json
+ * --verbose` captures (DEC-0009 golden fixtures under
+ * `tests/fixtures/claude-p-output*`):
+ * - `--output-format stream-json` prints one JSON event per line on stdout
+ *   (JSON-lines, like Pi/Codex — not a single buffered blob): a `system`
+ *   event (subtype `init`), then `assistant`/`user`/`rate_limit_event`
+ *   events as the turn runs, then a final `type: "result"` event, which is
+ *   the only line this adapter reads. The CLI refuses `stream-json` under
+ *   `-p` without `--verbose` ("Error: When using --print,
+ *   --output-format=stream-json requires --verbose", CLI 2.1.290). The
+ *   final event carries the same fields the old `--output-format json`
+ *   object carried: `claude-p-output.txt` (a single-event capture of the
+ *   old format) and the last line of `claude-p-output-stream-json.jsonl`
+ *   have the same key set. Verified against
+ *   `claude-p-output-model-not-found.txt` (error) and
+ *   `claude-p-output-permission-denied.txt` (denied), each still a stream
+ *   of one event.
  * - `is_error: true` (`claude-p-output-model-not-found.txt`, a bad model)
  *   is the only reliable error signal; the run's own `stop_reason` is
  *   misleading there (`"stop_sequence"` on a 404 API error) — this adapter
@@ -197,7 +208,8 @@ export function buildInvocation(
   const args: string[] = [
     '-p',
     '--output-format',
-    'json',
+    'stream-json',
+    '--verbose',
     ...permissionArgs,
     '--model',
     model.modelId,
@@ -283,24 +295,37 @@ function extractCanonicalModels(event: Record<string, unknown>): string[] {
 }
 
 /**
- * Parse `claude -p --output-format json`'s stdout — a SINGLE JSON object,
- * not JSON-lines (contrast Pi/Codex). Returns ADAPTER_FAILED only when
- * stdout doesn't parse as JSON at all (e.g. the CLI crashed before emitting
- * its result object, or was invoked without `--output-format json`).
+ * Parse `claude -p --output-format stream-json --verbose`'s stdout — JSON
+ * lines, one event per line (like Pi/Codex). The result event is the LAST
+ * line whose `type` is `"result"`; every other line (`system`, `assistant`,
+ * `user`, `rate_limit_event`, and any blank or non-JSON line) is skipped.
+ * A stdout that is one result object on one line (every existing claude
+ * capture predating this stream format) is a stream of one event and
+ * parses the same way. Returns ADAPTER_FAILED only when no line is a
+ * result event (e.g. the CLI crashed before emitting one).
  */
 export function parseClaudeOutput(stdout: string): DispatchResult<ClaudeResult> {
-  let event: unknown;
-  try {
-    event = JSON.parse(stdout.trim());
-  } catch (err) {
-    return fail('Claude stdout did not parse as JSON.', {
-      rawLength: stdout.length,
-      cause: err instanceof Error ? err.message : String(err),
-    });
+  const lines = stdout.split('\n');
+  let event: Record<string, unknown> | undefined;
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (line.length === 0) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (isRecord(parsed) && parsed.type === 'result') {
+      event = parsed;
+    }
   }
 
-  if (!isRecord(event)) {
-    return fail('Claude stdout parsed but was not a JSON object.', { parsed: event });
+  if (event === undefined) {
+    return fail('Claude stdout held no result event.', {
+      rawLength: stdout.length,
+      lineCount: lines.length,
+    });
   }
 
   const usage = extractUsage(event);

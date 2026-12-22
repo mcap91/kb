@@ -1905,8 +1905,8 @@ describe('pipeline.ts — kept work on every failed run end (mocked spawnIsolate
   const KEPT_WORK_RUN_ID = 'RUN-00000000-0000-4000-8000-0000000000c1';
   const WORK_ITEM_BRANCH = 'dispatch/WK-9244';
 
-  /** Minimal valid `claude -p --output-format json` success payload, so parseClaudeOutput resolves `completed` rather than ADAPTER_FAILED. */
-  const FAKE_CLAUDE_JSON = JSON.stringify({ result: 'done', is_error: false, num_turns: 1 });
+  /** Minimal valid claude result event, so parseClaudeOutput resolves `completed` rather than ADAPTER_FAILED. */
+  const FAKE_CLAUDE_JSON = JSON.stringify({ type: 'result', result: 'done', is_error: false, num_turns: 1 });
 
   let savedHome: string | undefined;
   let testHome: string | undefined;
@@ -2656,8 +2656,8 @@ describe('pipeline.ts — a resumed run\'s clone already carries its kept work',
     testHome = undefined;
   });
 
-  /** Minimal valid `claude -p --output-format json` success payload, so parseClaudeOutput resolves `completed` rather than ADAPTER_FAILED. */
-  const FAKE_CLAUDE_JSON = JSON.stringify({ result: 'done', is_error: false, num_turns: 1 });
+  /** Minimal valid claude result event, so parseClaudeOutput resolves `completed` rather than ADAPTER_FAILED. */
+  const FAKE_CLAUDE_JSON = JSON.stringify({ type: 'result', result: 'done', is_error: false, num_turns: 1 });
 
   /** One plumbing commit directly on `dispatch/<work item>` (creating it the first time), parented on `parentSha` — mirrors `commitOnWorkItemBranch` (tests/kept-work.test.ts), for a fixture that never runs a real stopped worker. */
   function landKeptCommit(opts: {
@@ -3500,7 +3500,7 @@ describe('pipeline.ts — response doc records the implement agent file + hash (
       if (spawnOpts?.stdoutLogPath) {
         await writeFile(
           spawnOpts.stdoutLogPath,
-          JSON.stringify({ result: 'Added src/new.ts.', is_error: false, num_turns: 1 }),
+          JSON.stringify({ type: 'result', result: 'Added src/new.ts.', is_error: false, num_turns: 1 }),
           'utf8',
         );
       }
@@ -3537,6 +3537,62 @@ describe('pipeline.ts — response doc records the implement agent file + hash (
     }
   });
 
+  it("an implement run's response doc carries transcript_sha256, equal to the SHA-256 of worker-output.log in the run folder", async () => {
+    const repoRoot = await setupTimeoutRepo();
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    const streamJsonContent = await readFile(join(TESTS_DIR, 'fixtures', 'claude-p-output-stream-json.jsonl'), 'utf8');
+    vi.spyOn(spawnIsolatedModule, 'spawnIsolated').mockImplementation(async (plan, spawnOpts) => {
+      await mkdir(join(plan.cwd, 'src'), { recursive: true });
+      await writeFile(join(plan.cwd, 'src', 'new.ts'), 'export const x = 1;\n', 'utf8');
+      if (spawnOpts?.stdoutLogPath) {
+        await writeFile(spawnOpts.stdoutLogPath, streamJsonContent, 'utf8');
+      }
+      return dispatchOk({
+        stdout: '',
+        stderr: '',
+        exitCode: 0,
+        signal: null,
+        truncated: false,
+        timedOut: false,
+        streamDrainTimedOut: false,
+      });
+    });
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+      });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.data.delivery.status).toBe('delivered');
+
+      const logBytes = await readFile(join(result.data.runDir, 'worker-output.log'));
+      const expectedSha = createHash('sha256').update(logBytes).digest('hex');
+
+      const responseContent = await readFile(result.data.responsePath, 'utf8');
+      expect(responseContent).toContain(`transcript_sha256: ${expectedSha}`);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('computeTranscriptSha256 returns null for a folder with no worker-output.log, and the SHA-256 of the bytes for a folder with one', async () => {
+    const runDir = await makeTempDir('kb-transcript-sha256-');
+    try {
+      expect(captureModule.computeTranscriptSha256(runDir)).toBeNull();
+
+      await writeFile(join(runDir, 'worker-output.log'), 'line one\nline two\n', 'utf8');
+      const bytes = await readFile(join(runDir, 'worker-output.log'));
+      const expectedSha = createHash('sha256').update(bytes).digest('hex');
+      expect(captureModule.computeTranscriptSha256(runDir)).toBe(expectedSha);
+    } finally {
+      await rm(runDir, { recursive: true, force: true });
+    }
+  });
+
   it('a code_review run\'s response doc carries neither agent_file nor agent_file_sha256', async () => {
     const repoRoot = await setupTimeoutRepo({ mode: 'code_review', writeScope: [] });
     stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
@@ -3544,7 +3600,7 @@ describe('pipeline.ts — response doc records the implement agent file + hash (
       if (spawnOpts?.stdoutLogPath) {
         await writeFile(
           spawnOpts.stdoutLogPath,
-          JSON.stringify({ result: 'Looks good; no blocking findings.', is_error: false, num_turns: 1 }),
+          JSON.stringify({ type: 'result', result: 'Looks good; no blocking findings.', is_error: false, num_turns: 1 }),
           'utf8',
         );
       }

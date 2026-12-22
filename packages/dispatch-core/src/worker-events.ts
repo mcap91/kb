@@ -14,8 +14,10 @@
  *   - pi: streaming JSONL — one `turn_start` per inference turn. No
  *     `item.completed` concept and no `file_change` events — `message_end`
  *     is not counted as an item.
- *   - claude: a single buffered JSON object at exit (`{"type":"result",...}`),
- *     carrying `num_turns` but no incremental items or file changes.
+ *   - claude: now prints its event stream (`--output-format stream-json
+ *     --verbose`), ending with a `{"type":"result",...}` event that
+ *     carries `num_turns` but no incremental items or file changes; this
+ *     projection does not count the stream's events yet.
  *
  * Never throws — malformed lines are silently skipped; a missing or empty
  * file returns the zero projection.
@@ -82,7 +84,9 @@ export async function parseWorkerEvents(workerOutputPath: string): Promise<Worke
     return { ...EMPTY_PROJECTION };
   }
 
-  // Claude: a single buffered JSON object at exit, not JSONL (SRC-0008).
+  // Claude: now prints its event stream, which this projection does not
+  // count yet — the single-line case below still covers the single-event
+  // capture format this file predates.
   if (lines.length === 1) {
     let single: unknown;
     try {

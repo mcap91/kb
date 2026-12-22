@@ -12,6 +12,7 @@
  * (`pipeline.ts`) job — this module computes content/fields only, no mother
  * repo I/O.
  */
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -808,6 +809,13 @@ export interface CaptureOpts {
    * `agent_file_sha256` in the frontmatter below.
    */
   agentFile?: { path: string; sha256: string };
+  /**
+   * Lowercase hex SHA-256 of this run's `worker-output.log` bytes
+   * (`computeTranscriptSha256`), computed after the worker has exited so
+   * the log is complete. Rendered as `transcript_sha256` in the
+   * frontmatter when set; omitted when not (docs/run_metrics.md).
+   */
+  transcriptSha256?: string;
 }
 
 export interface CaptureResult {
@@ -1290,6 +1298,21 @@ const EMPTY_USAGE: WorkerUsageDetail = {
 };
 
 /**
+ * Lowercase hex SHA-256 of a run folder's `worker-output.log` bytes (every
+ * family's own transcript file, docs/run_metrics.md), or `null` when that
+ * file does not exist. Never throws — `createHash` from `node:crypto`, the
+ * same as `agent-files.ts`'s `agent_file_sha256`.
+ */
+export function computeTranscriptSha256(runDir: string): string | null {
+  try {
+    const raw = readFileSync(join(runDir, 'worker-output.log'));
+    return createHash('sha256').update(raw).digest('hex');
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Build the `HO-XXXX.response.md` content and write it into the run dir.
  * Structured frontmatter header (outcome/model/isolation/usage/branch/changed
  * files) followed by a free-form findings body (spec §5).
@@ -1329,6 +1352,9 @@ export async function writeResponseDoc(opts: CaptureOpts): Promise<DispatchResul
   if (opts.agentFile) {
     frontmatterLines.push(`agent_file: ${opts.agentFile.path}`);
     frontmatterLines.push(`agent_file_sha256: ${opts.agentFile.sha256}`);
+  }
+  if (opts.transcriptSha256) {
+    frontmatterLines.push(`transcript_sha256: ${opts.transcriptSha256}`);
   }
   if (opts.compaction && opts.compaction.total > 0) {
     frontmatterLines.push(`compaction_total: ${opts.compaction.total}`);
