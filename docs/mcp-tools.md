@@ -15,6 +15,15 @@ using the SDK's high-level `McpServer` + `registerTool` API.
 - **Annotations** — each tool advertises `annotations.readOnlyHint`
   (and `destructiveHint` for dispatch); operator-setup / execution tools also carry
   `_meta["io.kb/audience"] = "operator"` so an agent can tell them from routine agent tools.
+- **Stale server** — each server fingerprints the kb source trees it loaded when its client
+  session connected and checks them again before every tool call; kb-wiki fingerprints
+  `packages/wiki-mcp/src` and `packages/wiki-core/src`, and while they differ from disk, or a
+  file in them cannot be read, every kb-wiki tool returns
+  `{ ok: false, error: "SERVER_STALE", message }` without running; kb-dispatch does the same
+  over its own trees, except `status` and `stop-run` (see `dispatch-protocol.md`); any change
+  counts, a merge or an uncommitted edit in the kb checkout; the fix is to reconnect the server
+  (`/mcp` in Claude Code) or restart the session; until then the kb CLI, run from the kb
+  checkout, runs the code on disk.
 
 ## kb-wiki (15 tools)
 
