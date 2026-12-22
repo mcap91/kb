@@ -269,6 +269,47 @@ describe('parallelCheck reads every list field form the same way', () => {
     const itemA = result.data.items.find((i) => i.id === ID_A);
     expect(itemA?.writes.sort()).toEqual(['src/a.ts', 'src/extra.ts']);
   });
+
+  it('a slice row\'s write_scope is skipped when its status is terminal, and counted otherwise', async () => {
+    const sharedPath = 'src/shared.ts';
+
+    const dir = await makeTempDir('kb-parallel-check-');
+    await writeWorkItem(
+      dir,
+      ID_A,
+      [inlineField('write_scope', ['src/a.ts'])],
+      sliceTable([
+        { id: 's1', writeScope: [sharedPath], status: 'superseded' },
+        { id: 's2', writeScope: ['src/extra.ts'], status: 'done' },
+      ]),
+    );
+    await writeWorkItem(dir, ID_B, [inlineField('write_scope', [sharedPath])]);
+
+    const result = await parallelCheck({ dir, workItems: [ID_A, ID_B] });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(failedChecks(result.data.checks)).toEqual([]);
+    const itemA = result.data.items.find((i) => i.id === ID_A);
+    expect(itemA?.writes).not.toContain(sharedPath);
+
+    const todoDir = await makeTempDir('kb-parallel-check-');
+    await writeWorkItem(
+      todoDir,
+      ID_A,
+      [inlineField('write_scope', ['src/a.ts'])],
+      sliceTable([
+        { id: 's1', writeScope: [sharedPath], status: 'todo' },
+        { id: 's2', writeScope: ['src/extra.ts'], status: 'done' },
+      ]),
+    );
+    await writeWorkItem(todoDir, ID_B, [inlineField('write_scope', [sharedPath])]);
+
+    const todoResult = await parallelCheck({ dir: todoDir, workItems: [ID_A, ID_B] });
+    expect(todoResult.ok).toBe(true);
+    if (!todoResult.ok) return;
+    expect(failedChecks(todoResult.data.checks)).toEqual(['shared-write']);
+    expect(findingsFor(todoResult.data.checks, 'shared-write')[0]?.detail).toContain(sharedPath);
+  });
 });
 
 // ---------------------------------------------------------------------------

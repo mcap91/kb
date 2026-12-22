@@ -9,7 +9,7 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { parseFrontmatter, readSlices } from '@kb/wiki-core';
+import { parseFrontmatter, readSlices, TERMINAL_PREDECESSOR_STATUSES } from '@kb/wiki-core';
 
 import { ok, fail, type DispatchResult } from './errors.js';
 import { trialMerge } from './work-item-chain.js';
@@ -81,7 +81,8 @@ async function readItem(dir: string, id: string): Promise<DispatchResult<Item>> 
 
   const parsed = parseFrontmatter(text);
   const data = parsed?.data ?? {};
-  const writes = [...listField(data, 'write_scope'), ...slices.data.flatMap((row) => row.write_scope)];
+  const openRows = slices.data.filter((row) => !TERMINAL_PREDECESSOR_STATUSES.has(row.status));
+  const writes = [...listField(data, 'write_scope'), ...openRows.flatMap((row) => row.write_scope)];
   return ok({
     id,
     dependsOn: listField(data, 'depends_on'),
