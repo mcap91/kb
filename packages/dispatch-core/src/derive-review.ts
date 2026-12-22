@@ -196,7 +196,7 @@ function buildExpectedOutput(params: {
   const memberRanges = membersOldestFirst.map((m) => `${m.hoId} (${m.parentSha}..${m.commitSha})`).join(', ');
   return [
     `Give a verdict for each member HO of ${headId} (reviewed_sha ${reviewedSha}): ${memberRanges}.`,
-    'Every finding must cite a file and a concrete failing case.',
+    'Every finding must cite a file and a concrete failing case, or the rule it breaks quoted with its doc.',
     'End with the kb-dispatch-recovery.v1 recovery block.',
   ].join('\n');
 }

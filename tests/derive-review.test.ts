@@ -674,6 +674,7 @@ describe('deriveReview — WK-0132 Slice 2', () => {
       expect(content).toContain(`${authorASha}..${aSha}`); // A's single-commit range
       expect(content).toContain(`${aSha}..${bSha}`); // B's single-commit range
       expect(content).toContain(`Range under review: ${authorASha}..${bSha}`);
+      expect(content).toContain('Every finding must cite a file and a concrete failing case, or the rule it breaks quoted with its doc.');
     });
 
     it('excludes a member already merged into HEAD from the chain', async () => {

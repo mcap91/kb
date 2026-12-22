@@ -565,10 +565,10 @@ describe('assemble.ts — mechanical prompt assembly', () => {
     expect(result.data.text).toContain('the default is `git diff HEAD~1 HEAD`');
   });
 
-  // Why: WK-0270 Specification 6 — every code_review HO (derived or hand-authored) is told
-  // to check the engineering guidelines doc's rules as well as the repository's own AGENTS.md
-  // rules and the acceptance criteria, and to name the rule in each finding that cites one.
-  it("code_review framing tells the reviewer to check docs/engineering_guidelines.md rules and the repository's own AGENTS.md rules, naming the rule in each finding", async () => {
+  // Why: the rule set moved to the reviewer's reading list, so a code_review HO (derived or
+  // hand-authored) is told to check the acceptance criteria and the rules written in the docs of
+  // that list, naming no fixed rules file, and to name the rule in each finding that cites one.
+  it("code_review framing tells the reviewer to check the acceptance criteria and the rules of its reading list, naming the rule in each finding, and names no fixed rules file", async () => {
     const content = HO_0002_CONTENT.replace('mode: implement', 'mode: code_review');
     await writeFile(join(repoRoot, 'wiki', 'handoffs', 'HO-0002.md'), content, 'utf8');
     const parsed = parseHandoffContent(content, 'HO-0002.md');
@@ -578,14 +578,16 @@ describe('assemble.ts — mechanical prompt assembly', () => {
     const result = await assemblePrompt(parsed.data, repoRoot);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.data.text).toContain("repository's `docs/engineering_guidelines.md` rules as well as the acceptance criteria");
-    expect(result.data.text).toContain("repository's own rules in `AGENTS.md`");
+    expect(result.data.text).toContain('the acceptance criteria below and the rules written in the docs of');
+    expect(result.data.text).toContain('your reading list');
     expect(result.data.text).toContain('name the specific rule in each finding');
+    expect(result.data.text).not.toContain('docs/engineering_guidelines.md');
+    expect(result.data.text).not.toContain('AGENTS.md');
   });
 
   // Why: WK-0270 Specification 6 scopes the range/rules framing to code_review only — no other
   // mode's assembled prompt gains either line.
-  it('does not add the Range under review or engineering_guidelines rules line to other modes', async () => {
+  it('does not add the Range under review or reading-list rules line to other modes', async () => {
     const parsed = parseHandoffContent(HO_0002_CONTENT, 'HO-0002.md');
     expect(parsed.ok).toBe(true);
     if (!parsed.ok) return;
@@ -594,7 +596,7 @@ describe('assemble.ts — mechanical prompt assembly', () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.data.text).not.toContain('Range under review');
-    expect(result.data.text).not.toContain('engineering_guidelines.md` rules');
+    expect(result.data.text).not.toContain('rules written in the docs of');
   });
 
   // Why: HO-0258 F1 — `assemblePrompt` renders `## Framing` (sections[1]) before `### Context`

@@ -259,15 +259,14 @@ function getModeParts(handoff: Handoff, opts: AssembleOpts, implementFraming?: s
           "Judge the range on the Objective's `Range under review:` line. When the Objective names " +
           'no such line (a hand-authored review), the default is `git diff HEAD~1 HEAD` — the single ' +
           'commit each delivery adds on its base.\n\n' +
-          "Check the change against the repository's `docs/engineering_guidelines.md` rules as well as " +
-          "the acceptance criteria below, and against the repository's own rules in `AGENTS.md`; name " +
-          'the specific rule in each finding that cites a rule violation.\n\n' +
+          'Check the change against the acceptance criteria below and the rules written in the docs of ' +
+          "your reading list; name the specific rule in each finding that cites a rule violation.\n\n" +
           'Flag iterative fix-up patterns (multiple small patches to the same region, ' +
           'trial-and-error artifacts, debug residue) as a quality finding — do not auto-reject; ' +
           'the orchestrator decides disposition.\n\n' +
           'Your findings advise the orchestrator, which judges each one; they do not decide the merge. ' +
-          'Report every real defect with a concrete failing case, and do not inflate or soften severity ' +
-          'to steer the merge.\n\n' +
+          'Report every real defect with a concrete failing case, or the rule it breaks quoted with its doc, ' +
+          'and do not inflate or soften severity to steer the merge.\n\n' +
           // DEC-0047: advisory workers never execute the toolchain; the host ran the registered
           // validation commands and the evidence is attached (see "Host Validation Evidence").
           'Executing tests, builds, or any project toolchain is out of scope for this review: the host ' +

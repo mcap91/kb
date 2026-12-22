@@ -44,7 +44,7 @@ export const INSTRUCTIONS = [
   '1. `dispatch` with `wk` (+ `slice`); code chains each later slice on the last delivery; run its `watch` command in the background (headless: see `dispatch`). Read its response doc.',
   "2. The response carries a `Host validation:` line. Never run tests yourself. Chain the next slice only on green.",
   '3. After the last slice: `dispatch` with `wk` and `mode: code_review`; no review before that.',
-  '4. Judge every finding: `fix`, `dismiss` or `defer`, with a reason for either. Do not ask the operator to approve a fix-up.',
+  "4. A finding that states a failing case (input or call, wrong result) or quotes a rule from a doc in the review's `read_first` and the file breaking it gets `fix`, or `dismiss` if your read refutes it, that read as the reason; never `defer`. Other findings are advice: `dismiss` or `defer`, with a reason. Do not ask the operator to approve a fix-up.",
   '   - Any `fix`: `dispatch` with `wk`, `slice` and `fixup_context` = the findings to fix. Each fix adds a test that fails before the fix and passes after it. `dispatch` with `mode: code_review` then reviews only the fix-up.',
   '   - At most three fix-ups on one chain; past that, stop and report to the operator: the slice or the spec is wrong.',
   '5. `merge-delivery` on the last HO of the chain, with your `judgments` for every finding of every review on the chain. Finding ids come from the review response; each entry is `{finding, judgment, reason}` (plus `review` with several reviews). It refuses while the chain has no finished review, a finding has no judgment, a `fix` has no later delivery, or the tests are red. A red test gets a fix-up or a report; a timed-out step gets the gate called again. An override needs an operator instruction.',

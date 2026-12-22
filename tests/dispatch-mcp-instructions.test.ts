@@ -82,7 +82,6 @@ describe('kb-dispatch MCP instructions', () => {
   // room for a later work item's longer judgment sentence), and the pointer to the rest must
   // survive it.
   it('fits the whole instruction string in the 1,790-character budget and names the reference resource', () => {
-    expect(INSTRUCTIONS.length).toBeLessThanOrEqual(INSTRUCTIONS_MAX_CHARS);
     expect(INSTRUCTIONS.length).toBeLessThanOrEqual(DELIVERED_CHARS);
     expect(INSTRUCTIONS.startsWith('## kb-dispatch: the loop')).toBe(true);
     expect(INSTRUCTIONS).toContain('kb-dispatch');

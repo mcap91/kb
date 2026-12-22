@@ -47,7 +47,7 @@ The question behind all of it: how can I improve this so that a future agent doe
 31. **A deterministic validator decides pass or fail** — at every task and every pipeline transition — never the model.
 32. **Schema-valid is not semantically correct.** Passing validation says nothing about matching the request.
 33. **Capture before code.** An external shape — an API response, CLI output, a file format — is an assumption until a real captured output proves it. Golden fixtures are real, unedited captures; never patch code to accept two shapes.
-34. **Reviews check the rules as well as the spec.** Flag parallel copies, one-off scripts, hardcoded settings; judge in order — correct, safe, holds under load, tested, fast, lean; no finding without a concrete failing case.
+34. **Reviews check the rules as well as the spec.** Flag parallel copies, one-off scripts, hardcoded settings; judge in order — correct, safe, holds under load, tested, fast, lean; no finding without a concrete failing case, or the rule it breaks quoted with its doc.
 35. **Keep diffs small and incremental.** The verification loop is the bottleneck; its speed bounds safe autonomy.
 36. **Build evaluation loops.** A non-deterministic part ships with an eval path; a deterministic part ships with tests.
 
