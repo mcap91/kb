@@ -554,8 +554,13 @@ async function resolveSliceOpts(
       const headSha = head.data.sha;
       const headBranch = head.data.branch;
 
-      const conflictCheck = await refuseConflictsWithHead(targetDir, headBranch, `Slice ${slice} of ${workItem}`);
-      if (!conflictCheck.ok) return conflictCheck;
+      // A non-empty tail here is always this same slice and kind (checkUnfinishedTailBlocks,
+      // above, already refused any other shape) -- resuming kept work is exempt from the
+      // conflict-with-HEAD check; only a fresh slice build is checked.
+      if (unfinishedTail.length === 0) {
+        const conflictCheck = await refuseConflictsWithHead(targetDir, headBranch, `Slice ${slice} of ${workItem}`);
+        if (!conflictCheck.ok) return conflictCheck;
+      }
 
       // A branch with no delivery yet (only unfinished: commits) runs with no head-evidence
       // check, the same as a work item with no branch at all.
@@ -679,8 +684,13 @@ async function resolveSliceOpts(
       );
     }
 
-    const conflictCheck = await refuseConflictsWithHead(targetDir, fixupChainEnd, `A fix-up of ${workItem}`);
-    if (!conflictCheck.ok) return conflictCheck;
+    // A non-empty tail here is always this same slice and kind (checkUnfinishedTailBlocks,
+    // above, already refused any other shape) -- resuming kept work is exempt from the
+    // conflict-with-HEAD check; only a fresh fix-up build is checked.
+    if (unfinishedTail.length === 0) {
+      const conflictCheck = await refuseConflictsWithHead(targetDir, fixupChainEnd, `A fix-up of ${workItem}`);
+      if (!conflictCheck.ok) return conflictCheck;
+    }
   }
 
   const effectiveBaseRef = isFixup ? (fixupChainEnd ?? null) : (codeBaseRef ?? null);

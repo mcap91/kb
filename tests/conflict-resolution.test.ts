@@ -7,15 +7,19 @@
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import * as fs from 'node:fs';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { bootstrap } from '@kb/wiki-core';
 import { checkAdmission } from '../packages/dispatch-core/src/admission.js';
 import { createHandoff, createResolutionHandoff } from '../packages/dispatch-core/src/create-handoff.js';
+import { deriveReview } from '../packages/dispatch-core/src/derive-review.js';
 import { dispatch, type DispatchCallOpts } from '../packages/dispatch-core/src/dispatch-background.js';
+import { mergeDelivery } from '../packages/dispatch-core/src/merge-delivery.js';
 import { trialMerge } from '../packages/dispatch-core/src/work-item-chain.js';
 import { parseHandoff } from '../packages/dispatch-core/src/ho.js';
 import { runDispatch, landKeptWork } from '../packages/dispatch-core/src/pipeline.js';
@@ -340,6 +344,273 @@ describe('admission admits an authored resolution handoff', () => {
     if (!admission.ok) {
       throw new Error(`expected admission to pass, got ${admission.error}: ${admission.message}`);
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Full pipeline (fake-tier)
+// ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// The way out of a conflict is the resolution (s4): resuming kept work is exempt from
+// conflicts_with_head, a later build on the chain still refuses naming resolve_conflicts, and
+// merge-delivery refuses the same way until the resolution lands and a review covers it.
+// ---------------------------------------------------------------------------
+
+describe('resuming kept work on a conflicting chain is not refused for the conflict', () => {
+  let repoRoot: string;
+
+  beforeEach(async () => {
+    repoRoot = await mkdtemp(join(tmpdir(), 'kb-resolve-resume-tail-'));
+  });
+
+  afterEach(async () => {
+    await rm(repoRoot, { recursive: true, force: true });
+  });
+
+  it('createHandoff authors a fresh handoff for a never-delivered slice whose kept tail sits on a conflicting chain', async () => {
+    await bootstrapRepo(repoRoot);
+
+    const hoId = 'HO-0001';
+    await writeFile(
+      join(repoRoot, 'wiki', 'handoffs', `${hoId}.md`),
+      [
+        '---',
+        `id: ${hoId}`,
+        'title: "Fixture s1"',
+        'mode: implement',
+        'write_scope: ["src/one.ts", "src/three.ts"]',
+        'base_ref: null',
+        'web: false',
+        'credentials: []',
+        'data_mounts: []',
+        'export_mounts: []',
+        'runtime_envs: []',
+        'read_first: []',
+        `work_item: ${WK_ID}`,
+        'slice: s1',
+        'acceptance:',
+        '  - "AC-1: placeholder"',
+        'validation: ["npm test"]',
+        'status: draft',
+        '---',
+        '',
+        '## Task',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    git(repoRoot, 'add', '-A');
+    git(repoRoot, 'commit', '-m', `author ${hoId}`);
+
+    // A kept commit for the never-delivered first attempt, at the tip of dispatch/<work item> --
+    // no "dispatch:" commit exists at all, so the slice is still undelivered.
+    git(repoRoot, 'checkout', '-b', `dispatch/${WK_ID}`);
+    await writeFile(join(repoRoot, 'src', 'one.ts'), "export const one = 'kept';\n", 'utf8');
+    git(repoRoot, 'add', '-A');
+    git(repoRoot, 'commit', '-m', `unfinished: ${hoId}`);
+    git(repoRoot, 'checkout', 'master');
+
+    // Main moves and now conflicts with the kept tail.
+    await writeFile(join(repoRoot, 'src', 'one.ts'), "export const one = 'main-conflict';\n", 'utf8');
+    git(repoRoot, 'add', '-A');
+    git(repoRoot, 'commit', '-m', 'record: main changes conflicting with the kept tail');
+
+    const created = await createHandoff({ dir: repoRoot, work_item: WK_ID, slice: 's1' });
+    expect(created.ok).toBe(true);
+    if (!created.ok) {
+      throw new Error(`expected the resume to be accepted, got ${created.error}: ${created.message}`);
+    }
+  });
+
+  it('dispatch with resume: true on a conflicting chain is accepted (no conflicts_with_head)', async () => {
+    const { s1HandoffId } = await setupConflictedChain(repoRoot);
+
+    const { launch, calls } = makeMockLaunch();
+    const result = await dispatch({ dir: repoRoot, work_item: WK_ID, slice: 's1', resume: true, launch });
+    expect(result.ok).toBe(true);
+    if (!result.ok) {
+      throw new Error(`expected resume: true to be accepted on a conflicting chain, got ${result.error}: ${result.message}`);
+    }
+    expect(calls.length).toBe(1);
+    expect(result.data.reopened?.handoff).toBe(s1HandoffId);
+  });
+
+  it('a later slice on the same chain is still refused for the conflict (not exempt)', async () => {
+    await setupConflictedChain(repoRoot);
+
+    // s1 is already delivered and conflicts with HEAD; a fix-up of it (not a resume) is a fresh
+    // build on the chain end, so it is still refused.
+    const fixup = await createHandoff({ dir: repoRoot, work_item: WK_ID, slice: 's1', fixup_context: 'F1: tighten it up' });
+    expect(fixup.ok).toBe(false);
+    if (fixup.ok) return;
+    expect(fixup.error).toBe('SLICE_NOT_READY');
+    expect((fixup.detail as { reason: string }).reason).toBe('conflicts_with_head');
+    expect(fixup.message).toContain('resolve_conflicts');
+  });
+});
+
+describe('admission refusal for a conflicting chained handoff names resolve_conflicts', () => {
+  let repoRoot: string;
+
+  beforeEach(async () => {
+    repoRoot = await mkdtemp(join(tmpdir(), 'kb-resolve-admission-conflict-'));
+  });
+
+  afterEach(async () => {
+    await rm(repoRoot, { recursive: true, force: true });
+  });
+
+  it('names dispatch with work_item and resolve_conflicts: true, never abandon-delivery or the operator', async () => {
+    await bootstrapRepo(repoRoot);
+    let writes: Record<string, string> = {
+      'src/one.ts': "export const one = 'chain';\n",
+      'src/three.ts': "export const three = 'chain-modified';\n",
+    };
+    installFakeAgent(() => writes);
+    const s1 = await createHandoff({ dir: repoRoot, work_item: WK_ID, slice: 's1' });
+    if (!s1.ok) throw new Error(s1.message);
+    const r1 = await runDispatch({
+      dir: repoRoot, handoff: s1.data.handoffRelativePath, model: MODEL, backend: BACKEND, preflight: false, runId: freshRunId(),
+    });
+    if (!r1.ok) throw new Error(String(r1.message));
+    if (r1.data.delivery.status !== 'delivered') throw new Error(`expected delivered, got ${r1.data.delivery.status}`);
+    vi.restoreAllMocks();
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+
+    // Author a fix-up while the chain is still clean.
+    const fixup = await createHandoff({ dir: repoRoot, work_item: WK_ID, slice: 's1', fixup_context: 'F1: tighten it up' });
+    expect(fixup.ok).toBe(true);
+    if (!fixup.ok) return;
+    const parsed = await parseHandoff(fixup.data.handoffPath);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+
+    // Main moves after the handoff was authored clean -- exactly the case this slice closes.
+    await writeFile(join(repoRoot, 'src', 'one.ts'), "export const one = 'main';\n", 'utf8');
+    git(repoRoot, 'add', '-A');
+    git(repoRoot, 'commit', '-m', 'record: main changes conflicting with the chain');
+
+    const admission = await checkAdmission(parsed.data, repoRoot);
+    expect(admission.ok).toBe(false);
+    if (admission.ok) return;
+    expect(admission.error).toBe('SLICE_NOT_READY');
+    expect((admission.detail as { reason: string }).reason).toBe('conflicts_with_head');
+    expect(admission.message).toContain('resolve_conflicts');
+    expect(admission.message).not.toContain('abandon-delivery');
+  });
+});
+
+describe('merge-delivery on a conflicting chain', () => {
+  let repoRoot: string;
+
+  beforeEach(async () => {
+    repoRoot = await mkdtemp(join(tmpdir(), 'kb-resolve-merge-conflict-'));
+  });
+
+  afterEach(async () => {
+    await rm(repoRoot, { recursive: true, force: true });
+  });
+
+  /** Derives a review of the chain end and finishes it with a hand-written response doc --
+   * merge-delivery reads the doc's own frontmatter stamps, never re-derives them, so no real
+   * reviewer worker is needed. */
+  async function finishReview(dir: string): Promise<void> {
+    const review = await deriveReview({ dir, work_item: WK_ID });
+    if (!review.ok) throw new Error(`expected deriveReview to succeed, got ${review.error}: ${review.message}`);
+    git(dir, 'add', '-A');
+    git(dir, 'commit', '-m', `author ${review.data.reviewId}`);
+    await writeFile(
+      join(dir, 'wiki', 'handoffs', `${review.data.reviewId}.response.md`),
+      ['---', 'outcome: delivered', 'recovery_outcome: no_findings', 'recovery_valid: true', 'worker_report_chars: 4', '---', '', '# Response', '', 'done', ''].join('\n'),
+      'utf8',
+    );
+    git(dir, 'add', '-A');
+    git(dir, 'commit', '-m', `response for ${review.data.reviewId}`);
+  }
+
+  it('refuses naming resolve_conflicts, never the operator, with nothing committed; merges once the resolution lands and a review covers it', async () => {
+    await bootstrapRepo(repoRoot);
+    installFakeAgent(() => ({
+      'src/one.ts': "export const one = 'chain';\n",
+      'src/three.ts': "export const three = 'chain-modified';\n",
+    }));
+    const s1 = await createHandoff({ dir: repoRoot, work_item: WK_ID, slice: 's1' });
+    if (!s1.ok) throw new Error(s1.message);
+    const r1 = await runDispatch({
+      dir: repoRoot, handoff: s1.data.handoffRelativePath, model: MODEL, backend: BACKEND, preflight: false, runId: freshRunId(),
+    });
+    if (!r1.ok || r1.data.delivery.status !== 'delivered') throw new Error(`expected delivered, got ${JSON.stringify(r1)}`);
+    await stampDeliveredRun(repoRoot, s1.data.handoffId, `dispatch/${WK_ID}`);
+    vi.restoreAllMocks();
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+
+    // A finished review of s1, derived while the chain is still clean -- so the merge's conflict
+    // probe (not the review-evidence gate) is what refuses once main conflicts.
+    await finishReview(repoRoot);
+
+    // Main moves and now conflicts with the chain.
+    await writeFile(join(repoRoot, 'src', 'one.ts'), "export const one = 'main';\n", 'utf8');
+    await rm(join(repoRoot, 'src', 'three.ts'));
+    git(repoRoot, 'add', '-A');
+    git(repoRoot, 'commit', '-m', 'record: main changes conflicting with the chain');
+
+    const beforeHead = git(repoRoot, 'rev-parse', 'HEAD');
+    const beforeHandoffs = await readdir(join(repoRoot, 'wiki', 'handoffs'));
+
+    const refused = await mergeDelivery({ dir: repoRoot, work_item: WK_ID });
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) {
+      expect(refused.message).toContain('resolve_conflicts');
+      expect(refused.message).not.toContain('operator');
+    }
+    expect(git(repoRoot, 'rev-parse', 'HEAD')).toBe(beforeHead);
+    expect(await readdir(join(repoRoot, 'wiki', 'handoffs'))).toEqual(beforeHandoffs);
+
+    // Resolve the conflict.
+    const resolution = await createResolutionHandoff({ dir: repoRoot, work_item: WK_ID });
+    expect(resolution.ok).toBe(true);
+    if (!resolution.ok) return;
+    installFakeAgent(() => ({
+      'src/one.ts': "export const one = 'resolved';\n",
+      'src/three.ts': "export const three = 'chain-modified';\n",
+    }));
+    const resolutionRun = await runDispatch({
+      dir: repoRoot, handoff: resolution.data.handoffRelativePath, model: MODEL, backend: BACKEND, preflight: false, runId: freshRunId(),
+    });
+    if (!resolutionRun.ok || resolutionRun.data.delivery.status !== 'delivered') {
+      throw new Error(`expected the resolution to deliver, got ${JSON.stringify(resolutionRun)}`);
+    }
+    await stampDeliveredRun(repoRoot, resolution.data.handoffId, `dispatch/${WK_ID}`);
+    vi.restoreAllMocks();
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+
+    // A second review, covering the resolution -- the first review's reviewed_sha predates it.
+    await finishReview(repoRoot);
+
+    const merged = await mergeDelivery({ dir: repoRoot, work_item: WK_ID });
+    if (!merged.ok) {
+      throw new Error(`expected the merge to succeed, got ${merged.error}: ${merged.message}`);
+    }
+    expect(merged.ok).toBe(true);
+  });
+});
+
+describe('the docs name the resolution, not abandon-delivery, as the way out of a conflict', () => {
+  const repoRoot = path.resolve(__dirname, '..');
+
+  it('docs/dispatch-protocol.md and docs/mcp-tools.md name resolve_conflicts; neither calls abandon-delivery the way out of conflicts_with_head', () => {
+    for (const relPath of ['docs/dispatch-protocol.md', 'docs/mcp-tools.md']) {
+      const text = fs.readFileSync(path.join(repoRoot, relPath), 'utf-8');
+      expect(text, relPath).toContain('resolve_conflicts');
+      // Stale premise this slice removes: a conflict with HEAD
+      // named abandon-delivery, or the operator, as the way out.
+      expect(text, relPath).not.toContain('the way out through `abandon-delivery`');
+      expect(text, relPath).not.toContain('is the way out of a `SLICE_NOT_READY` / `conflicts_with_head`');
+      expect(text, relPath).not.toContain('`whole_branch: true` gives up the whole branch instead, delivered slices included — the way out of a `SLICE_NOT_READY` `conflicts_with_head` or `FIXUP_LIMIT` refusal');
+      expect(text, relPath).not.toContain("the way out of a `SLICE_NOT_READY` `conflicts_with_head` or `FIXUP_LIMIT` refusal");
+    }
+    expect(fs.readFileSync(path.join(repoRoot, 'docs/dispatch-protocol.md'), 'utf-8')).toContain('Resolving a conflict with HEAD');
   });
 });
 

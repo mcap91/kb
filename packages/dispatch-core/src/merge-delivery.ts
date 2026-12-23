@@ -697,7 +697,7 @@ async function trialMergeResultOrRefuse(dir: string, branchName: string, head: s
   if (trial.data.conflicts.length > 0) {
     return fail(
       'ADMISSION_FAILED',
-      `Merge result of ${branchName} into ${head12} could not be built: CONFLICT in ${trial.data.conflicts.join(', ')}. Nothing was committed and the working tree is unchanged. Surface to the operator.`,
+      `Merge result of ${branchName} into ${head12} could not be built: CONFLICT in ${trial.data.conflicts.join(', ')}. Nothing was committed and the working tree is unchanged. Next step: dispatch with work_item and resolve_conflicts: true; it resolves the conflict on the chain and keeps the built work.`,
       { conflicts: trial.data.conflicts },
     );
   }
@@ -1581,7 +1581,7 @@ export async function mergeDelivery(opts: MergeDeliveryOpts): Promise<DispatchRe
       if (retrial.data.conflicts.length > 0) {
         return fail(
           'ADMISSION_FAILED',
-          `Main moved from ${targetSha12} to ${h1_12} while the merge of ${branchName} was checked, and the merge on the new head could not be built: CONFLICT in ${retrial.data.conflicts.join(', ')}. Nothing was merged. ${committedNote} Next step: call merge-delivery again.`,
+          `Main moved from ${targetSha12} to ${h1_12} while the merge of ${branchName} was checked, and the merge on the new head could not be built: CONFLICT in ${retrial.data.conflicts.join(', ')}. Nothing was merged. ${committedNote} Next step: dispatch with work_item and resolve_conflicts: true; it resolves the conflict on the chain and keeps the built work.`,
           { conflicts: retrial.data.conflicts },
         );
       }

@@ -1186,8 +1186,20 @@ export async function checkAdmission(handoff: Handoff, repoRoot: string, exclude
     handoff.work_item !== undefined && handoff.work_item.trim() !== '' &&
     handoff.merge_head === undefined
   ) {
-    const conflictCheck = await refuseConflictsWithHead(repoRoot, handoff.base_ref, `Handoff ${handoff.id}`);
-    if (!conflictCheck.ok) return conflictCheck;
+    // Resuming kept work is exempt: an implement handoff whose branch tip already carries an
+    // unfinished tail is, by checkWorkItemChain's own tailCheck above, necessarily this same
+    // handoff's slice and kind -- never a fresh build, so the conflict check is skipped for it.
+    // A non-implement handoff (a code_review derivation) is always checked.
+    let resumingKeptWork = false;
+    if (handoff.mode === 'implement') {
+      const tailPeek = await peekUnfinishedTail(repoRoot, handoff.base_ref);
+      if (!tailPeek.ok) return tailPeek;
+      resumingKeptWork = tailPeek.data.tail.length > 0;
+    }
+    if (!resumingKeptWork) {
+      const conflictCheck = await refuseConflictsWithHead(repoRoot, handoff.base_ref, `Handoff ${handoff.id}`);
+      if (!conflictCheck.ok) return conflictCheck;
+    }
   }
 
   // attrSha is always the mother repo's current HEAD. For an unchained

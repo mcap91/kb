@@ -119,9 +119,8 @@ export async function refuseConflictsWithHead(dir: string, branch: string, label
     'SLICE_NOT_READY',
     `${label} would be built on ${branch}, which no longer merges with HEAD: a trial merge conflicts in ` +
       `${trial.data.conflicts.join(', ')}. The chain cannot reach HEAD through merge-delivery as it stands, ` +
-      'and a fix-up does not clear a conflict. Next step: stop and report to the operator. The way out through ' +
-      "tools: give the branch up with abandon-delivery (work_item, whole_branch: true), on the operator's ruling, " +
-      'then build its slices again from HEAD with dispatch.',
+      'and a fix-up does not clear a conflict. Next step: dispatch with work_item and resolve_conflicts: true; ' +
+      'it resolves the conflict on the chain, in the jail, and keeps the built work.',
     { reason: 'conflicts_with_head', base_ref: branch, conflicts: trial.data.conflicts },
   );
 }

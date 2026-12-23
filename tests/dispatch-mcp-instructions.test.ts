@@ -20,7 +20,7 @@ const dispatchBlockPath = path.join(repoRoot, 'install/agents-md/dispatch.md');
 // The MCP client delivers only the first 2,048 characters of the server instructions.
 const DELIVERED_CHARS = 2048;
 const HEAD_LAST_SENTENCE =
-  'Return to the operator only for: the completion report, a chain past three fix-ups, a merge conflict, a refusal or run outcome that needs operator action, a dead credential, or a new design decision.';
+  'Return to the operator only for: the completion report, a chain past three fix-ups, a refusal or run outcome that needs operator action, a dead credential, or a new design decision.';
 
 const MOVED_HEADINGS = [
   '## Tools',
@@ -51,17 +51,28 @@ describe('kb-dispatch MCP instructions', () => {
     }
   });
 
-  // Why: the loop is all an orchestrator receives, so it must carry the fix-up budget, the conflict exit and the judgment entry shape itself.
-  it('states the fix-up budget, the merge-conflict exit and the judgment entry shape inside the first 2,048 characters', () => {
+  // Why: the loop is all an orchestrator receives, so it must carry the fix-up budget and the judgment entry shape itself.
+  it('states the fix-up budget and the judgment entry shape inside the first 2,048 characters', () => {
     const delivered = INSTRUCTIONS.slice(0, DELIVERED_CHARS);
     for (const phrase of [
       'At most three fix-ups on one chain; past that, stop and report to the operator: the slice or the spec is wrong.',
-      'a merge conflict',
       'Finding ids come from the review response; each entry is `{finding, judgment, reason}` (plus `review` with several reviews)',
       'while the chain has no finished review',
     ]) {
       expect(delivered, phrase).toContain(phrase);
     }
+  });
+
+  // Why: a conflict with HEAD is resolved on the chain (resolve_conflicts: true), never abandoned
+  // and never sent to the operator -- the operator list must not name a merge conflict, and the
+  // full reference must name the resolution.
+  it('no longer sends a merge conflict to the operator; REFERENCE names resolve_conflicts', () => {
+    const operatorList = INSTRUCTIONS.slice(
+      INSTRUCTIONS.indexOf('Return to the operator only for'),
+      INSTRUCTIONS.indexOf('\n\n', INSTRUCTIONS.indexOf('Return to the operator only for')),
+    );
+    expect(operatorList).not.toContain('merge conflict');
+    expect(REFERENCE).toContain('resolve_conflicts');
   });
 
   // Why: the later recipe must agree with the loop on the budget and on what a slice-generated fix-up carries.
