@@ -454,7 +454,7 @@ async function cmdDispatch(args: string[]): Promise<number> {
   const verbose = getFlag(args, '--verbose');
   const json = getFlag(args, '--json');
   const wait = getFlag(args, '--wait');
-  const resume = getFlag(args, '--resume');
+  const resume = getFlagOrUndefined(args, '--resume');
   const workerTimeoutSeconds = getFlagValue(args, '--worker-timeout-seconds');
 
   if (!dir) {
