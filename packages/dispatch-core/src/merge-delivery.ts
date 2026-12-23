@@ -158,11 +158,14 @@ import { commitExists, parseResponseDocFrontmatter, readChainReviews } from './c
 import type { DispatchResult } from './errors.js';
 import { ok, fail } from './errors.js';
 import {
+  checkAcceptanceEvidenceGate,
   codePathsBetween,
   evidenceForDelivery,
   evidenceForMergeResult,
+  evidenceUnmetRefusal,
   mergeResultGateRefusal,
   validationGateRefusal,
+  type EvidenceUnmetGate,
   type MergeValidationEvidence,
   type ValidationEvidence,
   type ValidationStepResult,
@@ -962,6 +965,7 @@ function commitOverrideRecord(
   gate: ValidationGate,
   problems: readonly string[],
   mergeGate: MergeResultGate,
+  acceptanceGate: EvidenceUnmetGate | null,
 ): Promise<DispatchResult<string>> {
   const record = {
     schema_version: 1,
@@ -974,6 +978,7 @@ function commitOverrideRecord(
     actor_authenticated: false,
     surface: override.surface,
     problems,
+    acceptance_entries: acceptanceGate === null ? null : acceptanceGate.entries,
     evidence:
       gate.evidence === null
         ? null
@@ -1410,6 +1415,20 @@ export async function mergeDelivery(opts: MergeDeliveryOpts): Promise<DispatchRe
   if (!gateCheck.ok) return gateCheck;
   const gate = gateCheck.data;
 
+  // The one evidence-unmet rule, at this evidence gate and before the refusal of red evidence:
+  // H = every handoff id of the chain's members. An operator's override merges past it (below);
+  // it is never refused on its own once one is given.
+  const acceptanceGate = gate.evidence === null ? null : checkAcceptanceEvidenceGate(gate.evidence, new Set(members.map((m) => m.hoId)));
+  if (acceptanceGate !== null && opts.override === undefined) {
+    const chainEndHoId = members[0]!.hoId;
+    const chainEndSlice = members[0]!.handoff.slice ?? '';
+    const earlierOnly = acceptanceGate.entries.every((e) => !e.handoffs.includes(chainEndHoId));
+    const message =
+      `Host validation gate refused merge of ${branchName}: ${evidenceUnmetRefusal(acceptanceGate, { slice: chainEndSlice, workItem: opts.work_item })}` +
+      (earlierOnly ? " A named test of an earlier slice that a later slice changed on purpose needs the operator's override." : '');
+    return fail('SLICE_NOT_READY', message, { reason: 'evidence_unmet', entries: acceptanceGate.entries });
+  }
+
   // The new gate (points 2-6 above): the merge result itself, built without touching main.
   // H is read here, right after the branch-head gate; Point 3 checks again on H below, because
   // main can move while the branch-head gate runs.
@@ -1426,7 +1445,7 @@ export async function mergeDelivery(opts: MergeDeliveryOpts): Promise<DispatchRe
   const combinedProblems = [...gate.problems, ...mergeGate.problems];
 
   let overrideRecord: string | undefined;
-  if (combinedProblems.length > 0) {
+  if (combinedProblems.length > 0 || acceptanceGate !== null) {
     const override = opts.override;
     if (override === undefined) {
       if (gate.code === 'NO_VALIDATION_REGISTRY') {
@@ -1459,7 +1478,7 @@ export async function mergeDelivery(opts: MergeDeliveryOpts): Promise<DispatchRe
     if (override.reason.trim() === '' || override.actor.trim() === '') {
       return fail('BAD_RECORD', 'A merge override requires a non-empty reason and actor.');
     }
-    const recorded = await commitOverrideRecord(dir, handoff_id, reviewId, override, gate, combinedProblems, mergeGate);
+    const recorded = await commitOverrideRecord(dir, handoff_id, reviewId, override, gate, combinedProblems, mergeGate, acceptanceGate);
     if (!recorded.ok) return recorded;
     overrideRecord = recorded.data;
   }

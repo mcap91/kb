@@ -45,7 +45,7 @@ import {
   type ModelEntry,
 } from './model-registry.js';
 import { assemblePrompt, type ResumedWork, type RunStatementInfo, type RunStatementValidation } from './assemble.js';
-import { changedPathsWithStatus, findWorkItemChainHead, peekUnfinishedTail, resolveFixupLimit } from './work-item-chain.js';
+import { changedPathsWithStatus, findWorkItemChainHead, latestDeliveredRun, peekUnfinishedTail, resolveFixupLimit } from './work-item-chain.js';
 import { buildInvocation, buildModelsJson, parsePiOutput } from './adapters/pi.js';
 import { buildInvocation as buildCodexInvocation, parseCodexOutput, mapCodexUsageToWorkerUsageDetail, CODEX_LOGIN_RULE } from './adapters/codex.js';
 import { buildInvocation as buildClaudeInvocation, parseClaudeOutput, CLAUDE_LOGIN_RULE } from './adapters/claude.js';
@@ -92,7 +92,7 @@ import {
 } from './delivery.js';
 import { writeResponseDoc, buildProvenanceWriteBack, normalizeRawTokenCounts, computeTranscriptSha256, type WorkerUsageDetail, type ProviderCostCoverage, type ResponseOutcome } from './capture.js';
 import { commitArtifacts, hostPathRoots, redactHostPaths } from './commit-artifacts.js';
-import { stageReviewEvidence, validateDelivery, type HostValidationSummary } from './host-validation.js';
+import { readValidationEvidence, stageReviewEvidence, validateDelivery, validationEvidencePath, type HostValidationSummary } from './host-validation.js';
 import { runPreflight, gateGitVersion } from './preflight.js';
 import { getKbRoot, getRunDir, isRunId } from './paths.js';
 import { writeJsonAtomic } from './run-state.js';
@@ -2043,10 +2043,32 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
           }
           reports.push({ handoff: resumedHoId, path: destPath });
         }
+
+        // The newest kept commit of the tail whose handoff has a latest delivered run -- the
+        // newest delivery resume: true turned back into kept work (a stopped run's own handoff
+        // never has one, and is passed over). Older reopened deliveries further down the tail are
+        // not read: their entries are older than the newest one's, which checked the whole chain
+        // again.
+        let unmetEntries: { path: string; name: string; result: string }[] | undefined;
+        for (const entry of tailPeek.data.tail) {
+          const reopenedRunId = await latestDeliveredRun(dir, entry.hoId);
+          if (reopenedRunId === undefined) continue;
+          const evidencePathCheck = validationEvidencePath(dir, entry.hoId, reopenedRunId);
+          if (!evidencePathCheck.ok) return evidencePathCheck;
+          const storedEvidence = await readValidationEvidence(evidencePathCheck.data);
+          if (!storedEvidence.ok) return storedEvidence;
+          const entries = (storedEvidence.data?.acceptance_evidence?.entries ?? []).filter((e) => e.result !== 'pass');
+          if (entries.length > 0) {
+            unmetEntries = entries.map((e) => ({ path: e.path, name: e.name, result: e.result }));
+          }
+          break;
+        }
+
         resumedFrom = {
           commits: tailPeek.data.tail.map((entry) => entry.commitSha),
           diffBase: tailPeek.data.keptWorkBaseSha!,
           reports,
+          ...(unmetEntries !== undefined ? { unmetEntries } : {}),
         };
       }
     }

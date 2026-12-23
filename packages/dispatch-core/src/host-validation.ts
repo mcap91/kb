@@ -44,6 +44,7 @@ import {
   computeAcceptanceOutcome,
   evaluateAcceptanceEntries,
   parseJUnitReport,
+  type AcceptanceEntryResult,
   type AcceptanceEvidence,
   type AcceptanceReportState,
   type JUnitTestCase,
@@ -999,6 +1000,58 @@ export function describeAcceptanceEvidence(a: AcceptanceEvidenceSummary): string
   if (a.report !== 'read') return `Acceptance evidence: unmet: no readable test report (${a.report}).`;
   const list = a.unmetEntries.map((e) => `${e.path} "${e.name}" (${e.result})`).join('; ');
   return `Acceptance evidence: unmet: ${list}.`;
+}
+
+/**
+ * One named entry's evidence, scoped to `handoffIds`, that the next slice, the review and the
+ * merge each refuse on: the one rule shared by all three gates. `null`: nothing to refuse here -- no acceptance evidence at all, every named test passed, or the report never ran to its
+ * end (`not_checked`; the timeout path answers for that case, as today). Case (a): the report
+ * was read and at least one entry named by `handoffIds` did not pass (`reportUnreadable: false`).
+ * Case (b): the report itself could not be read (`absent`/`unreadable`/`not_registered`) though
+ * the registered test command exited green (`evidence.outcome === 'pass'`) -- every scoped entry
+ * is then `not_checked`, which counts as unmet too (`reportUnreadable: true`). A red command
+ * without a readable report (`evidence.outcome !== 'pass'`) answers `null` here, leaving the
+ * existing `head_not_green` path to speak for it.
+ */
+export interface EvidenceUnmetGate {
+  entries: AcceptanceEntryResult[];
+  reportUnreadable: boolean;
+}
+
+export function checkAcceptanceEvidenceGate(
+  evidence: Pick<ValidationEvidence, 'acceptance_evidence' | 'outcome'>,
+  handoffIds: ReadonlySet<string>,
+): EvidenceUnmetGate | null {
+  const acceptance = evidence.acceptance_evidence;
+  if (acceptance === undefined) return null;
+  if (acceptance.outcome === 'met' || acceptance.outcome === 'not_checked') return null;
+  const unmet = acceptance.entries.filter((entry) => entry.result !== 'pass' && entry.handoffs.some((id) => handoffIds.has(id)));
+  if (unmet.length === 0) return null;
+  if (acceptance.report === 'read') return { entries: unmet, reportUnreadable: false };
+  if (evidence.outcome !== 'pass') return null;
+  return { entries: unmet, reportUnreadable: true };
+}
+
+function describeEvidenceUnmetEntries(entries: readonly AcceptanceEntryResult[]): string {
+  return entries.map((e) => `${e.path} "${e.name}" (${e.result}, named by ${e.handoffs.join(', ')})`).join('; ');
+}
+
+/**
+ * The one refusal text the next slice, the review and the merge each build from
+ * `checkAcceptanceEvidenceGate`'s result: every unmet entry, then the next step. Case (a): a
+ * resume of the chain end's slice -- it keeps the work, starts a fresh worker, and counts no
+ * fix-up. Case (b) (`gate.reportUnreadable`): the report is unreadable though the test command
+ * itself passed, so the next step names the operator instead.
+ */
+export function evidenceUnmetRefusal(gate: EvidenceUnmetGate, opts: { slice: string; workItem: string }): string {
+  const entriesText = describeEvidenceUnmetEntries(gate.entries);
+  const nextStep = gate.reportUnreadable
+    ? 'report to the operator: the registered test command wrote no readable JUnit report.'
+    : `dispatch slice ${opts.slice} of ${opts.workItem} again with resume: true (with fixup_context when the chain end is a fix-up); ` +
+      "it keeps the work, starts a fresh worker and counts no fix-up. If the fix lies outside that slice's write_scope, " +
+      'the worker stops with scope_insufficient: widen the row, then dispatch the slice again. A named test is found only ' +
+      'when its file holds its name as a plain string literal; a title built by it.each or a template is reported missing.';
+  return `Unmet acceptance evidence: ${entriesText}. Next step: ${nextStep}`;
 }
 
 /**

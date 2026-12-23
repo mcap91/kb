@@ -60,7 +60,15 @@ import { buildReadingList } from './reading-list.js';
 import type { CreateHandoffOpts } from './types.js';
 import type { DispatchResult } from './errors.js';
 import { ok, fail } from './errors.js';
-import { evidenceForDelivery, renderValidationEvidence, summarizeValidation, validationEvidencePath, type HostValidationSummary } from './host-validation.js';
+import {
+  checkAcceptanceEvidenceGate,
+  evidenceForDelivery,
+  evidenceUnmetRefusal,
+  renderValidationEvidence,
+  summarizeValidation,
+  validationEvidencePath,
+  type HostValidationSummary,
+} from './host-validation.js';
 import { loadValidationRegistry } from './repo-config.js';
 import { checkUnfinishedTailBlocks, DISPATCH_COMMIT_SUBJECT, findWorkItemChainHead, latestDeliveredRun, peekUnfinishedTail, refuseConflictsWithHead, undeliveredSlices, walkChain, type ChainMember } from './work-item-chain.js';
 
@@ -385,6 +393,17 @@ export async function deriveReview(opts: DeriveReviewOpts): Promise<DispatchResu
     registry: registry.data,
   });
   if (!validation.ok) return validation;
+
+  // The one evidence-unmet rule, right after the chain end's evidence is read and before the
+  // review handoff is allocated: H = {the chain end's own handoff id}.
+  const acceptanceGate = checkAcceptanceEvidenceGate(validation.data, new Set([implement.id]));
+  if (acceptanceGate !== null) {
+    return fail(
+      'SLICE_NOT_READY',
+      `A review of ${implement.id}: ${evidenceUnmetRefusal(acceptanceGate, { slice: implement.slice ?? '', workItem: opts.work_item })}`,
+      { reason: 'evidence_unmet', entries: acceptanceGate.entries },
+    );
+  }
 
   const evidencePath = validationEvidencePath(targetDir, implement.id, reviewedRunId);
   if (!evidencePath.ok) return evidencePath;

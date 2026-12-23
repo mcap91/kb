@@ -14,7 +14,15 @@ import { checkWriteScopeEntryKind } from './write-scope-chain.js';
 import { parseHandoff } from './ho.js';
 import { buildReadingList } from './reading-list.js';
 import { parseAcceptanceClause } from './acceptance-evidence.js';
-import { allFailedStepsTimedOut, evidenceForDelivery, readValidationEvidence, validationEvidencePath, type ValidationEvidence } from './host-validation.js';
+import {
+  allFailedStepsTimedOut,
+  checkAcceptanceEvidenceGate,
+  evidenceForDelivery,
+  evidenceUnmetRefusal,
+  readValidationEvidence,
+  validationEvidencePath,
+  type ValidationEvidence,
+} from './host-validation.js';
 import { loadLimitsConfig, loadValidationRegistry } from './repo-config.js';
 import { checkResumeLimit, checkUnfinishedTailBlocks, checkUnfinishedTailScope, findWorkItemChainHead, latestDeliveredRun, mergedSliceDeliveries, refuseConflictsWithHead, resolveFixupLimit, sliceChainState, walkChain, MAX_RESUMES_PER_SLICE, type WorkItemChainHead } from './work-item-chain.js';
 import { probeWikiSource } from './wiki-source.js';
@@ -587,6 +595,22 @@ async function resolveSliceOpts(
           }
           evidence = produced.data;
         }
+
+        // The one evidence-unmet rule, before the timeout and head_not_green checks: only when
+        // the branch has no unfinished tail -- a resume's own unmet tests are what the resume is
+        // for, and the resumed prompt names them (pipeline.ts step 6c).
+        if (unfinishedTail.length === 0) {
+          const acceptanceGate = checkAcceptanceEvidenceGate(evidence, new Set([headHoId]));
+          if (acceptanceGate !== null) {
+            const chainEndSlice = membersNewestFirst[0]?.handoff.slice ?? '';
+            return fail(
+              'SLICE_NOT_READY',
+              `Slice ${slice} of ${workItem} chains on ${headHoId}: ${evidenceUnmetRefusal(acceptanceGate, { slice: chainEndSlice, workItem })}`,
+              { reason: 'evidence_unmet', entries: acceptanceGate.entries },
+            );
+          }
+        }
+
         if (evidence.outcome !== 'pass') {
           if (allFailedStepsTimedOut(evidence)) {
             const timedOutNames = [...(evidence.setup === null ? [] : [evidence.setup]), ...evidence.commands]
