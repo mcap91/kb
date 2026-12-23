@@ -593,6 +593,14 @@ export interface LimitsConfig {
    * absent or the key is absent — the caller then falls back to that constant.
    */
   maxResumesPerSlice?: number;
+  /**
+   * Repo-owned wall-clock limit (seconds) for one delivery step (the stage
+   * step, the quarantine diff, a land, and a kept-work land's own stage and
+   * land), applied by the pipeline in place of `DELIVERY_STEP_TIMEOUT_SECONDS`
+   * (delivery.ts). Absent when `limits.json` is absent or the key is absent —
+   * the caller then falls back to that constant.
+   */
+  deliveryStepTimeoutSeconds?: number;
 }
 
 const LIMITS_FILE = 'limits.json';
@@ -602,6 +610,7 @@ const LIMITS_KNOWN_KEYS = new Set([
   'default_worker_timeout_seconds',
   'max_fixups_per_chain',
   'max_resumes_per_slice',
+  'delivery_step_timeout_seconds',
 ]);
 
 /**
@@ -616,8 +625,9 @@ const LIMITS_KNOWN_KEYS = new Set([
  * models.json/backends.json siblings: malformed JSON or a bad value refuses
  * naming the file; an unrecognized key warns rather than refuses. A declared
  * default above the cap refuses, naming both keys and both values; a default
- * equal to the cap is valid. `max_fixups_per_chain`, when present, must be a
- * positive integer, refused by name otherwise.
+ * equal to the cap is valid. `max_fixups_per_chain` and `delivery_step_timeout_seconds`, when present,
+ * must each be a positive integer, refused by name otherwise; absent, `delivery_step_timeout_seconds`
+ * falls back to delivery.ts's `DELIVERY_STEP_TIMEOUT_SECONDS` (900).
  */
 export async function loadLimitsConfig(dir: string): Promise<DispatchResult<LimitsConfig>> {
   const loaded = await loadJsonFile(dispatchConfigPath(dir, LIMITS_FILE), LIMITS_FILE);
@@ -660,12 +670,22 @@ export async function loadLimitsConfig(dir: string): Promise<DispatchResult<Limi
     maxResumesPerSlice = rawMaxResumes;
   }
 
+  const rawDeliveryStepTimeout = loaded.data.delivery_step_timeout_seconds;
+  let deliveryStepTimeoutSeconds: number | undefined;
+  if (rawDeliveryStepTimeout !== undefined) {
+    if (typeof rawDeliveryStepTimeout !== 'number' || !Number.isInteger(rawDeliveryStepTimeout) || rawDeliveryStepTimeout <= 0) {
+      return fail('BAD_RECORD', `${LIMITS_FILE}: "delivery_step_timeout_seconds" must be a positive integer.`);
+    }
+    deliveryStepTimeoutSeconds = rawDeliveryStepTimeout;
+  }
+
   const rawDefault = loaded.data.default_worker_timeout_seconds;
   if (rawDefault === undefined) {
     return ok({
       maxWorkerTimeoutSeconds: raw,
       ...(maxFixupsPerChain !== undefined ? { maxFixupsPerChain } : {}),
       ...(maxResumesPerSlice !== undefined ? { maxResumesPerSlice } : {}),
+      ...(deliveryStepTimeoutSeconds !== undefined ? { deliveryStepTimeoutSeconds } : {}),
     });
   }
   if (typeof rawDefault !== 'number' || !Number.isInteger(rawDefault) || rawDefault <= 0) {
@@ -683,6 +703,7 @@ export async function loadLimitsConfig(dir: string): Promise<DispatchResult<Limi
     defaultWorkerTimeoutSeconds: rawDefault,
     ...(maxFixupsPerChain !== undefined ? { maxFixupsPerChain } : {}),
     ...(maxResumesPerSlice !== undefined ? { maxResumesPerSlice } : {}),
+    ...(deliveryStepTimeoutSeconds !== undefined ? { deliveryStepTimeoutSeconds } : {}),
   });
 }
 

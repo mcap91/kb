@@ -36,6 +36,8 @@ import { writeJsonAtomic } from './run-state.js';
 import { acquireLock, releaseLockIfOwned } from './file-lock.js';
 import { getClonePathForRun, removeClone } from './clone.js';
 import { buildRecoveryScanList, computeKeptWorkSkeletonPaths, landKeptWork } from './pipeline.js';
+import { loadLimitsConfig } from './repo-config.js';
+import { DELIVERY_STEP_TIMEOUT_SECONDS } from './delivery.js';
 import { findActiveWorkItemRun, findWorkItemChainHead } from './work-item-chain.js';
 import { attachReopenOutcome, reopenChainEnd, reopenOutcomeSentence, undoReopen, type ReopenedDelivery } from './reopen-delivery.js';
 import type { SecretValue } from './secret-scrub.js';
@@ -746,8 +748,10 @@ async function landOneKeptClone(opts: {
   attrSha: string;
   candidate: KeptCloneCandidate;
   scanListResult: DispatchResult<SecretValue[]>;
+  /** The dispatch's resolved delivery_step_timeout_seconds (ms), from one `loadLimitsConfig` read the caller makes once. */
+  deliveryStepTimeoutMs: number;
 }): Promise<boolean> {
-  const { repoRoot, workItem, writeScope, attrSha, candidate, scanListResult } = opts;
+  const { repoRoot, workItem, writeScope, attrSha, candidate, scanListResult, deliveryStepTimeoutMs } = opts;
 
   let state: Record<string, unknown>;
   try {
@@ -808,6 +812,7 @@ async function landOneKeptClone(opts: {
     workItem,
     runId: candidate.runId,
     mode: 'implement',
+    deliveryStepTimeoutMs,
   });
 
   if (landResult.status === 'failed') {
@@ -892,6 +897,13 @@ async function recoverKeptClonesBeforeDispatch(opts: {
     const unlanded: string[] = candidates.filter((c) => !c.matchesSliceKind).map((c) => c.runId);
     if (matching.length === 0) return ok({ unlanded });
 
+    // One `loadLimitsConfig` read, only now that a matching candidate exists — a failed load
+    // refuses this dispatch (the same BAD_RECORD `createHandoff`'s own load of the same file
+    // gives) and lands nothing, rather than landing under a stale or wrong limit.
+    const limitsResult = await loadLimitsConfig(opts.repoRoot);
+    if (!limitsResult.ok) return limitsResult;
+    const deliveryStepTimeoutMs = (limitsResult.data.deliveryStepTimeoutSeconds ?? DELIVERY_STEP_TIMEOUT_SECONDS) * 1000;
+
     const attrShaResult = await execFile('git', ['rev-parse', 'HEAD'], { cwd: opts.repoRoot });
     const attrSha = attrShaResult.stdout.trim();
     const scanListResult = await buildRecoveryScanList(opts.repoRoot);
@@ -904,6 +916,7 @@ async function recoverKeptClonesBeforeDispatch(opts: {
         attrSha,
         candidate,
         scanListResult,
+        deliveryStepTimeoutMs,
       });
       if (!landed) unlanded.push(candidate.runId);
     }

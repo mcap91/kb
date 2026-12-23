@@ -694,7 +694,7 @@ is written only if absent):
 | `backends.json` | name → `family` (`pi` \| `codex` \| `claude`), `base_url`, `api_key_env`, optional `effort_mapping`, optional `rate_key_prefix` — no secrets path; see "Host config" below |
 | `profiles.json` | credential profiles — see "Credentials" |
 | `validation.json` | optional, not scaffolded: commands the host runs against a delivery before review — see "Host Validation Evidence"; absent = no command; `merge-delivery` refuses `NO_VALIDATION_REGISTRY` unless an operator overrides |
-| `limits.json` | optional, not scaffolded: operator cap on a handoff's `worker_timeout_seconds`, plus an optional repo default applied when a handoff declares none, plus an optional cap on a work item's unmerged fix-up chain, plus an optional cap on how many times a slice may resume — `{ "schema_version": 1, "max_worker_timeout_seconds": <positive integer>, "default_worker_timeout_seconds": <positive integer, optional, <= the cap>, "max_fixups_per_chain": <positive integer, optional>, "max_resumes_per_slice": <positive integer, optional> }`; absent = 3600s timeout cap, no repo default, three-fix-up chain cap, three-resume cap |
+| `limits.json` | optional, not scaffolded: operator cap on a handoff's `worker_timeout_seconds`, plus an optional repo default applied when a handoff declares none, plus an optional cap on a work item's unmerged fix-up chain, plus an optional cap on how many times a slice may resume, plus an optional wall-clock limit for one delivery step — `{ "schema_version": 1, "max_worker_timeout_seconds": <positive integer>, "default_worker_timeout_seconds": <positive integer, optional, <= the cap>, "max_fixups_per_chain": <positive integer, optional>, "max_resumes_per_slice": <positive integer, optional>, "delivery_step_timeout_seconds": <positive integer, optional> }`; absent = 3600s timeout cap, no repo default, three-fix-up chain cap, three-resume cap, 900s delivery-step limit |
 | `reading.json` | optional, not scaffolded: the repository's standing reading-list docs per kind and its menu of optional docs — see "Reading lists" below; absent = no standing docs, no menu |
 
 ### Reading lists
@@ -787,6 +787,17 @@ tail one commit longer than the last, whether or not the run between reopens cha
 out of a stuck resume is
 `abandon-delivery` (`work_item`): by default it drops only the branch's unfinished tail, leaving the
 work item's delivered slices in place (see "`abandon-delivery`" below).
+
+The same file's `delivery_step_timeout_seconds` is the wall-clock limit (seconds) for one delivery
+step: the stage step, the quarantine diff, a land, the advisory mutation check, and every kept-work
+land's own stage and land. Absent file, or the key absent, the limit is 900s
+(`DELIVERY_STEP_TIMEOUT_SECONDS`, delivery.ts). A value that is not a positive integer refuses at
+config load the same way a bad `max_fixups_per_chain` does. `schema_version: 1` and
+`max_worker_timeout_seconds` stay required whenever `limits.json` exists, whether or not
+`delivery_step_timeout_seconds` is also set. The limit is resolved once for each run and used by
+every delivery step of that run, and by a kept-clone recovery's own land before the next dispatch of
+the work item starts; a step the limit stops names the limit in force in its own failure message (see
+"Delivery" below).
 
 Independently of a watchdog kill, every v2 run's `state.json` also carries `worker_limit_seconds`: the
 effective watchdog bound resolved by the same three-step order above, written once a run starts and
@@ -1025,8 +1036,14 @@ Only `implement` mode delivers. After the worker exits, the pipeline runs one **
 pass over a single tree: the tree the check approves is exactly the tree that lands.
 
 **Stage.** A `bash` script in the clone (`set -euo pipefail`) seeds a temporary index from `base_sha`,
-stages the full worktree delta (`add -A`), writes the tree, and prints `TREE <sha>` before it writes a
-raw, NUL-delimited `--raw` listing of the change to a file. Every host-side git call inside the clone
+stages the full worktree delta (`add -A`), drops the write scope's untouched skeletons (the paths
+`precreateWriteScopeSkeleton` created and the worker never touched) by an exact path match against
+their own index entries only — never the whole index — writes the tree, and prints `TREE <sha>` before
+it writes a raw, NUL-delimited `--raw` listing of the change to a file. Every git call of the stage
+script runs with `--literal-pathspecs`, so a skeleton path holding `[`, `*` or `?` matches only itself
+(and, for a skeleton path the worker replaced with a directory, the directory's own contents — the
+drop's own compare still only removes an entry whose path equals the skeleton path byte for byte). Every
+host-side git call inside the clone
 runs as `git --attr-source=<ATTR_SHA> -c core.autocrlf=false -c core.eol=lf -c core.hooksPath=
 -c core.fsmonitor=`. `ATTR_SHA` is the mother repo's `HEAD` at admission — never a chained `base_ref` —
 so a worker's `.gitattributes` cannot select a host filter, and no nested-repo config runs. A non-zero
@@ -1046,10 +1063,12 @@ A hit on 2 or 3 is `refused_out_of_scope` for those paths; a hit on 4 is `secret
 names the variables, never the value. The blob scan is capped at 256 MiB (`DELIVERY_SCAN_CAP_BYTES`) and
 fails closed (the run is `DELIVERY_FAILED`) if the cap, a missing object, or the wall-clock limit is hit
 — it never silently skips a blob. Every delivery step — the stage script, the scan, the quarantine diff,
-and land — runs under the same 900 s limit (`DELIVERY_STEP_TIMEOUT_SECONDS`); the stage script and the scan
+and land — runs under the same limit, `delivery_step_timeout_seconds` (`wiki/.dispatch/limits.json`, 900 s
+by default); the stage script and the scan
 share it, the scan getting whatever is left of the step's clock once the script's own output is parsed. A
-step the limit stops fails `DELIVERY_FAILED` with a message naming the step, for example `Stage step timed
-out after 900 s.` or, for the scan itself, `Stage step timed out after 900 s in the staged-tree scan.`
+step the limit stops fails `DELIVERY_FAILED` with a message naming the step and the limit in force, for
+example `Stage step timed out after 900 s.` or, for the scan itself, `Stage step timed out after 900 s in
+the staged-tree scan.`
 There is no retry.
 
 Independently of the stage, once the worker and its forwarder exit the pipeline walks every
@@ -1067,9 +1086,9 @@ land creates it, a later one advances it from the tip the run was cut from, and 
 commits are all reachable from `HEAD` is replaced rather than extended. The land script prints
 exactly one token — `DELIVERED:<sha>`,
 `IDEMPOTENT`, or `CONFLICT:<tree>`. The same tree from the same base is an idempotent no-op; a different
-tree from the same base is a structured `conflict`, never a clobber. Land runs under the same 900 s
-per-step limit as every other delivery step; a step the limit stops fails `DELIVERY_FAILED` with `Land
-step timed out after 900 s.`, with no retry.
+tree from the same base is a structured `conflict`, never a clobber. Land runs under the same
+`delivery_step_timeout_seconds` limit as every other delivery step; a step the limit stops fails
+`DELIVERY_FAILED` with `Land step timed out after <n> s.`, naming the limit in force, with no retry.
 
 On any refusal the pipeline writes the enumerated diff to `quarantine.diff` in the run dir, through the
 value scrubber, so it holds no plaintext credential; a diff that exceeds `MAX_BUFFER_BYTES` fails the
@@ -1251,9 +1270,11 @@ What the controller's SIGTERM handler does depends on whether the worker had alr
   worker the same way a watchdog timeout does, lands its uncommitted work as a kept commit with the same
   stage -> check -> land protocol a watchdog kill uses (see "Model and Backend Configuration" above),
   removes the clone (a failed land keeps it and names it in `kept_clone`), then writes `cancelled`. This
-  can take up to about 31 minutes in the worst case (`SALVAGE_BUDGET_MS`, the same budget a watchdog-kill
-  land uses), when the stage and land steps each run to their own 900 s limit, on top of the plain cleanup
-  bound below.
+  can take up to about 46 minutes in the worst case (`SALVAGE_BUDGET_MS`, the same budget a watchdog-kill
+  land uses), when the stage step, the quarantine diff and the land of a kept-work land each run to the
+  900 s default, on top of the plain cleanup bound below. The bound counts the default, never a raised
+  `delivery_step_timeout_seconds`, so with a raised setting a stop can stop waiting before such a salvage
+  ends.
 - **Worker already finished** (delivery, host validation, or capture is in flight, or already done): the
   handler keeps the simpler behavior it always had — it marks the state `cancelled` first, then stops the
   tunnel forwarder and scrubs the run dir's forwarder files, both bounded by a 15 s cleanup cap. Because
@@ -2029,9 +2050,9 @@ as the controller writes that field; an explicit `--timeout-seconds` (including 
 Before that field exists — a v1 run, which records no worker limit at all, or a v2 run too early for the
 controller to have written it yet — the default falls back to the built-in `DEFAULT_WORKER_TIMEOUT_SECONDS`
 (3600s) plus the same 360s headroom, 3,960s total. The 360s covers clone, setup, delivery and a salvage
-attempt at their usual durations; a delivery step that runs toward its own 900 s limit
-(`DELIVERY_STEP_TIMEOUT_SECONDS`) can outlast this headroom, and the watch then exits 3 while the run goes on
-underneath it (re-run the watch). While a run stays non-terminal, the watcher
+attempt at their usual durations; a delivery step may run up to its limit
+(`delivery_step_timeout_seconds`, 900 s by default), which can outlast this headroom, and the watch then
+exits 3 while the run goes on underneath it (re-run the watch). While a run stays non-terminal, the watcher
 prints a progress line to stderr every 15 minutes (`--progress-seconds` to change the cadence, `0` to turn
 it off) naming the run id, status, elapsed time, the worker limit (or `unknown` when the run records
 none), and the heartbeat age; stdout stays the single JSON document. Exit code 3 means the watch's own

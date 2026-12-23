@@ -43,7 +43,7 @@ to configure models and backends for your repository.
 | \`backends.json\` | Backend name → family, base_url, api_key_env | \`{}\` |
 | \`profiles.json\` | Credential profiles (schema_version 1, inject variable names + optional endpoints; an endpoint is \`host\` or \`host:port\`, port 443 when none is named) | \`{"schema_version": 1}\` |
 | \`validation.json\` | Optional, not scaffolded: commands the host runs against a delivery before review (docs/dispatch-protocol.md "Host Validation Evidence") | \`absent = no command; merge-delivery refuses NO_VALIDATION_REGISTRY unless an operator overrides\` |
-| \`limits.json\` | Optional, not scaffolded: the operator cap on a handoff's \`worker_timeout_seconds\`, plus an optional repo default, plus an optional cap on a work item's fix-up chain, plus an optional cap on how many times a slice may resume | absent = 3600s cap, no repo default, three-fix-up chain cap, three-resume cap |
+| \`limits.json\` | Optional, not scaffolded: the operator cap on a handoff's \`worker_timeout_seconds\`, plus an optional repo default, plus an optional cap on a work item's fix-up chain, plus an optional cap on how many times a slice may resume, plus an optional wall-clock limit for one delivery step | absent = 3600s cap, no repo default, three-fix-up chain cap, three-resume cap, 900s delivery-step limit |
 | \`reading.json\` | Optional, not scaffolded: the repository's standing reading-list docs per handoff kind and per seat, plus a menu of optional docs a planner/orchestrator may pick from (docs/dispatch-protocol.md "Reading lists") | absent = no standing docs, no menu |
 
 Secrets paths and backend reachability live outside this directory, in the host-local host config —
@@ -235,6 +235,24 @@ of that same slice and kind than the limit is refused (\`SLICE_NOT_READY\`, \`de
 config load, naming the file and the key, the same way \`max_fixups_per_chain\` does. The way out of a
 stuck resume is \`abandon-delivery\` (\`work_item\`): it drops only the unfinished tail, leaving the
 work item's delivered slices in place.
+
+The same file also caps the wall-clock limit for one delivery step (the stage step, the quarantine
+diff, a land, and a kept-work land's own stage and land), with its own key,
+\`delivery_step_timeout_seconds\`; \`max_worker_timeout_seconds\` stays required whenever the file exists,
+so this key too is set alongside it, not alone:
+
+\`\`\`json
+{
+  "schema_version": 1,
+  "max_worker_timeout_seconds": 7200,
+  "delivery_step_timeout_seconds": 1800
+}
+\`\`\`
+
+A delivery step the limit stops fails closed, naming the step and the limit in force (for example
+\`Stage step timed out after 1800 s.\`). Absent file, or the key absent, the limit is 900 s
+(\`DELIVERY_STEP_TIMEOUT_SECONDS\`, delivery.ts). A value that is not a positive integer refuses at
+config load, naming the file and the key, the same way \`max_fixups_per_chain\` does.
 
 ## reading.json (optional, not scaffolded)
 

@@ -31,6 +31,7 @@ import {
   STAGE_TEMP_PREFIX,
   STAGE_RAW_LISTING_FILENAME,
   STAGE_IGNORED_FILENAME,
+  STAGE_SKELETON_LISTING_FILENAME,
   type StageResult,
   type DeliveryOutcome,
 } from '../packages/dispatch-core/src/delivery.js';
@@ -1109,6 +1110,100 @@ rm -f "$IDX"
       expect(res.data.stdout).toContain('TREE ');
     } finally {
       await rm(stageDir, { recursive: true, force: true });
+      await cleanGitFixture(fixture);
+    }
+  }, 120_000);
+
+  it('a stage script with a skeleton path whose skeleton listing file cannot be written exits non-zero', async () => {
+    const fixture = await makeGitFixture();
+    const stageDir = await createTempDir(STAGE_TEMP_PREFIX);
+    try {
+      await mkdir(join(fixture.cloneRepo, 'src'), { recursive: true });
+      await (await open(join(fixture.cloneRepo, 'src', 'skeleton.txt'), 'wx')).close();
+      await mkdir(join(stageDir, STAGE_SKELETON_LISTING_FILENAME), { recursive: true });
+      const script = buildStageScript({
+        clonePath: fixture.cloneRepo,
+        baseSha: fixture.baseSha,
+        attrSha: fixture.baseSha,
+        stageDir,
+        writeScope: ['src/'],
+        skeletonPaths: ['src/skeleton.txt'],
+      });
+      const res = await execBash({ scriptContent: script.scriptContent, timeoutMs: 120_000 });
+      expect(res.ok).toBe(true);
+      if (!res.ok) return;
+      expect(res.data.exitCode).not.toBe(0);
+    } finally {
+      await rm(stageDir, { recursive: true, force: true });
+      await cleanGitFixture(fixture);
+    }
+  }, 120_000);
+
+  it('a stage with no skeleton paths writes no skeleton listing file', async () => {
+    const fixture = await makeGitFixture();
+    try {
+      await writeFile(join(fixture.cloneRepo, 'README.md'), 'changed\n', 'utf8');
+      const run = await runStageRaw(fixture, { writeScope: ['README.md'] });
+      try {
+        expect(run.exitCode).toBe(0);
+        await expect(stat(join(run.stageDir, STAGE_SKELETON_LISTING_FILENAME))).rejects.toThrow();
+      } finally {
+        await run.cleanup();
+      }
+    } finally {
+      await cleanGitFixture(fixture);
+    }
+  }, 120_000);
+
+  it('stages a large tree with several skeleton paths (including adversarial ones) in well under the delivery-step limit', async () => {
+    const fixture = await makeGitFixture();
+    try {
+      await mkdir(join(fixture.cloneRepo, 'src'), { recursive: true });
+      await mkdir(join(fixture.cloneRepo, 'src', 'bulk'), { recursive: true });
+      const bulkCount = 20_000;
+      for (let i = 0; i < bulkCount; i += 1) {
+        await writeFile(join(fixture.cloneRepo, 'src', 'bulk', `f${i}.txt`), `${i}\n`, 'utf8');
+      }
+      // Untouched skeletons (dropped): plain, non-ASCII, and glob-metacharacter paths.
+      await (await open(join(fixture.cloneRepo, 'src', 'untouched.txt'), 'wx')).close();
+      await (await open(join(fixture.cloneRepo, 'src', 'naïve file.txt'), 'wx')).close();
+      await (await open(join(fixture.cloneRepo, 'src', '[x].txt'), 'wx')).close();
+      // A skeleton the worker wrote into (kept).
+      await writeFile(join(fixture.cloneRepo, 'src', 'active.txt'), 'written\n', 'utf8');
+      // An empty file that is NOT a skeleton path, but whose name a naive glob
+      // match on `[x].txt` could mistake for a match (kept).
+      await (await open(join(fixture.cloneRepo, 'src', 'x.txt'), 'wx')).close();
+      // A skeleton path the worker replaced with a directory (kept: the
+      // directory's own file is a different path from the skeleton itself).
+      await mkdir(join(fixture.cloneRepo, 'src', 'dir'), { recursive: true });
+      await (await open(join(fixture.cloneRepo, 'src', 'dir', 'inner.txt'), 'wx')).close();
+
+      const skeletonPaths = ['src/untouched.txt', 'src/naïve file.txt', 'src/[x].txt', 'src/active.txt', 'src/dir'];
+
+      const start = Date.now();
+      const run = await runStageScript({
+        clonePath: fixture.cloneRepo,
+        baseSha: fixture.baseSha,
+        attrSha: fixture.baseSha,
+        writeScope: ['src/'],
+        skeletonPaths,
+      });
+      const elapsedMs = Date.now() - start;
+      expect(run.ok).toBe(true);
+      if (!run.ok) return;
+      expect(elapsedMs).toBeLessThan(15_000);
+
+      const changed = new Set(run.stage.changedFiles);
+      for (let i = 0; i < bulkCount; i += 1) {
+        expect(changed.has(`src/bulk/f${i}.txt`)).toBe(true);
+      }
+      expect(changed.has('src/active.txt')).toBe(true);
+      expect(changed.has('src/x.txt')).toBe(true);
+      expect(changed.has('src/dir/inner.txt')).toBe(true);
+      expect(changed.has('src/untouched.txt')).toBe(false);
+      expect(changed.has('src/naïve file.txt')).toBe(false);
+      expect(changed.has('src/[x].txt')).toBe(false);
+    } finally {
       await cleanGitFixture(fixture);
     }
   }, 120_000);

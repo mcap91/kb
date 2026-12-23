@@ -1676,6 +1676,36 @@ describe('pipeline.ts — watchdog-kill kept work (mocked spawnIsolated, fixed r
     }
   });
 
+  it('a repo limits.json delivery_step_timeout_seconds: 60 runs a watchdog kill\'s own landKeptWork (stage and land) under 60000ms', async () => {
+    const repoRoot = await setupTimeoutRepo({
+      limitsJson: { schema_version: 1, max_worker_timeout_seconds: 3600, delivery_step_timeout_seconds: 60 },
+    });
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    const { calls } = recordExecBashCalls();
+    mockSpawnIsolatedForWatchdogSalvage({ writeFiles: { 'src/partial.ts': 'export const partial = 1;\n' } });
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId: KEPT_WORK_RUN_ID,
+      });
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.detail).toMatchObject({ salvage_status: 'saved', kept_commit: expect.any(String) });
+      expect(branchExists(repoRoot, WORK_ITEM_BRANCH)).toBe(true);
+
+      const stageCall = calls.find((c) => c.scriptContent.includes('diff-tree -r -z --raw --no-renames'));
+      expect(stageCall?.timeoutMs).toBe(60_000);
+      const landCall = calls.find((c) => c.scriptContent.includes('commit-tree'));
+      expect(landCall?.timeoutMs).toBe(60_000);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
   it('ordering: the kept-work land attempt settles before clone removal starts, so the stage script sees an intact clone', async () => {
     const repoRoot = await setupTimeoutRepo();
     stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
@@ -2618,6 +2648,155 @@ describe('pipeline.ts — kept work on every failed run end (mocked spawnIsolate
       await rm(repoRoot, { recursive: true, force: true });
     }
   });
+
+
+  it('(r) a repo limits.json delivery_step_timeout_seconds: 60 runs a delivered run\'s stage and land calls under 60000ms', async () => {
+    const repoRoot = await setupTimeoutRepo({
+      limitsJson: { schema_version: 1, max_worker_timeout_seconds: 3600, delivery_step_timeout_seconds: 60 },
+    });
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    const { calls } = recordExecBashCalls();
+    mockSpawnIsolatedForSalvageEnd({});
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId: KEPT_WORK_RUN_ID,
+      });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.data.delivery.status).toBe('delivered');
+
+      const stageCall = calls.find((c) => c.scriptContent.includes('diff-tree -r -z --raw --no-renames'));
+      expect(stageCall?.timeoutMs).toBe(60_000);
+      const landCall = calls.find((c) => c.scriptContent.includes('commit-tree'));
+      expect(landCall?.timeoutMs).toBe(60_000);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('(r2) with the same repo setting, an advisory-mode mutation-check stage script also runs under 60000ms', async () => {
+    const repoRoot = await setupTimeoutRepo({
+      mode: 'redteam',
+      writeScope: [],
+      limitsJson: { schema_version: 1, max_worker_timeout_seconds: 3600, delivery_step_timeout_seconds: 60 },
+    });
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    const { calls } = recordExecBashCalls();
+    mockSpawnIsolatedForSalvageEnd({ writeFiles: { 'README.md': 'advisory worker mutated this file anyway\n' } });
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId: KEPT_WORK_RUN_ID,
+      });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.data.delivery.status).toBe('no_changes');
+
+      const stageCall = calls.find((c) => c.scriptContent.includes('diff-tree -r -z --raw --no-renames'));
+      expect(stageCall?.timeoutMs).toBe(60_000);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('(r3) with the same repo setting, a refused run\'s quarantine diff runs under 60000ms', async () => {
+    const repoRoot = await setupTimeoutRepo({
+      limitsJson: { schema_version: 1, max_worker_timeout_seconds: 3600, delivery_step_timeout_seconds: 60 },
+    });
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    const { calls } = recordExecBashCalls();
+    mockSpawnIsolatedForSalvageEnd({ writeFiles: { 'README.md': 'edited outside write_scope\n' } });
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId: KEPT_WORK_RUN_ID,
+      });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.data.delivery.status).toBe('refused_out_of_scope');
+
+      const quarantineCall = calls.find((c) => c.scriptContent.includes('diff --no-renames'));
+      expect(quarantineCall?.timeoutMs).toBe(60_000);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('(r4) with the same repo setting, a land step stopped by the 60s limit fails closed with "Land step timed out after 60 s."', async () => {
+    const repoRoot = await setupTimeoutRepo({
+      limitsJson: { schema_version: 1, max_worker_timeout_seconds: 3600, delivery_step_timeout_seconds: 60 },
+    });
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    const removeCloneSpy = vi.spyOn(cloneModule, 'removeClone');
+    const { seenTimeoutMs } = mockExecBashSlowOnce('commit-tree', 50);
+    const { getClonePath } = mockSpawnIsolatedForSalvageEnd({});
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId: KEPT_WORK_RUN_ID,
+      });
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('DELIVERY_FAILED');
+      expect(result.message).toContain('Land step timed out after 60 s.');
+      expect(result.detail).toMatchObject({ salvage_status: 'saved', kept_commit: expect.any(String) });
+      expect(branchExists(repoRoot, WORK_ITEM_BRANCH)).toBe(true);
+      expect(seenTimeoutMs).toContain(60_000);
+      expect(seenTimeoutMs).not.toContain(DELIVERY_STEP_TIMEOUT_SECONDS * 1000);
+
+      const clonePath = getClonePath();
+      expect(removeCloneSpy).toHaveBeenCalledWith(clonePath);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('(r5) with the same repo setting, a run-end salvage\'s own landKeptWork (stage and land) runs under 60000ms', async () => {
+    const repoRoot = await setupTimeoutRepo({
+      limitsJson: { schema_version: 1, max_worker_timeout_seconds: 3600, delivery_step_timeout_seconds: 60 },
+    });
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    const { calls } = recordExecBashCalls();
+    mockSpawnIsolatedForSalvageEnd({ exitCode: 1, stderr: 'boom\n' });
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId: KEPT_WORK_RUN_ID,
+      });
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.detail).toMatchObject({ salvage_status: 'saved', kept_commit: expect.any(String) });
+      expect(branchExists(repoRoot, WORK_ITEM_BRANCH)).toBe(true);
+
+      const stageCall = calls.find((c) => c.scriptContent.includes('diff-tree -r -z --raw --no-renames'));
+      expect(stageCall?.timeoutMs).toBe(60_000);
+      const landCall = calls.find((c) => c.scriptContent.includes('commit-tree'));
+      expect(landCall?.timeoutMs).toBe(60_000);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -2840,6 +3019,118 @@ Resume fixture; spawnIsolated is mocked so this body is never read by a worker.
       await rm(repoRoot, { recursive: true, force: true });
     }
   });
+
+  it('a repo limits.json delivery_step_timeout_seconds: 60 runs step 17\'s land (a completed worker, nothing written, landing the resumed kept tree as this run\'s delivery) under 60000ms', async () => {
+    const repoRoot = await setupTimeoutRepo({
+      limitsJson: { schema_version: 1, max_worker_timeout_seconds: 3600, delivery_step_timeout_seconds: 60 },
+    });
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    // checkUnfinishedTailScope (work-item-chain.ts) checks the kept tail's
+    // diff against the SLICE ROW's own write_scope cell, never the handoff's
+    // own write_scope — widen it to cover src/partial.ts.
+    await writeFile(
+      join(repoRoot, 'wiki', 'issues', 'WK-9244.md'),
+      `---\nid: "WK-9244"\ntitle: "Fixture WK"\nstatus: todo\ninitiative: IN-9244\n---\n\n# WK-9244: Fixture\n\n${slicesSection({ write_scope: ['src/'] })}`,
+      'utf8',
+    );
+    execFileSync('git', ['add', '-A'], { cwd: repoRoot });
+    execFileSync('git', ['commit', '-m', 'widen slice write_scope'], { cwd: repoRoot });
+    const baseSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot }).toString().trim();
+
+    await writeFile(
+      join(repoRoot, 'wiki', 'handoffs', 'HO-9500.md'),
+      [
+        '---',
+        'id: HO-9500',
+        'title: Stopped first run',
+        'mode: implement',
+        'write_scope: ["src/"]',
+        'base_ref: null',
+        'web: false',
+        'credentials: []',
+        'data_mounts: []',
+        'read_first: []',
+        'work_item: WK-9244',
+        'slice: s1',
+        'acceptance:',
+        '  - "AC-1: placeholder"',
+        'validation: ["node --test test/"]',
+        'status: draft',
+        '---',
+        '',
+        '## Task',
+        'Fixture for the stopped first run; never dispatched directly in this test.',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    const keptCommit = landKeptCommit({
+      repoRoot,
+      workItem: 'WK-9244',
+      handoffId: 'HO-9500',
+      parentSha: baseSha,
+      files: { 'src/partial.ts': 'export const partial = 1;\n' },
+    });
+
+    const resumeHoContent = `---
+id: HO-9501
+title: Resume fixture
+mode: implement
+write_scope: ["src/"]
+base_ref: dispatch/WK-9244
+web: false
+credentials: []
+data_mounts: []
+read_first: []
+work_item: WK-9244
+slice: s1
+acceptance:
+  - "AC-1: placeholder"
+validation: ["node --test test/"]
+status: draft
+---
+
+## Task
+Resume fixture; spawnIsolated is mocked so this body is never read by a worker.
+`;
+    await writeFile(join(repoRoot, 'wiki', 'handoffs', 'HO-9501.md'), resumeHoContent, 'utf8');
+
+    const { calls } = recordExecBashCalls();
+    vi.spyOn(spawnIsolatedModule, 'spawnIsolated').mockImplementation(async (_plan, opts) => {
+      if (opts?.stdoutLogPath) await writeFile(opts.stdoutLogPath, FAKE_CLAUDE_JSON, 'utf8');
+      return dispatchOk({
+        stdout: '',
+        stderr: '',
+        exitCode: 0,
+        signal: null,
+        truncated: false,
+        timedOut: false,
+        streamDrainTimedOut: false,
+      });
+    });
+
+    try {
+      const result = await runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-9501.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId: 'RUN-00000000-0000-4000-8000-00000000d101',
+      });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.data.resumedFrom).toEqual([keptCommit]);
+      expect(result.data.delivery.status).toBe('delivered');
+
+      const stageCall = calls.find((c) => c.scriptContent.includes('diff-tree -r -z --raw --no-renames'));
+      expect(stageCall?.timeoutMs).toBe(60_000);
+      const landCall = calls.find((c) => c.scriptContent.includes('commit-tree'));
+      expect(landCall?.timeoutMs).toBe(60_000);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
 });
 
 
@@ -3030,6 +3321,45 @@ describe('pipeline.ts — stop-run cancel handle (mocked spawnIsolated, fixed ru
       expect(order[0]).toBe('remove-called');
       expect(order.indexOf('remove-called')).toBeLessThan(order.indexOf('cleanup-resolved'));
       expect(getClonePath()).toBeDefined();
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('a repo limits.json delivery_step_timeout_seconds: 60 runs a stop\'s own cleanup landKeptWork (stage and land) under 60000ms', async () => {
+    const repoRoot = await setupTimeoutRepo({
+      limitsJson: { schema_version: 1, max_worker_timeout_seconds: 3600, delivery_step_timeout_seconds: 60 },
+    });
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+    const { calls } = recordExecBashCalls();
+    const { getClonePath } = mockSpawnIsolatedWaitingOnSignal({ writeFiles: { 'src/partial.ts': 'export const partial = 1;\n' } });
+    let capturedHandle: CancelHandle | undefined;
+    try {
+      const resultPromise = runDispatch({
+        dir: repoRoot,
+        handoff: 'wiki/handoffs/HO-TIMEOUT.md',
+        model: 'claude-sonnet-5',
+        backend: 'claude-saas',
+        preflight: false,
+        runId: CANCEL_RUN_ID,
+        registerCancelCleanup: (handle) => {
+          capturedHandle = handle;
+        },
+      });
+      await vi.waitFor(() => expect(getClonePath()).toBeDefined());
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 20));
+
+      capturedHandle!.latch();
+      const report = await capturedHandle!.cleanup();
+      expect(report).toMatchObject({ salvage_status: 'saved', kept_commit: expect.any(String) });
+
+      const result = await resultPromise;
+      expect(result.ok).toBe(false);
+
+      const stageCall = calls.find((c) => c.scriptContent.includes('diff-tree -r -z --raw --no-renames'));
+      expect(stageCall?.timeoutMs).toBe(60_000);
+      const landCall = calls.find((c) => c.scriptContent.includes('commit-tree'));
+      expect(landCall?.timeoutMs).toBe(60_000);
     } finally {
       await rm(repoRoot, { recursive: true, force: true });
     }

@@ -202,6 +202,8 @@ export const STAGE_TEMP_PREFIX = 'kb-stage-';
 export const STAGE_RAW_LISTING_FILENAME = 'stage-raw-listing.z';
 /** `ls-files -z --others -i --exclude-standard` listing file written by the stage script. */
 export const STAGE_IGNORED_FILENAME = 'stage-ignored.z';
+/** `ls-files -s -z` listing of the skeleton paths' own index entries (untouched-skeleton drop); written only when the run has at least one skeleton path. */
+export const STAGE_SKELETON_LISTING_FILENAME = 'stage-skeleton-listing.z';
 
 /**
  * Byte ceiling for one delivery-side content scan (`scanStagedBlobs` and the
@@ -211,8 +213,8 @@ export const STAGE_IGNORED_FILENAME = 'stage-ignored.z';
 export const DELIVERY_SCAN_CAP_BYTES = 256 * 1024 * 1024;
 
 /**
- * shortcut: fixed 900 s limit, no retry; upgrade when the limit becomes a
- * wiki/.dispatch/limits.json setting and a timed-out step runs once more
+ * The default of delivery_step_timeout_seconds in wiki/.dispatch/limits.json. shortcut: a step stopped by
+ * its limit is not tried again; upgrade when a delivery step is reported stopped by its limit.
  */
 export const DELIVERY_STEP_TIMEOUT_SECONDS = 900;
 
@@ -266,7 +268,7 @@ export interface StageScriptOpts {
   baseSha: string;
   /** Mother `HEAD` at admission — the `--attr-source` commit, never a chained `base_ref`. */
   attrSha: string;
-  /** Host-created temp dir the two listing files are written into. */
+  /** Host-created temp dir the three listing files are written into. */
   stageDir: string;
   /** Unwidened `handoff.write_scope`, used only to scope the ignored list. */
   writeScope: string[];
@@ -286,6 +288,7 @@ export function buildStageScript(opts: StageScriptOpts): BashScript {
   const { clonePath, baseSha, attrSha, stageDir, writeScope } = opts;
   const rawListingPath = join(stageDir, STAGE_RAW_LISTING_FILENAME);
   const ignoredPath = join(stageDir, STAGE_IGNORED_FILENAME);
+  const skeletonListingPath = join(stageDir, STAGE_SKELETON_LISTING_FILENAME);
   const skeletonPaths = opts.skeletonPaths ?? [];
   const skeletonPathsArrayLine = skeletonPaths.length === 0
     ? 'SKELETON_PATHS=()'
@@ -300,8 +303,14 @@ BASE_SHA=${shQuote(baseSha)}
 STAGE_DIR=${shQuote(stageDir)}
 RAW_LISTING_FILE=${shQuote(rawListingPath)}
 IGNORED_FILE=${shQuote(ignoredPath)}
+SKELETON_LISTING_FILE=${shQuote(skeletonListingPath)}
 
 GIT=${frozenGitArray(attrSha)}
+# Literal pathspecs on every git call of this script: a skeleton path of
+# \`[\`, \`*\` or \`?\` matches only itself, in the skeleton listing below AND in
+# the ignored-in-scope listing's write_scope pathspec above it — the same
+# literal match checkWriteScope already uses for a write_scope entry.
+GIT+=(--literal-pathspecs)
 
 DELIVERY_IDX=$(mktemp "$STAGE_DIR/dispatch-stage-idx.XXXXXX")
 export GIT_INDEX_FILE="$DELIVERY_IDX"
@@ -321,8 +330,10 @@ cd "$CLONE_PATH"
 # dropped — NUL-delimited so a path with a newline survives.
 "\${GIT[@]}" ls-files -z --others -i --exclude-standard${ignoredPathspec} > "$IGNORED_FILE"
 
-# Untouched-skeleton drop: only a path this run created, whose blob is
-# still the canonical empty blob, is removed.
+# Untouched-skeleton drop: only a path this run created, whose blob is still
+# the canonical empty blob, is removed. Reads the index entries of the
+# skeleton paths only (never the whole index), via one listing file — no work
+# runs, and no listing file is written, when there are no skeleton paths.
 ${skeletonPathsArrayLine}
 EMPTY_BLOB="e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
 is_skeleton_path() {
@@ -335,13 +346,18 @@ is_skeleton_path() {
   done
   return 1
 }
-"\${GIT[@]}" ls-files -s | while IFS= read -r ENTRY; do
-  ENTRY_HASH=$(printf '%s' "$ENTRY" | cut -d' ' -f2)
-  ENTRY_PATH=$(printf '%s' "$ENTRY" | cut -f2)
-  if [ "$ENTRY_HASH" = "$EMPTY_BLOB" ] && is_skeleton_path "$ENTRY_PATH"; then
-    "\${GIT[@]}" update-index --force-remove -- "$ENTRY_PATH"
-  fi
-done
+if [ "\${#SKELETON_PATHS[@]}" -gt 0 ]; then
+  "\${GIT[@]}" ls-files -s -z -- "\${SKELETON_PATHS[@]}" > "$SKELETON_LISTING_FILE"
+  while IFS= read -r -d '' ENTRY; do
+    ENTRY_PATH="\${ENTRY#*$'\t'}"
+    ENTRY_HEADER="\${ENTRY%%$'\t'*}"
+    ENTRY_HASH="\${ENTRY_HEADER#* }"
+    ENTRY_HASH="\${ENTRY_HASH%% *}"
+    if [ "$ENTRY_HASH" = "$EMPTY_BLOB" ] && is_skeleton_path "$ENTRY_PATH"; then
+      "\${GIT[@]}" update-index --force-remove -- "$ENTRY_PATH"
+    fi
+  done < "$SKELETON_LISTING_FILE"
+fi
 
 TREE=$("\${GIT[@]}" write-tree)
 BASE_TREE=$("\${GIT[@]}" rev-parse "$BASE_SHA^{tree}")

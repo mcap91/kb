@@ -14,8 +14,8 @@ const DEFAULT_POLL_INTERVAL_MS = 1000;
  * Headroom added onto a run's resolved worker watchdog bound to derive the
  * watcher's default timeout — covers clone, setup, delivery and, after a
  * watchdog kill, a salvage attempt, at their usual durations. A delivery
- * step can run as long as its own 900 s limit (delivery.ts's
- * `DELIVERY_STEP_TIMEOUT_SECONDS`), which can outlast this headroom; the watch
+ * step may run up to its limit (`delivery_step_timeout_seconds`,
+ * 900 s by default), which can outlast this headroom; the watch
  * then exits 3 while the run keeps going underneath it (re-run the watch to
  * keep waiting).
  */

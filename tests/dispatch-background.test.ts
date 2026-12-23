@@ -39,6 +39,7 @@ import { getClonePathForRun } from '../packages/dispatch-core/src/clone.js';
 import { acquireLock } from '../packages/dispatch-core/src/file-lock.js';
 import { bootstrap } from '@kb/wiki-core';
 import { writeHostConfig } from './helpers/host-config-fixture.js';
+import * as execDirectModule from '../packages/dispatch-core/src/exec-direct.js';
 
 // The "forced order" test below needs the controller spawn
 // itself to be a fake that never writes state.json, so the start lock stays
@@ -1167,6 +1168,75 @@ describe('dispatch — kept-clone recovery before admission', () => {
     const state2 = await readCandidateState(root, 'HO-9604', 'RUN-00000000-0000-4000-8000-000000009602');
     expect(state2.salvage_status).toBeUndefined();
     await readFile(join(clone2, 'src', 's2.ts'), 'utf8');
+  });
+
+  it('a recovery with a matching kept-clone candidate and delivery_step_timeout_seconds: 60 runs its stage step and its land under timeoutMs: 60000', async () => {
+    const root = await setupRecoveryRepo('WK-9610');
+    const baseSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root }).toString().trim();
+    await writeFile(
+      join(root, 'wiki', '.dispatch', 'limits.json'),
+      JSON.stringify({ schema_version: 1, max_worker_timeout_seconds: 3600, delivery_step_timeout_seconds: 60 }),
+      'utf8',
+    );
+
+    await writeCandidateHandoff(root, 'HO-9611', { workItem: 'WK-9610', slice: 's1' });
+    await makeKeptClone('RUN-00000000-0000-4000-8000-000000009612', root, baseSha, { 'src/s1.ts': 'export const s1 = 2;\n' });
+    await writeCandidateState(root, 'HO-9611', 'RUN-00000000-0000-4000-8000-000000009612', {
+      schema_version: 2, run_id: 'RUN-00000000-0000-4000-8000-000000009612', handoff_id: 'HO-9611', work_item: 'WK-9610', slice: 's1', mode: 'implement',
+      model: 'claude-sonnet-5', status: 'failed', pid: 999999999, pgid: 999999999,
+      started_at: '2026-01-01T00:00:00.000Z', heartbeat_at: '2026-01-01T00:00:05.000Z', completed_at: '2026-01-01T00:00:05.000Z',
+      outcome: 'failed', delivery_status: null, branch: null, error: 'kept.',
+    });
+
+    const calls: Array<{ scriptContent: string; timeoutMs: number | undefined }> = [];
+    const realExecBash = execDirectModule.execBash;
+    vi.spyOn(execDirectModule, 'execBash').mockImplementation(async (opts) => {
+      calls.push({ scriptContent: opts.scriptContent, timeoutMs: opts.timeoutMs });
+      return realExecBash(opts);
+    });
+
+    const { launch } = mockLaunch();
+    const result = await dispatch({ dir: root, work_item: 'WK-9610', slice: 's1', launch });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data.unlandedKeptClones).toBeUndefined();
+    expect(() => execFileSync('git', ['rev-parse', '--verify', 'refs/heads/dispatch/WK-9610'], { cwd: root, stdio: 'ignore' })).not.toThrow();
+
+    const stageCall = calls.find((c) => c.scriptContent.includes('diff-tree -r -z --raw --no-renames'));
+    expect(stageCall?.timeoutMs).toBe(60_000);
+    const landCall = calls.find((c) => c.scriptContent.includes('commit-tree'));
+    expect(landCall?.timeoutMs).toBe(60_000);
+  });
+
+  it('a recovery with a matching kept-clone candidate and delivery_step_timeout_seconds: 0 refuses BAD_RECORD naming the key, and lands nothing', async () => {
+    const root = await setupRecoveryRepo('WK-9620');
+    const baseSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root }).toString().trim();
+    await writeFile(
+      join(root, 'wiki', '.dispatch', 'limits.json'),
+      JSON.stringify({ schema_version: 1, max_worker_timeout_seconds: 3600, delivery_step_timeout_seconds: 0 }),
+      'utf8',
+    );
+
+    await writeCandidateHandoff(root, 'HO-9621', { workItem: 'WK-9620', slice: 's1' });
+    const clone1 = await makeKeptClone('RUN-00000000-0000-4000-8000-000000009622', root, baseSha, { 'src/s1.ts': 'export const s1 = 2;\n' });
+    await writeCandidateState(root, 'HO-9621', 'RUN-00000000-0000-4000-8000-000000009622', {
+      schema_version: 2, run_id: 'RUN-00000000-0000-4000-8000-000000009622', handoff_id: 'HO-9621', work_item: 'WK-9620', slice: 's1', mode: 'implement',
+      model: 'claude-sonnet-5', status: 'failed', pid: 999999999, pgid: 999999999,
+      started_at: '2026-01-01T00:00:00.000Z', heartbeat_at: '2026-01-01T00:00:05.000Z', completed_at: '2026-01-01T00:00:05.000Z',
+      outcome: 'failed', delivery_status: null, branch: null, error: 'kept.',
+    });
+
+    const { launch } = mockLaunch();
+    const result = await dispatch({ dir: root, work_item: 'WK-9620', slice: 's1', launch });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('BAD_RECORD');
+    expect(result.message).toContain('delivery_step_timeout_seconds');
+
+    expect(() => execFileSync('git', ['rev-parse', '--verify', 'refs/heads/dispatch/WK-9620'], { cwd: root, stdio: 'ignore' })).toThrow();
+    const state1 = await readCandidateState(root, 'HO-9621', 'RUN-00000000-0000-4000-8000-000000009622');
+    expect(state1.salvage_status).toBeUndefined();
+    await readFile(join(clone1, 'src', 's1.ts'), 'utf8');
   });
 
   it('while an implement run of the work item is active, lands no kept clone, and the branch tip is unchanged', async () => {

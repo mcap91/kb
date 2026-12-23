@@ -195,14 +195,17 @@ export const FORWARDER_EXIT_TIMEOUT_MS = 5_000;
 /**
  * Bound on a cancel's own salvage attempt (the before/running/salvaging
  * cleanup branches below), on top of `CANCEL_CLEANUP_TIMEOUT_MS`
- * (dispatch-controller-entry.ts). Derived from `DELIVERY_STEP_TIMEOUT_SECONDS`
- * (900s): the worker teardown (two `WORKER_KILL_GRACE_MS` waits, 10s), two
- * delivery steps at the limit (the stage step, then the land script or the
- * quarantine diff — `runStageScript` folds the staged-tree scan into the
- * stage step's own limit, never a separate wait), and the same 50s margin as
- * today for `removeClone`: 1,860s.
+ * (dispatch-controller-entry.ts). Derived from the default
+ * `DELIVERY_STEP_TIMEOUT_SECONDS` (900s), never a repo's raised
+ * `delivery_step_timeout_seconds`: the worker teardown (two
+ * `WORKER_KILL_GRACE_MS` waits, 10s), three delivery steps at the default
+ * limit (a kept-work land runs up to three: the stage step, the quarantine
+ * diff, and the land), and the same 50s margin as today for `removeClone`:
+ * 2,760s. shortcut: counts the default delivery-step limit, not a raised
+ * delivery_step_timeout_seconds; upgrade when a stop is reported giving up
+ * before its salvage ended.
  */
-export const SALVAGE_BUDGET_MS = 2 * WORKER_KILL_GRACE_MS + 2 * DELIVERY_STEP_TIMEOUT_SECONDS * 1000 + 50_000;
+export const SALVAGE_BUDGET_MS = 2 * WORKER_KILL_GRACE_MS + 3 * DELIVERY_STEP_TIMEOUT_SECONDS * 1000 + 50_000;
 
 /** kb-owned location of the `kb-dispatch-recovery.v1` JSON Schema, in the running kb checkout's own `contract/` (never `opts.dir`, the repository being dispatched into). */
 const RECOVERY_SCHEMA_PATH = join(getKbRoot(), 'contract', 'kb-dispatch-recovery.v1.schema.json');
@@ -312,6 +315,8 @@ async function writeQuarantineDiff(opts: {
   attrSha: string;
   tree: string;
   secretValues: ReadonlyArray<SecretValue>;
+  /** The run's resolved delivery_step_timeout_seconds (ms); every caller passes one — see runDispatchCore's own resolution. */
+  deliveryStepTimeoutMs: number;
 }): Promise<DispatchResult<string>> {
   const quarantinePath = join(opts.runDir, 'quarantine.diff');
   const script = buildQuarantineScript({
@@ -320,7 +325,7 @@ async function writeQuarantineDiff(opts: {
     attrSha: opts.attrSha,
     tree: opts.tree,
   });
-  const limitMs = DELIVERY_STEP_TIMEOUT_SECONDS * 1000;
+  const limitMs = opts.deliveryStepTimeoutMs;
   const exec = await execBash({ scriptContent: script.scriptContent, timeoutMs: limitMs });
   if (!exec.ok) return fail('DELIVERY_FAILED', 'Failed to run the quarantine diff script.');
   if (exec.data.exitCode !== 0) {
@@ -415,6 +420,8 @@ export async function landKeptWork(opts: {
   workItem: string;
   runId: string;
   mode: string;
+  /** The run's resolved delivery_step_timeout_seconds (ms) — required; every caller resolves it once via `loadLimitsConfig`. */
+  deliveryStepTimeoutMs: number;
 }): Promise<SalvageResult> {
   const failed = (cause: string): SalvageResult => {
     process.stderr.write(`[kept-work] ${opts.handoffId} ${opts.runId}: failed: ${cause}\n`);
@@ -437,6 +444,7 @@ export async function landKeptWork(opts: {
     writeScope: opts.writeScope,
     skeletonPaths: opts.skeletonPaths,
     secretValues: opts.secretValues,
+    stepTimeoutMs: opts.deliveryStepTimeoutMs,
   });
   if (!stageRun.ok) return failed(stageRun.message);
   const { stage } = stageRun;
@@ -453,6 +461,7 @@ export async function landKeptWork(opts: {
         baseSha: opts.baseSha,
         attrSha: opts.attrSha,
         tree: stage.tree,
+        deliveryStepTimeoutMs: opts.deliveryStepTimeoutMs,
       });
       if (!quarantine.ok) return failed(quarantine.message);
     }
@@ -482,7 +491,7 @@ export async function landKeptWork(opts: {
     branch: workItemBranch,
     message: `unfinished: ${opts.handoffId}`,
   });
-  const landLimitMs = DELIVERY_STEP_TIMEOUT_SECONDS * 1000;
+  const landLimitMs = opts.deliveryStepTimeoutMs;
   const landExec = await execBash({ scriptContent: landScript.scriptContent, timeoutMs: landLimitMs });
   if (!landExec.ok) return failed('kept-work land script failed to run');
   if (landExec.data.exitCode !== 0) {
@@ -556,6 +565,8 @@ interface SalvageEndCtx {
   runDir: string;
   runId: string;
   spawnData: SpawnResult;
+  /** The run's resolved delivery_step_timeout_seconds (ms). */
+  deliveryStepTimeoutMs: number;
   /** `capturedCancelPhase === 'done'` — see the call site's own doc for why this must be a closure, not a direct comparison. */
   isLatchedDone: () => boolean;
   markKeepClone: () => void;
@@ -611,6 +622,7 @@ async function salvageAtRunEnd(ctx: SalvageEndCtx): Promise<SalvageEndResult> {
     workItem: ctx.handoff.work_item!,
     runId: ctx.runId,
     mode: ctx.handoff.mode,
+    deliveryStepTimeoutMs: ctx.deliveryStepTimeoutMs,
   });
   const keptClone = salvage.status === 'failed' ? ctx.clonePath : undefined;
   if (keptClone !== undefined) ctx.markKeepClone();
@@ -693,6 +705,8 @@ async function handleWatchdogKill(opts: {
   runId: string;
   effectiveTimeoutSeconds: number;
   timeoutLimitSource: TimeoutLimitSource;
+  /** The run's resolved delivery_step_timeout_seconds (ms). */
+  deliveryStepTimeoutMs: number;
   markKeepClone: () => void;
   /** Called with `'salvaging'` right before this helper calls `landKeptWork`. */
   setPhase: (phase: CancelPhase) => void;
@@ -734,6 +748,7 @@ async function handleWatchdogKill(opts: {
       workItem: opts.handoff.work_item!,
       runId: opts.runId,
       mode: opts.handoff.mode,
+      deliveryStepTimeoutMs: opts.deliveryStepTimeoutMs,
     });
     extraDetail = { salvage_status: salvage.status, kept_commit: salvage.commit };
     if (salvage.status === 'failed') {
@@ -1772,6 +1787,13 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
   const effectiveTimeoutMs = effectiveTimeoutSeconds * 1000;
   opts.onWorkerLimitResolved?.(effectiveTimeoutSeconds);
 
+  // Resolved once for the whole run: every delivery step below (the stage
+  // step, the quarantine diff, both land sites, the advisory mutation check,
+  // and every landKeptWork call of this run) uses this same value, never a
+  // second read of limits.json.
+  const deliveryStepTimeoutSeconds = limitsForDefault.data.deliveryStepTimeoutSeconds ?? DELIVERY_STEP_TIMEOUT_SECONDS;
+  const deliveryStepTimeoutMs = deliveryStepTimeoutSeconds * 1000;
+
   // 3. Resolve model (repo-local two-table config — S3 ruling 1; supersedes the S0 seed registry)
   logVerbose(verbose, `resolving model "${opts.model}" on backend "${opts.backend}"`);
   const modelResult = await resolveModelFromConfig(dir, opts.model, opts.backend);
@@ -2283,6 +2305,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       workItem: handoff.work_item!,
       runId,
       mode: handoff.mode,
+      deliveryStepTimeoutMs,
     });
     if (salvage.status === 'failed') {
       // A failed land keeps the clone — never call `removeClone`
@@ -3004,6 +3027,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       runDir,
       runId,
       spawnData,
+      deliveryStepTimeoutMs,
       isLatchedDone,
       markKeepClone,
       setPhase: setCancelPhase,
@@ -3166,6 +3190,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       runId,
       effectiveTimeoutSeconds,
       timeoutLimitSource,
+      deliveryStepTimeoutMs,
       markKeepClone,
       setPhase: setCancelPhase,
       recordSalvageOutcome,
@@ -3363,6 +3388,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
         writeScope: handoff.write_scope,
         skeletonPaths: createdSkeletonPaths,
         secretValues: ctx.secretValues,
+        stepTimeoutMs: deliveryStepTimeoutMs,
       });
       if (!stageRun.ok) {
         return await salvageFailedRunEnd(fail('DELIVERY_FAILED', stageRun.message), salvageEndCtx);
@@ -3417,7 +3443,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
               tree: stage.tree,
               branch: workItemBranch,
             });
-            const landLimitMs = DELIVERY_STEP_TIMEOUT_SECONDS * 1000;
+            const landLimitMs = deliveryStepTimeoutMs;
             const landExec = await execBash({ scriptContent: landScript.scriptContent, timeoutMs: landLimitMs });
             if (!landExec.ok) return await salvageFailedRunEnd(landExec, salvageEndCtx);
             if (landExec.data.exitCode !== 0) {
@@ -3481,6 +3507,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
           baseSha: admission.data.baseSha,
           attrSha: admission.data.attrSha,
           tree: stage.tree,
+          deliveryStepTimeoutMs,
         });
         if (!quarantine.ok) return await salvageFailedRunEnd(quarantine, salvageEndCtx);
         if (verdict.kind === 'gitlink') {
@@ -3508,7 +3535,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
           tree: stage.tree,
           branch: workItemBranch,
         });
-        const landLimitMs = DELIVERY_STEP_TIMEOUT_SECONDS * 1000;
+        const landLimitMs = deliveryStepTimeoutMs;
         const landExec = await execBash({
           scriptContent: landScript.scriptContent,
           timeoutMs: landLimitMs,
@@ -3571,6 +3598,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
         baseSha: admission.data.baseSha,
         attrSha: admission.data.attrSha,
         writeScope: [],
+        stepTimeoutMs: deliveryStepTimeoutMs,
       });
       if (advisoryStage.ok) {
         const mutatedFiles = [...advisoryStage.stage.changedFiles, ...advisoryStage.stage.ignoredFiles];

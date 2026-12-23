@@ -267,9 +267,14 @@ describe('kb-dispatch MCP instructions', () => {
     expect(docsText.indexOf(HEADLESS_WATCH.replace(/\s+/g, ' '))).toBeGreaterThan(docsText.indexOf(backgroundSentence));
   });
 
-  // Why: the watch's headroom no longer bounds a delivery step at ~370s worst case; a delivery step may run up to its own 900s limit, so the reference must say so and drop the stale number.
-  it('says a delivery step may run up to its own 900s limit, not the stale 370s worst case', () => {
-    expect(REFERENCE).toContain('a delivery step may run up to its own 900s limit');
+  // Why: the delivery-step limit is now a repo setting (delivery_step_timeout_seconds in
+  // wiki/.dispatch/limits.json, 900s by default), not a hardcoded "its own 900s limit" — the
+  // reference must name the setting, not just the number, so the reference stays accurate once a
+  // repo raises it.
+  it('says a delivery step may run up to its limit (delivery_step_timeout_seconds, 900s by default), not the stale 370s worst case', () => {
+    expect(REFERENCE).toContain(
+      'a delivery step may run up to its limit (`delivery_step_timeout_seconds` in `wiki/.dispatch/limits.json`, 900s by default)',
+    );
     expect(REFERENCE).not.toContain('about 370s');
   });
 

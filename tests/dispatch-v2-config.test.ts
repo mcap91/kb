@@ -1252,6 +1252,70 @@ describe('repo-config.ts — wiki/.dispatch/ table loaders', () => {
       expect(result.message).toContain('max_resumes_per_slice');
     });
 
+    it('resolves delivery_step_timeout_seconds to 900 when the key is absent', async () => {
+      await writeDispatchConfig(dir, 'limits.json', JSON.stringify({ schema_version: 1, max_worker_timeout_seconds: 3600 }));
+
+      const result = await loadLimitsConfig(dir);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.data.deliveryStepTimeoutSeconds).toBeUndefined();
+    });
+
+    it('leaves deliveryStepTimeoutSeconds undefined when limits.json is absent', async () => {
+      const result = await loadLimitsConfig(dir);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.data.deliveryStepTimeoutSeconds).toBeUndefined();
+    });
+
+    it('loads delivery_step_timeout_seconds alongside max_worker_timeout_seconds, with no unknown-key warning', async () => {
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        await writeDispatchConfig(
+          dir,
+          'limits.json',
+          JSON.stringify({ schema_version: 1, max_worker_timeout_seconds: 3600, delivery_step_timeout_seconds: 1 }),
+        );
+
+        const result = await loadLimitsConfig(dir);
+        expect(result.ok).toBe(true);
+        if (!result.ok) return;
+        expect(result.data).toEqual({ maxWorkerTimeoutSeconds: 3600, deliveryStepTimeoutSeconds: 1 });
+        expect(warnSpy).not.toHaveBeenCalled();
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
+
+    it.each([0, -5, 1.5, '900'])('refuses a delivery_step_timeout_seconds of %j, naming the file and the key', async (badValue) => {
+      await writeDispatchConfig(
+        dir,
+        'limits.json',
+        JSON.stringify({ schema_version: 1, max_worker_timeout_seconds: 3600, delivery_step_timeout_seconds: badValue }),
+      );
+
+      const result = await loadLimitsConfig(dir);
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('BAD_RECORD');
+      expect(result.message).toContain('limits.json');
+      expect(result.message).toContain('delivery_step_timeout_seconds');
+    });
+
+    it('refuses delivery_step_timeout_seconds with no max_worker_timeout_seconds, naming max_worker_timeout_seconds', async () => {
+      await writeDispatchConfig(
+        dir,
+        'limits.json',
+        JSON.stringify({ schema_version: 1, delivery_step_timeout_seconds: 60 }),
+      );
+
+      const result = await loadLimitsConfig(dir);
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('BAD_RECORD');
+      expect(result.message).toContain('max_worker_timeout_seconds');
+    });
+
     it('every JSON example in the scaffolded README\'s limits.json section loads through loadLimitsConfig', async () => {
       const init = await initDispatch({ dir });
       expect(init.ok).toBe(true);
