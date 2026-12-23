@@ -301,6 +301,13 @@ describe('kb-dispatch MCP instructions', () => {
       ...listMarkdown(docsDir, false),
     ];
 
+    // The exclusion covers exactly the headless seats' rules, so a new file of that name elsewhere is scanned.
+    const excluded = listMarkdown(agentsRoot, true)
+      .filter((file) => path.basename(file) === 'headless.md')
+      .map((file) => path.relative(repoRoot, file))
+      .sort();
+    expect(excluded).toEqual(['agents/orchestrator/references/headless.md', 'agents/planner/references/headless.md']);
+
     expect(files).toContain(path.join(repoRoot, 'agents/orchestrator/prompt.md'));
     expect(files).toContain(path.join(repoRoot, 'install/agents-md/dispatch.md'));
     expect(files).toContain(path.join(repoRoot, 'docs/mcp-tools.md'));

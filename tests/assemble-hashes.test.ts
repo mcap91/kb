@@ -7,7 +7,7 @@
 import { describe, it, expect } from 'vitest';
 import { createHash } from 'node:crypto';
 
-import { CASES, assembleCase } from './helpers/assemble-cases.js';
+import { CASES, assembleCase, handoff } from './helpers/assemble-cases.js';
 
 const HASHES: Record<string, string> = {
   'implement pi': 'd19bb3c2350b499f6e012671a32f610ebb35bc33d015feae4f07f753ac69f4a5',
@@ -30,4 +30,13 @@ describe('assembled worker prompts', () => {
       expect(sha).toBe(HASHES[c.name]);
     });
   }
+});
+
+// Why: a string replacement expands `$&` and `$'` in a ref name; the ref must reach the prompt as written.
+describe('the code_review base ref', () => {
+  it('reaches the prompt literally, even with replacement patterns in it', async () => {
+    const content = handoff('HO-9010', 'code_review').replace('base_ref: dispatch/WK-9001', () => "base_ref: \"dispatch/a$&b$'c\"");
+    const { text } = await assembleCase({ id: 'HO-9010', content, opts: {} });
+    expect(text).toContain("dispatch/a$&b$'c");
+  });
 });

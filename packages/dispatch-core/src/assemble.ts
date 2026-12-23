@@ -92,7 +92,7 @@ async function loadModeParts(handoff: Handoff, opts: AssembleOpts, read: ReadAge
   const introLine = prompt.data.slice(0, split);
   let framing = prompt.data.slice(split + 2);
 
-  if (handoff.mode === 'code_review') framing = framing.replaceAll('{{base_ref}}', `${handoff.base_ref}`);
+  if (handoff.mode === 'code_review') framing = framing.replaceAll('{{base_ref}}', () => `${handoff.base_ref}`);
 
   // The line that closes the framing of a mode: the stop line, or for the redteam the bwrap refusal.
   const closing = await read('_shared', handoff.mode === 'redteam' ? 'bwrap-refusal.md' : 'stop-line.md');
