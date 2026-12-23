@@ -31,6 +31,7 @@ import {
   evidenceUnmetRefusal,
   readValidationEvidence,
   runHostValidation,
+  type EvidenceUnmetGate,
 } from '../packages/dispatch-core/src/host-validation.js';
 import { mergeDelivery, type MergeOverride } from '../packages/dispatch-core/src/merge-delivery.js';
 import { runDispatch } from '../packages/dispatch-core/src/pipeline.js';
@@ -243,7 +244,7 @@ describe('checkAcceptanceEvidenceGate', () => {
 
 describe('evidenceUnmetRefusal', () => {
   it('case (a) names the entry and the resume next step', () => {
-    const gate = {
+    const gate: EvidenceUnmetGate = {
       entries: [{ path: 'a.test.ts', name: 'n', handoffs: ['HO-0001'], in_tree: true, result: 'failing' }],
       reportUnreadable: false,
     };
@@ -257,7 +258,7 @@ describe('evidenceUnmetRefusal', () => {
   });
 
   it('case (b) names the operator instead of a resume', () => {
-    const gate = {
+    const gate: EvidenceUnmetGate = {
       entries: [{ path: 'a.test.ts', name: 'n', handoffs: ['HO-0001'], in_tree: false, result: 'not_checked' }],
       reportUnreadable: true,
     };
