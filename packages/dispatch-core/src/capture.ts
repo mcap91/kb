@@ -796,12 +796,10 @@ export interface CaptureOpts {
    */
   claudeReportedModels?: string[];
   /**
-   * The implement worker's framing file (`assemble.ts`'s `assemblePrompt`
-   * result's own `agentFile`) — set only for `implement` runs; absent for
-   * every other mode, which then render neither `agent_file` nor
-   * `agent_file_sha256` in the frontmatter below.
+   * Every agent file the prompt was built from (`assemblePrompt`'s `agentFiles`), sorted by
+   * path: rendered as one `agent_files` frontmatter line, `<path>@<sha256>` each.
    */
-  agentFile?: { path: string; sha256: string };
+  agentFiles?: Array<{ path: string; sha256: string }>;
   /**
    * Lowercase hex SHA-256 of this run's `worker-output.log` bytes
    * (`computeTranscriptSha256`), computed after the worker has exited so
@@ -1294,7 +1292,7 @@ const EMPTY_USAGE: WorkerUsageDetail = {
  * Lowercase hex SHA-256 of a run folder's `worker-output.log` bytes (every
  * family's own transcript file, docs/run_metrics.md), or `null` when that
  * file does not exist. Never throws — `createHash` from `node:crypto`, the
- * same as `agent-files.ts`'s `agent_file_sha256`.
+ * same as the hashes of the agent files.
  */
 export function computeTranscriptSha256(runDir: string): string | null {
   try {
@@ -1342,9 +1340,8 @@ export async function writeResponseDoc(opts: CaptureOpts): Promise<DispatchResul
     ...(opts.startedAt ? [`started_at: ${opts.startedAt}`] : []),
     `completed_at: ${new Date().toISOString()}`,
   ];
-  if (opts.agentFile) {
-    frontmatterLines.push(`agent_file: ${opts.agentFile.path}`);
-    frontmatterLines.push(`agent_file_sha256: ${opts.agentFile.sha256}`);
+  if (opts.agentFiles && opts.agentFiles.length > 0) {
+    frontmatterLines.push(`agent_files: [${opts.agentFiles.map((f) => JSON.stringify(`${f.path}@${f.sha256}`)).join(', ')}]`);
   }
   if (opts.transcriptSha256) {
     frontmatterLines.push(`transcript_sha256: ${opts.transcriptSha256}`);

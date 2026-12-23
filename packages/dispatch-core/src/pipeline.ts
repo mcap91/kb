@@ -3497,7 +3497,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       credentialsGranted: credResult.data.granted,
       webGranted: handoff.web,
       recoveryEvidence,
-      agentFile: assembled.data.agentFile,
+      agentFiles: assembled.data.agentFiles,
       // Resolved-value provenance (S3 ruling 8): the real endpoint the tunnel
       // forwarder was configured to reach (resolvedTargetUrl === model.baseUrl
       // post-D3/D6 — there is no more WIN_HOST template to resolve).

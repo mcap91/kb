@@ -26,8 +26,6 @@ export interface AssembledPrompt {
   text: string;
   /** Rough char/4 estimate — not a tokenizer call (spec §7.13 context-budget gate is Wave 3). */
   tokenEstimate: number;
-  /** The implement worker's framing file, set in the implement mode only. */
-  agentFile?: { path: string; sha256: string };
   /** Every agent file the prompt was built from, once each, sorted by path. */
   agentFiles: Array<{ path: string; sha256: string }>;
 }
@@ -294,6 +292,5 @@ export async function assemblePrompt(
 
   const text = sections.join('\n\n');
   const agentFiles = [...used.values()].sort((x, y) => (x.path < y.path ? -1 : x.path > y.path ? 1 : 0));
-  const agentFile = handoff.mode === 'implement' ? used.get('agents/implement/prompt.md') : undefined;
-  return ok({ text, tokenEstimate: Math.ceil(text.length / 4), agentFile, agentFiles });
+  return ok({ text, tokenEstimate: Math.ceil(text.length / 4), agentFiles });
 }

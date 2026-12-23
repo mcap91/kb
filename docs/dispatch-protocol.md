@@ -1077,12 +1077,16 @@ finding id and position, never the value.
 A response doc written before this change carries none of these three fields — consumers must refuse
 loudly on that absence rather than falling back to parsing the markdown body.
 
-An `implement` run's response doc frontmatter also stamps which agent framing file the run used
-(`assemble.ts`'s `assemblePrompt`, loading `agents/implement/prompt.md` via
-`agent-files.ts`'s `loadAgentFile`) — absent for every other mode:
+Every run's response doc frontmatter also stamps which agent files the run's prompt was built from
+(`assemble.ts`'s `assemblePrompt`, loading each through `agent-files.ts`'s `loadAgentFile`): the worker's
+own `agents/<mode>/prompt.md`, the files it shares under `agents/_shared/`, and for an implement run its
+response files. One line, in the form `changed_files` uses:
 
-- `agent_file` — the framing file's path, relative to kb's own root (`agents/implement/prompt.md`).
-- `agent_file_sha256` — the hex SHA-256 of that file's raw bytes at run time.
+- `agent_files` — `["<path>@<sha256>", ...]`, sorted by path, each path relative to kb's own root and each
+  hash the hex SHA-256 of that file's raw bytes at run time.
+
+Every sentence of a worker's own prose is one of these files; the assembler joins them in a fixed order and
+fills only the role and the base ref.
 
 A run's `worker-output.log` is its transcript: Codex (`--json`) and Pi (`--mode json`) write their event
 streams there, and a Claude worker runs with `--output-format stream-json --verbose`, so its log holds

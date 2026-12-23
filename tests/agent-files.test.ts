@@ -67,7 +67,7 @@ Build the widget renderer described in the design doc.
 `;
 
 describe('assemblePrompt — the implement framing file', () => {
-  it("sets assemblePrompt's agentFile to prompt.md's path and sha256, implement mode only", async () => {
+  it("lists prompt.md's path and sha256 among assemblePrompt's agentFiles", async () => {
     const repoRoot = await trackedTempDir('kb-golden-agentfile-');
     await mkdir(path.join(repoRoot, 'wiki', 'handoffs'), { recursive: true });
     await writeFile(path.join(repoRoot, 'wiki', 'handoffs', 'HO-GOLDEN-PI.md'), PI_HO, 'utf8');
@@ -78,7 +78,7 @@ describe('assemblePrompt — the implement framing file', () => {
 
     const raw = await readFile(PROMPT_MD_ABS);
     const expectedSha = createHash('sha256').update(raw).digest('hex');
-    expect(result.data.agentFile).toEqual({ path: PROMPT_MD_REL, sha256: expectedSha });
+    expect(result.data.agentFiles).toContainEqual({ path: PROMPT_MD_REL, sha256: expectedSha });
   });
 });
 
