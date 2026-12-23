@@ -52,7 +52,7 @@ const WIKI_DIRS = ['wiki/areas', 'wiki/decisions', 'wiki/initiatives', 'wiki/iss
 const PLANNING_FILES = [
   '.agents/skills/planner/SKILL.md',
   '.agents/skills/resolve/SKILL.md',
-  '.claude/commands/planner.md',
+  '.claude/skills/planner/SKILL.md',
   '.claude/skills/resolve/SKILL.md',
   'docs/engineering_guidelines.md',
   'docs/run_metrics.md',
@@ -63,16 +63,16 @@ const PLANNING_FILES = [
 const DISPATCH_FILES = [
   '.agents/skills/orchestrator/SKILL.md',
   '.agents/skills/overseer/SKILL.md',
-  '.claude/commands/orchestrator.md',
-  '.claude/commands/overseer.md',
+  '.claude/skills/orchestrator/SKILL.md',
+  '.claude/skills/overseer/SKILL.md',
   'docs/parallel_tests.md',
   'wiki/templates/handoff.md',
 ];
-/** Each role's repo copies, both byte-identical to agents/<role>/prompt.md (row 14). */
+/** Each seat's repo copies, both byte-identical to agents/<role>/prompt.md (row 14). */
 const ROLE_COPIES: Record<string, string[]> = {
-  planner: ['.claude/commands/planner.md', '.agents/skills/planner/SKILL.md'],
-  orchestrator: ['.claude/commands/orchestrator.md', '.agents/skills/orchestrator/SKILL.md'],
-  overseer: ['.claude/commands/overseer.md', '.agents/skills/overseer/SKILL.md'],
+  planner: ['.claude/skills/planner/SKILL.md', '.agents/skills/planner/SKILL.md'],
+  orchestrator: ['.claude/skills/orchestrator/SKILL.md', '.agents/skills/orchestrator/SKILL.md'],
+  overseer: ['.claude/skills/overseer/SKILL.md', '.agents/skills/overseer/SKILL.md'],
 };
 
 type Snapshot = Map<string, string>;
@@ -329,10 +329,10 @@ describe('install layers over the whole repo tree (WK-0261)', () => {
       expect(keys, skill).toContain('description');
     }
 
-    const planner = path.join(tmp.dir, '.claude', 'commands', 'planner.md');
+    const planner = path.join(tmp.dir, '.claude', 'skills', 'planner', 'SKILL.md');
     fs.appendFileSync(planner, '\nLocal edit.\n');
     const result = await syncOk(tmp.dir);
-    expect(result.synced).toContain('.claude/commands/planner.md');
+    expect(result.synced).toContain('.claude/skills/planner/SKILL.md');
     expect(fs.readFileSync(planner).equals(fs.readFileSync(path.join(KB_ROOT, 'agents/planner/prompt.md')))).toBe(true);
   });
 

@@ -89,9 +89,9 @@ the repo's own `AGENTS.md`/`CLAUDE.md` content. kb never reads or writes that te
 - creates missing wiki directories of the active layers (`wiki/handoffs/` only with dispatch)
 - syncs the record templates of the active layers, and removes unedited kb templates of inactive
   layers (see "Migrating to install layers" above)
-- with the planning layer active, copies every shipped skill folder `agents/<name>/` (`prompt.md` as `SKILL.md`) into
-  `.claude/skills/<name>/` and `.agents/skills/<name>/`, whole-file overwrite (same pattern as record
-  templates — see "Skill Delivery" below)
+- with the planning layer active, renders every shipped agent `agents/<name>/` (`prompt.md` as `SKILL.md`, with its
+  `references/`) into `.claude/skills/<name>/` and `.agents/skills/<name>/`, whole-file overwrite (same pattern as record
+  templates — see "Agent Delivery" below)
 - with the planning layer active, writes kb's block of `docs/engineering_guidelines.md` and leaves the
   rest of the file alone; an unmarked copy that differs from kb's text, or a file with unmatched markers,
   is left unchanged and reported as a warning
@@ -151,17 +151,30 @@ repo table — `backends.json` keeps only the `api_key_env` name, and `profiles.
 an array of variable names. A table that still carries a path refuses `BAD_RECORD` at load, naming the
 file and the field.
 
-## Role Delivery (`.claude/commands/`, `.agents/skills/`)
+## Agent Delivery (`.claude/skills/`, `.agents/skills/`)
 
-`agents/<role>/prompt.md` is the canonical text of the planner, orchestrator, and overseer roles. `sync-contract`
-copies each role the repo's layers ship into two repo paths, byte-identical to the source:
-`.claude/commands/<role>.md` (Claude Code runs it as `/<role>`) and `.agents/skills/<role>/SKILL.md`
-(Codex runs it as `$<role>`). The planning layer ships `planner`; the dispatch layer adds
-`orchestrator` and `overseer`. Sync restores a hand-edited copy and removes the copies of a layer you
-turn off. Commit the copies so your team gets them too.
+Every agent kb ships is one folder under `agents/` in the kb checkout: `agents/<name>/prompt.md`, and any
+files under `agents/<name>/references/`. `sync-contract` renders each shipped agent into two skill folders
+of the consuming repo, byte-identical to the source: `prompt.md` as `SKILL.md`, and each reference at its
+own relative path. Claude Code reads `.claude/skills/<name>/` (`/<name>`) and Codex reads
+`.agents/skills/<name>/` (`$<name>`). The planning layer ships `planner` and `resolve`; the dispatch layer
+adds `orchestrator` and `overseer`. Which agents ship, and with which layer, is `agentLayers` in
+`contract/manifest.json`. The workers (implement, code review, redteam, research, explore-code) never
+ship: dispatch reads them from kb's own checkout.
 
-**Removed: `install-roles`.** Roles no longer install user-global (WK-0261). Remove old user-global
-copies once, so they do not shadow the repo copies:
+`bootstrap` writes the folders once (write-if-absent, like record templates on first-time adoption);
+`sync-contract` overwrites them on drift on every run, and removes them when their layer is off (an
+edited copy stays, with a warning). Both copies are managed by kb and should be committed, the same as
+`wiki/templates/`. Delivery never depends on `--no-agent-instructions`.
+
+**Older kb versions wrote each seat as a Claude command**, `.claude/commands/<seat>.md`. The first sync
+after this change removes that file for `planner`, `orchestrator` and `overseer` where the seat's layer is
+active, when its frontmatter `name` is the seat's name (whatever its body), and lists it under `Removed:`.
+A file there without that `name` line stays. The removal is by name, so a hand-written command file that
+carries a seat's name goes too; this rule is marked for removal once every repository has synced.
+
+**Removed: `install-roles`.** Agents no longer install user-global. Remove old user-global copies once, so
+they do not shadow the repo copies:
 
 ```bash
 rm -f ~/.claude/commands/{planner,orchestrator,overseer}.md
@@ -170,30 +183,15 @@ rm -f ~/.codex/prompts/{planner,orchestrator,overseer}.md
 
 Codex no longer reads `~/.codex/prompts/` at all, so those copies are dead files.
 
-## Skill Delivery (`.claude/skills/`, `.agents/skills/`)
+There is no user-global agent install. `sync-contract` warns (and changes nothing under `$HOME`) when a
+user-global copy exists for an agent this repo ships: `~/.claude/skills/<name>` or
+`~/.claude/commands/<name>.md` shadows the repo copy in Claude, and `~/.agents/skills/<name>` duplicates
+it in Codex. Remedy: remove it. Claude resolves a same-name duplicate "Enterprise over personal, and
+personal over project", so a stale personal copy silently hides the fresh repo copy; Codex shows both in
+its skill selectors instead of merging them.
 
-Every shipped skill folder `agents/<name>/` (e.g. `resolve`; its `prompt.md` lands as `SKILL.md`) ships into the consuming repo at two
-target paths — Claude Code reads `.claude/skills/<name>/` and Codex reads `.agents/skills/<name>/`.
-Skills ship with the planning layer only ([install-planning.md](./install-planning.md)).
-`bootstrap` writes them once (write-if-absent, like record templates on first-time adoption);
-`sync-contract` overwrites them on drift on every run, byte-identical to the `agents/<name>/`
-source, and removes them when the planning layer is off. Both repo copies are managed by kb and should
-be committed, the same as `wiki/templates/` — commit them so your team gets them too. Delivery never
-depends on `--no-agent-instructions`.
-
-There is no user-global skill or role install. `sync-contract` warns (and changes nothing under
-`$HOME`) in two cases:
-
-- a user-global role copy (`~/.claude/commands/<role>.md` or `~/.agents/skills/<role>`) exists for a
-  role this repo ships: it shadows (Claude) or duplicates (Codex) the repo copy — remedy: remove it.
-- a user-global skill of the same name exists (`~/.claude/skills/<name>` or
-  `~/.agents/skills/<name>`): it shadows (Claude) or duplicates (Codex) the repo copy — remedy:
-  remove it. Claude resolves a same-name duplicate "Enterprise over personal, and personal over
-  project", so a stale personal copy silently hides the fresh repo copy; Codex shows both in its
-  skill selectors instead of merging them.
-
-Both warnings print under a `Warnings: <n>` count line in the CLI output; they never change the
-command's exit code.
+The warning prints under a `Warnings: <n>` count line in the CLI output; it never changes the command's
+exit code.
 
 ## Migrating off the removed start calls
 

@@ -270,7 +270,7 @@ function ensureIdState(
  * - Writes wiki/.wiki-contract.json and wiki/.id-state.json
  * - Copies bootstrap surfaces (schema.md, conventions.md, index.md) only if absent
  * - Copies record templates (including handoff.md)
- * - Copies skill files (agents/<name>/) into .claude/skills/<name>/ and
+ * - Copies each shipped agent (agents/<name>/prompt.md as SKILL.md, and its references/) into .claude/skills/<name>/ and
  *   .agents/skills/<name>/, only if absent
  * - Preserves existing docs/, AGENTS.md, CLAUDE.md
  * - Supports --dry-run

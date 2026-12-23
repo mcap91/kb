@@ -21,11 +21,11 @@ vi.mock('node:fs', async (importOriginal) => {
   };
 });
 
-import { getSkillSources } from '../packages/wiki-core/src/contract.js';
+import { getAgentSources } from '../packages/wiki-core/src/contract.js';
 
-describe('getSkillSources — missing agents/ directory', () => {
+describe('getAgentSources — missing agents/ directory', () => {
   it('returns ok([]), not a CONTRACT_NOT_FOUND error, when agents/ does not exist', () => {
-    const result = getSkillSources();
+    const result = getAgentSources();
     expect(result.ok).toBe(true);
     if (result.ok) {
       expect(result.data).toEqual([]);

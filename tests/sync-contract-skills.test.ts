@@ -14,7 +14,7 @@ import * as path from 'node:path';
 import { bootstrap } from '../packages/wiki-core/src/bootstrap.js';
 import { sync } from '../packages/wiki-core/src/sync.js';
 import { initPlanning } from '../packages/wiki-core/src/init-planning.js';
-import { getSkillSources, getAgentInstructionsSections } from '../packages/wiki-core/src/contract.js';
+import { getAgentSources, getAgentInstructionsSections } from '../packages/wiki-core/src/contract.js';
 import { assembleBlockBody } from '../packages/wiki-core/src/agent-instructions.js';
 import type { SyncResult } from '../packages/wiki-core/src/types.js';
 import { createTmpDir, createPlanningRepo, type TmpRepo } from './helpers/tmp-repo.js';
@@ -84,14 +84,14 @@ afterEach(() => {
   }
 });
 
-describe('getSkillSources (contract.ts)', () => {
+describe('getAgentSources (contract.ts)', () => {
   it('lists every file under each shipped agents/<name>/ skill folder, recursively, with prompt.md as SKILL.md', () => {
-    const result = getSkillSources();
+    const result = getAgentSources();
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     // Exactly one file under resolve/ today (SKILL.md) — confirms the recursive
     // walk returns relPath relative to the skill folder, not an absolute path.
-    const resolveFiles = result.data.filter(f => f.skill === 'resolve');
+    const resolveFiles = result.data.filter(f => f.agent === 'resolve');
     expect(resolveFiles.map(f => f.relPath)).toEqual(['SKILL.md']);
   });
 });
@@ -220,7 +220,7 @@ describe('sync-contract: warn-only user-global checks', () => {
   // CHANGED (WK-0261 s6, row 9 / AC 8): install-roles is retired and roles ship as repo
   // copies, so a user-global copy is no longer "stale, reinstall it" but a shadow of the
   // repo copy (Claude resolves personal over project): the warning says remove it.
-  it('warns with the exact shadow string when a user-global copy exists for a role the repo ships', async () => {
+  it('warns with the exact shadow string when a user-global command exists for an agent the repo ships', async () => {
     tmp = await createPlanningRepo();
     home = makeTempHome();
 
@@ -233,7 +233,7 @@ describe('sync-contract: warn-only user-global checks', () => {
     if (!result.ok) return;
 
     expect(result.data.warnings).toContain(
-      `user-global role ${stalePath} shadows the repo copy .claude/commands/planner.md; remove it`,
+      `user-global command ${stalePath} shadows the repo copy .claude/skills/planner; remove it`,
     );
   });
 
@@ -369,7 +369,7 @@ describe('cmdSyncContract CLI output', () => {
 
     expect(stdout).toContain('Warnings: 1');
     expect(stdout).toContain(
-      `  ! warning: user-global role ${stalePath} shadows the repo copy .claude/commands/planner.md; remove it`,
+      `  ! warning: user-global command ${stalePath} shadows the repo copy .claude/skills/planner; remove it`,
     );
   });
 
@@ -470,7 +470,7 @@ describe('E2E smoke: sample-repo fixture through bootstrap + sync-contract', () 
     // Exactly the two expected warnings: one role-drift (planner), one skill-shadow (claude resolve).
     expect(firstSync.data.warnings).toHaveLength(2);
     expect(firstSync.data.warnings).toContain(
-      `user-global role ${stalePlannerPath} shadows the repo copy .claude/commands/planner.md; remove it`,
+      `user-global command ${stalePlannerPath} shadows the repo copy .claude/skills/planner; remove it`,
     );
     expect(firstSync.data.warnings).toContain(
       `user-global skill ${claudeSkillShadow} shadows the repo copy .claude/skills/resolve; remove it`,

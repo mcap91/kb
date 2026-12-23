@@ -185,23 +185,33 @@ export function agentsDir(): string {
   return path.join(findKbRoot(), 'agents');
 }
 
-/** Runtime directories that receive a managed copy of each shipped skill folder. */
-export const SKILL_RUNTIME_DIRS = ['.claude/skills', '.agents/skills'] as const;
+/** Runtime directories that receive a rendered skill folder for each shipped agent. */
+export const AGENT_RUNTIME_DIRS = ['.claude/skills', '.agents/skills'] as const;
 
-/** One file to deliver for one skill: its name, absolute source path, and path relative to the skill folder. */
-export interface SkillFile {
-  skill: string;
+/**
+ * Seats that earlier kb versions wrote as a Claude command, `.claude/commands/<name>.md`. They
+ * reach Claude as a skill folder now, so a sync removes the old command file where the seat's
+ * layer is active.
+ *
+ * shortcut: a retired seat command is removed by its frontmatter name, so a user's own file with
+ * a seat's name goes too, remove once every repository has synced after this change
+ */
+export const RETIRED_SEAT_COMMANDS = ['planner', 'orchestrator', 'overseer'] as const;
+
+/** One file to deliver for one agent: its name, absolute source path, and path relative to its rendered skill folder. */
+export interface AgentFile {
+  agent: string;
   srcPath: string;
   relPath: string;
 }
 
 /**
- * List every file of every agent folder `agents/<name>/` whose name is a key of
- * manifest `skillLayers`, recursively. `prompt.md` is delivered as `SKILL.md`; any
- * other file keeps its own relative path. A missing `agents/` directory is an empty
- * list, not an error.
+ * List the files of every shipped agent (a key of manifest `agentLayers`) that are delivered:
+ * `agents/<name>/prompt.md`, rendered as `SKILL.md`, and every file under
+ * `agents/<name>/references/`, at its own relative path. A missing `agents/` directory, or a
+ * shipped name with no folder, gives no files and no error.
  */
-export function getSkillSources(): Result<SkillFile[]> {
+export function getAgentSources(): Result<AgentFile[]> {
   const dir = agentsDir();
 
   if (!fs.existsSync(dir)) {
@@ -210,28 +220,27 @@ export function getSkillSources(): Result<SkillFile[]> {
 
   const manifestResult = loadManifest();
   if (!manifestResult.ok) return manifestResult;
-  const shipped = new Set(Object.keys(manifestResult.data.skillLayers));
 
   try {
-    const skillNames = fs
-      .readdirSync(dir)
-      .filter(name => shipped.has(name) && fs.statSync(path.join(dir, name)).isDirectory());
+    const files: AgentFile[] = [];
+    for (const agent of Object.keys(manifestResult.data.agentLayers)) {
+      const agentPath = path.join(dir, agent);
+      const promptPath = path.join(agentPath, 'prompt.md');
+      if (!fs.existsSync(promptPath)) continue;
+      files.push({ agent, srcPath: promptPath, relPath: 'SKILL.md' });
 
-    const files: SkillFile[] = [];
-    for (const skill of skillNames) {
-      const skillPath = path.join(dir, skill);
-      const entries = fs.readdirSync(skillPath, { recursive: true }) as string[];
-      for (const entry of entries) {
-        const abs = path.join(skillPath, entry);
+      const refsPath = path.join(agentPath, 'references');
+      if (!fs.existsSync(refsPath)) continue;
+      for (const entry of fs.readdirSync(refsPath, { recursive: true }) as string[]) {
+        const abs = path.join(refsPath, entry);
         if (fs.statSync(abs).isFile()) {
-          const rel = entry.replace(/\\/g, '/');
-          files.push({ skill, srcPath: abs, relPath: rel === 'prompt.md' ? 'SKILL.md' : rel });
+          files.push({ agent, srcPath: abs, relPath: `references/${entry.replace(/\\/g, '/')}` });
         }
       }
     }
 
-    files.sort((a, b) => (a.skill + '/' + a.relPath).localeCompare(b.skill + '/' + b.relPath));
-    debug(`skill sources: ${files.map(f => `${f.skill}/${f.relPath}`).join(', ')}`);
+    files.sort((a, b) => (a.agent + '/' + a.relPath).localeCompare(b.agent + '/' + b.relPath));
+    debug(`agent sources: ${files.map(f => `${f.agent}/${f.relPath}`).join(', ')}`);
     return ok(files);
   } catch (err) {
     return fail('CONTRACT_NOT_FOUND', `Failed to read agents directory: ${String(err)}`, err);
@@ -239,18 +248,18 @@ export function getSkillSources(): Result<SkillFile[]> {
 }
 
 // ---------------------------------------------------------------------------
-// Managed repo copies: skills and roles
+// Managed repo copies: agents and docs
 // ---------------------------------------------------------------------------
 
 /**
  * One kb-owned file copied byte-identical into a consuming repo, except a copy
  * with `managedBlock` set (see below), where kb owns only the marked block
  * inside the file. `kind` + `name` key the install layer (manifest
- * `skillLayers` / `roleLayers`). `folder` is the repo-relative folder the copy
+ * `agentLayers` / `docLayers`). `folder` is the repo-relative folder the copy
  * owns, pruned when empty after the delete pass.
  */
 export interface ManagedCopy {
-  kind: 'skill' | 'role' | 'doc';
+  kind: 'agent' | 'doc';
   name: string;
   srcPath: string;
   dest: string;
@@ -265,53 +274,37 @@ export interface ManagedCopy {
 
 /** The install layer that ships a managed copy; undefined means no layer ships it. */
 export function managedCopyLayer(manifest: WikiManifest, copy: ManagedCopy): ContractLayer | undefined {
-  if (copy.kind === 'skill') return manifest.skillLayers[copy.name];
   if (copy.kind === 'doc') return manifest.docLayers[copy.name];
-  return manifest.roleLayers[copy.name];
+  return manifest.agentLayers[copy.name];
 }
 
 /**
- * Every managed copy kb can write: each shipped skill folder `agents/<name>/`
- * into `.claude/skills/<name>/` and `.agents/skills/<name>/`, each shipped seat
- * `agents/<role>/prompt.md` into `.claude/commands/<role>.md` (Claude) and
- * `.agents/skills/<role>/SKILL.md` (Codex) — one source per role. It also
- * writes each `install/docs/<name>.md` named in manifest `docLayers` into
- * `docs/<name>.md`.
+ * Every managed copy kb can write: each shipped agent `agents/<name>/` rendered as one skill
+ * folder per harness, `.claude/skills/<name>/` (Claude) and `.agents/skills/<name>/` (Codex) —
+ * one source per agent, `prompt.md` as `SKILL.md` and its `references/` beside it. It also
+ * writes each `install/docs/<name>.md` named in manifest `docLayers` into `docs/<name>.md`.
  */
 /** Shipped docs where kb owns only the marked block and the repo owns the rest of the file. */
 const MANAGED_BLOCK_DOCS: ReadonlySet<string> = new Set(['engineering_guidelines', 'run_metrics']);
 
 export function getManagedCopies(): Result<ManagedCopy[]> {
-  const skillsResult = getSkillSources();
-  if (!skillsResult.ok) return skillsResult;
+  const agentsResult = getAgentSources();
+  if (!agentsResult.ok) return agentsResult;
 
   const manifestResult = loadManifest();
   if (!manifestResult.ok) return manifestResult;
 
   const copies: ManagedCopy[] = [];
-  for (const file of skillsResult.data) {
-    for (const runtimeDir of SKILL_RUNTIME_DIRS) {
+  for (const file of agentsResult.data) {
+    for (const runtimeDir of AGENT_RUNTIME_DIRS) {
       copies.push({
-        kind: 'skill',
-        name: file.skill,
+        kind: 'agent',
+        name: file.agent,
         srcPath: file.srcPath,
-        dest: `${runtimeDir}/${file.skill}/${file.relPath}`,
-        folder: `${runtimeDir}/${file.skill}`,
+        dest: `${runtimeDir}/${file.agent}/${file.relPath}`,
+        folder: `${runtimeDir}/${file.agent}`,
       });
     }
-  }
-
-  for (const role of Object.keys(manifestResult.data.roleLayers).sort()) {
-    const srcPath = path.join(agentsDir(), role, 'prompt.md');
-    if (!fs.existsSync(srcPath)) continue;
-    copies.push({ kind: 'role', name: role, srcPath, dest: `.claude/commands/${role}.md` });
-    copies.push({
-      kind: 'role',
-      name: role,
-      srcPath,
-      dest: `.agents/skills/${role}/SKILL.md`,
-      folder: `.agents/skills/${role}`,
-    });
   }
 
   for (const name of Object.keys(manifestResult.data.docLayers).sort()) {

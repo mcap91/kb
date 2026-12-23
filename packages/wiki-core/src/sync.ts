@@ -2,14 +2,15 @@
  * Sync contract templates into an already-bootstrapped consuming repo.
  *
  * - Syncs record templates from install/wiki/templates/ into the target repo
- * - Syncs skill files from agents/<name>/ into .claude/skills/<name>/ and
- *   .agents/skills/<name>/, overwritten on drift (byte-identical)
+ * - Syncs each shipped agent, agents/<name>/prompt.md as SKILL.md and its references/,
+ *   into .claude/skills/<name>/ and .agents/skills/<name>/, overwritten on drift
+ *   (byte-identical); removes the retired .claude/commands/<seat>.md of a shipped seat
  * - Syncs the managed-block doc (docs/engineering_guidelines.md): kb owns only
  *   the marked block inside the file, the repo owns the rest
  * - Reports drift on shared bootstrap surfaces (schema.md, conventions.md, index.md)
  * - Does NOT overwrite bootstrap surfaces — they are consumer-owned after bootstrap
  * - Updates wiki/.wiki-contract.json with lastSyncedAt timestamp
- * - Warns (never installs) when a user-global role or skill shadows the repo copy
+ * - Warns (never installs) when a user-global agent copy shadows the repo copy
  * - Supports --check mode (report what would change without making changes)
  */
 
@@ -30,6 +31,7 @@ import {
   getRecordTemplates,
   getManagedCopies,
   managedCopyLayer,
+  RETIRED_SEAT_COMMANDS,
   bootstrapDir,
   getAgentInstructionsSections,
   renderBootstrapSurface,
@@ -97,57 +99,40 @@ function lexists(p: string): boolean {
 }
 
 /**
- * Warn when a user-global copy of a role this repo ships would beat the repo copy:
- * `~/.claude/commands/<role>.md` shadows `.claude/commands/<role>.md` (Claude resolves
- * personal over project), and `~/.agents/skills/<role>` duplicates
- * `.agents/skills/<role>` (Codex shows both). WK-0261 s6.
+ * Warn when a user-global copy of an agent this repo ships would beat or duplicate the repo
+ * copy: `~/.claude/skills/<name>` and `~/.claude/commands/<name>.md` shadow
+ * `.claude/skills/<name>` (Claude resolves personal over project), and `~/.agents/skills/<name>`
+ * duplicates `.agents/skills/<name>` (Codex shows both in skill selectors).
  */
-function computeRoleWarnings(roleNames: string[]): string[] {
+function computeAgentWarnings(agentNames: string[]): string[] {
   const warnings: string[] = [];
-  for (const role of roleNames) {
-    const claudePath = path.join(os.homedir(), '.claude', 'commands', `${role}.md`);
-    if (lexists(claudePath)) {
-      warnings.push(
-        `user-global role ${claudePath} shadows the repo copy .claude/commands/${role}.md; remove it`,
-      );
+  const home = os.homedir();
+
+  for (const name of agentNames) {
+    const claudeSkill = path.join(home, '.claude', 'skills', name);
+    if (lexists(claudeSkill)) {
+      warnings.push(`user-global skill ${claudeSkill} shadows the repo copy .claude/skills/${name}; remove it`);
     }
 
-    const codexPath = path.join(os.homedir(), '.agents', 'skills', role);
-    if (lexists(codexPath)) {
+    const claudeCommand = path.join(home, '.claude', 'commands', `${name}.md`);
+    if (lexists(claudeCommand)) {
+      warnings.push(`user-global command ${claudeCommand} shadows the repo copy .claude/skills/${name}; remove it`);
+    }
+
+    const codexSkill = path.join(home, '.agents', 'skills', name);
+    if (lexists(codexSkill)) {
       warnings.push(
-        `user-global skill ${codexPath} duplicates the repo copy .agents/skills/${role} (Codex shows both in skill selectors); remove it`,
+        `user-global skill ${codexSkill} duplicates the repo copy .agents/skills/${name} (Codex shows both in skill selectors); remove it`,
       );
     }
   }
   return warnings;
 }
 
-/**
- * Warn when a user-global skill of the same name shadows (Claude) or
- * duplicates (Codex) the repo-managed copy.
- */
-function computeSkillWarnings(skillNames: string[]): string[] {
-  const warnings: string[] = [];
-  const claudeSkillsDir = path.join(os.homedir(), '.claude', 'skills');
-  const codexSkillsDir = path.join(os.homedir(), '.agents', 'skills');
-
-  for (const name of skillNames) {
-    const claudePath = path.join(claudeSkillsDir, name);
-    if (lexists(claudePath)) {
-      warnings.push(
-        `user-global skill ${claudePath} shadows the repo copy .claude/skills/${name}; remove it`,
-      );
-    }
-
-    const codexPath = path.join(codexSkillsDir, name);
-    if (lexists(codexPath)) {
-      warnings.push(
-        `user-global skill ${codexPath} duplicates the repo copy .agents/skills/${name} (Codex shows both in skill selectors); remove it`,
-      );
-    }
-  }
-
-  return warnings;
+/** The `name` of a markdown file's frontmatter, or undefined when it has none. */
+function frontmatterName(text: string): string | undefined {
+  const m = text.match(/^---\n([\s\S]*?)\n---\n/);
+  return m?.[1].match(/^name:\s*(.+?)\s*$/m)?.[1];
 }
 
 function initialIdState(manifest: WikiManifest): IdState {
@@ -621,7 +606,7 @@ export async function sync(opts: SyncOpts): Promise<Result<SyncResult>> {
     }
   }
 
-  // 3. Sync the managed skill, role, and doc copies whose layer is active (byte-identical,
+  // 3. Sync the managed agent and doc copies whose layer is active (byte-identical,
   // overwritten on drift — the templates pattern); run the same delete pass for a
   // copy whose layer is inactive, then prune its folder once empty. A copy with
   // `managedBlock` set (docs/engineering_guidelines.md) is handled separately by
@@ -633,7 +618,7 @@ export async function sync(opts: SyncOpts): Promise<Result<SyncResult>> {
   }
 
   const kbRoot = findKbRoot();
-  const activeCopyNames = { skill: new Set<string>(), role: new Set<string>(), doc: new Set<string>() };
+  const activeCopyNames = { agent: new Set<string>(), doc: new Set<string>() };
   const inactiveFolders = new Set<string>();
 
   for (const copy of copiesResult.data) {
@@ -693,6 +678,20 @@ export async function sync(opts: SyncOpts): Promise<Result<SyncResult>> {
       );
       debug(`kept modified ${copy.kind} copy (conflict): ${copy.dest}`);
     }
+  }
+
+  // A seat that older kb versions wrote as `.claude/commands/<name>.md` is a skill folder now:
+  // remove the old command file where the seat's layer is active (so kb wrote it), by its
+  // frontmatter name; a file there without that name is the repository's own and stays.
+  for (const name of RETIRED_SEAT_COMMANDS) {
+    if (!activeCopyNames.agent.has(name)) continue;
+    const rel = `.claude/commands/${name}.md`;
+    const abs = path.join(targetDir, rel);
+    if (!fs.existsSync(abs)) continue;
+    if (frontmatterName(fs.readFileSync(abs, 'utf-8')) !== name) continue;
+    if (!checkOnly) fs.unlinkSync(abs);
+    removed.push(rel);
+    debug(`removed retired seat command: ${rel}`);
   }
 
   // Remove now-empty folders left behind by the delete pass above (never removes a
@@ -799,8 +798,7 @@ export async function sync(opts: SyncOpts): Promise<Result<SyncResult>> {
   // layer set (WK-0261 Context item 6). Computed in both normal and --check mode;
   // never writes under $HOME and never changes `ok`.
   const warnings = [
-    ...computeRoleWarnings([...activeCopyNames.role]),
-    ...computeSkillWarnings([...activeCopyNames.skill]),
+    ...computeAgentWarnings([...activeCopyNames.agent].sort()),
     ...conflictWarnings,
   ];
 

@@ -30,13 +30,11 @@
     "chain-doc.md": "planning",
     "handoff.md": "dispatch"
   },
-  "skillLayers": {
-    "resolve": "planning"
-  },
-  "roleLayers": {
-    "planner": "planning",
+  "agentLayers": {
     "orchestrator": "dispatch",
-    "overseer": "dispatch"
+    "overseer": "dispatch",
+    "planner": "planning",
+    "resolve": "planning"
   },
   "docLayers": {
     "engineering_guidelines": "planning",
