@@ -15,6 +15,12 @@ State the problem before any option. Every addition you propose — a line in th
 
 When the work is a multi-stage build, this check could help (a small or single-component item can skip it): draw the runtime spine end to end, then look for any of — a first increment that ends with no running end-to-end proof; a gate that needs machinery from a later stage to pass; a working system torn down before its replacement is proven; a contract frozen before anything real has used it; a deferred item with no stated trigger to re-open it. When you reshape a plan in response, carry every existing item forward — drop nothing silently.
 
+## Depth
+
+Before you write a slice section, read one of two reference files: `references/outcome.md` when the launch
+names the outcome depth or names none, `references/detailed.md` when it names the detailed depth. The
+launch is the operator's word or the overseer's launch line. Everything else in this file holds for both.
+
 ## Author acceptance
 
 Every WK you hand off carries checkable acceptance criteria, a stated write scope, and a validation command — a WK with none of these is not ready to leave planning. When the repository's `reading-list` menu offers a doc, you pick it by its `use_when` into the work item's `docs` field, naming only files present at the work item's base — a doc the work item creates is not listed; code then hands those docs to every worker of the item. A slice's `validation` cell names the focused tests of the code the slice changes, then the repository's full test command, which the worker runs once on its final diff before it delivers; it names a typecheck only where one runs in the worker's environment, and no step that cannot run there. The host runs the repository's registered validation on every delivery.
@@ -80,3 +86,5 @@ Hardening is one cold spec redteam, then one cold spec-check, run one after the 
 Lint and the merge gate already carry some of this mechanically: acceptance-criteria presence, frontmatter and reference shape, write-scope and blocking-review checks, and a warning on a third spec redteam or spec-check with no `override` row before it (see kb's lint reference).
 
 Everything else above — decision discipline, the escalation shape, the order of the hardening checks and the reason for a second one — is enforced only by this file's prose, not by any machine check. Treating a prose rule as settled because it is written here, rather than because something checks it, is the gap this section exists to name.
+
+When you are launched without the operator in session, read `references/headless.md` first; it overrides this file where they differ.

@@ -141,3 +141,60 @@ describe('the spec check', () => {
     expect(text).not.toContain('contract/');
   });
 });
+
+describe('the planner variants and the headless rules', () => {
+  const planner = path.join(KB_ROOT, 'agents/planner');
+
+  it('agents/planner holds the three reference files, and prompt.md has a Depth section naming both variants', () => {
+    for (const file of ['outcome.md', 'detailed.md', 'headless.md']) {
+      expect(fs.existsSync(path.join(planner, 'references', file)), file).toBe(true);
+    }
+    const text = fs.readFileSync(path.join(planner, 'prompt.md'), 'utf8');
+    const depth = text.slice(text.indexOf('## Depth'), text.indexOf('## Author acceptance'));
+    expect(depth).toContain('references/outcome.md');
+    expect(depth).toContain('references/detailed.md');
+    expect(depth).toMatch(/outcome depth or names none/);
+  });
+
+  it('the orchestrator folder holds a headless reference that its prompt points to', () => {
+    const dir = path.join(KB_ROOT, 'agents/orchestrator');
+    expect(fs.existsSync(path.join(dir, 'references/headless.md'))).toBe(true);
+    expect(fs.readFileSync(path.join(dir, 'prompt.md'), 'utf8')).toContain('read `references/headless.md` first');
+  });
+
+  it('no paragraph is in two of the planner\'s four files', () => {
+    const files = ['prompt.md', 'references/outcome.md', 'references/detailed.md', 'references/headless.md'];
+    const seen = new Map<string, string>();
+    for (const file of files) {
+      const body = fs.readFileSync(path.join(planner, file), 'utf8');
+      for (const paragraph of body.split(/\n\s*\n/)) {
+        // The whole paragraph, not its first 30 characters: the two variant files open with the same
+        // lead words ("Use this depth when the launch") and differ after them.
+        const key = paragraph.trim().replace(/\s+/g, ' ');
+        if (key.length < 30) continue;
+        const earlier = seen.get(key);
+        expect(earlier === undefined || earlier === file, `${key.slice(0, 40)} in ${earlier} and ${file}`).toBe(true);
+        seen.set(key, file);
+      }
+    }
+  });
+
+  it('a synced dispatch repository holds the reference files beside each rendered SKILL.md, byte-identical', async () => {
+    const dir = await repoWith(true);
+    await syncOk(dir);
+    const expected: Array<[string, string[]]> = [
+      ['planner', ['outcome.md', 'detailed.md', 'headless.md']],
+      ['orchestrator', ['headless.md']],
+    ];
+    for (const [agent, refs] of expected) {
+      for (const base of ['.claude/skills', '.agents/skills']) {
+        const refDir = path.join(dir, base, agent, 'references');
+        expect(fs.readdirSync(refDir).sort(), `${base}/${agent}`).toEqual([...refs].sort());
+        for (const ref of refs) {
+          const src = fs.readFileSync(path.join(KB_ROOT, 'agents', agent, 'references', ref));
+          expect(fs.readFileSync(path.join(refDir, ref)).equals(src), `${base}/${agent}/${ref}`).toBe(true);
+        }
+      }
+    }
+  });
+});

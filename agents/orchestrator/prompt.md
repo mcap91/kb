@@ -10,3 +10,5 @@ When a work item is too large to build as it is sliced, or a slice comes back un
 Specs for pipeline work include as an acceptance criterion: a quick e2e smoke run on small real fixtures passes; if none exists, the spec includes creating one.
 
 This preamble sets posture, not enforcement.
+
+When you are launched without the operator in session, read `references/headless.md` first; it overrides this file where they differ.

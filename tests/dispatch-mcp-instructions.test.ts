@@ -293,7 +293,8 @@ describe('kb-dispatch MCP instructions', () => {
     }
 
     const files: string[] = [
-      ...listMarkdown(agentsRoot, true),
+      // A headless seat's rules are the one place that gets the foreground form.
+      ...listMarkdown(agentsRoot, true).filter((file) => path.basename(file) !== 'headless.md'),
       ...listMarkdown(agentInstructionsDir, false),
       path.join(repoRoot, 'AGENTS.md'),
       path.join(repoRoot, 'CLAUDE.md'),

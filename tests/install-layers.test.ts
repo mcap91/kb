@@ -51,9 +51,15 @@ const WIKI_TEMPLATES = ['area.md', 'decision.md', 'initiative.md', 'issue.md', '
 const WIKI_DIRS = ['wiki/areas', 'wiki/decisions', 'wiki/initiatives', 'wiki/issues', 'wiki/sources'];
 const PLANNING_FILES = [
   '.agents/skills/planner/SKILL.md',
+  '.agents/skills/planner/references/detailed.md',
+  '.agents/skills/planner/references/headless.md',
+  '.agents/skills/planner/references/outcome.md',
   '.agents/skills/resolve/SKILL.md',
   '.agents/skills/spec-check/SKILL.md',
   '.claude/skills/planner/SKILL.md',
+  '.claude/skills/planner/references/detailed.md',
+  '.claude/skills/planner/references/headless.md',
+  '.claude/skills/planner/references/outcome.md',
   '.claude/skills/resolve/SKILL.md',
   '.claude/skills/spec-check/SKILL.md',
   'docs/engineering_guidelines.md',
@@ -64,8 +70,10 @@ const PLANNING_FILES = [
 /** Dispatch-layer files, beyond the planning files that dispatch implies. */
 const DISPATCH_FILES = [
   '.agents/skills/orchestrator/SKILL.md',
+  '.agents/skills/orchestrator/references/headless.md',
   '.agents/skills/overseer/SKILL.md',
   '.claude/skills/orchestrator/SKILL.md',
+  '.claude/skills/orchestrator/references/headless.md',
   '.claude/skills/overseer/SKILL.md',
   'docs/parallel_tests.md',
   'wiki/templates/handoff.md',
