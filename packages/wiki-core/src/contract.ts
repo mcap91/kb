@@ -226,6 +226,18 @@ export interface AgentFile {
 }
 
 /**
+ * A name in both `agentLayers` and `skillLayers` would render twice into the same skill
+ * folder, the second write winning; refuse it.
+ */
+export function layerNameCheck(manifest: Pick<WikiManifest, 'agentLayers' | 'skillLayers'>): Result<void> {
+  const both = Object.keys(manifest.agentLayers).filter((name) => name in manifest.skillLayers);
+  if (both.length > 0) {
+    return fail('MANIFEST_ERROR', `Manifest agentLayers and skillLayers both list: ${both.join(', ')}`);
+  }
+  return ok(undefined);
+}
+
+/**
  * List the files of every shipped agent and skill that are delivered: a key of manifest
  * `agentLayers` read from `agents/<name>/prompt.md`, a key of `skillLayers` read from
  * `skills/<name>/SKILL.md`, each rendered as `SKILL.md`, and every file under the folder's
@@ -236,6 +248,9 @@ export function getAgentSources(): Result<AgentFile[]> {
   const manifestResult = loadManifest();
   if (!manifestResult.ok) return manifestResult;
 
+  const names = layerNameCheck(manifestResult.data);
+  if (!names.ok) return names;
+
   try {
     const files: AgentFile[] = [];
     for (const { root, dir: dirOf, file, layers } of SOURCE_ROOTS) {
@@ -244,7 +259,9 @@ export function getAgentSources(): Result<AgentFile[]> {
       for (const agent of Object.keys(manifestResult.data[layers])) {
         const agentPath = path.join(dir, agent);
         const promptPath = path.join(agentPath, file);
-        if (!fs.existsSync(promptPath)) continue;
+        if (!fs.existsSync(promptPath)) {
+          return fail('CONTRACT_NOT_FOUND', `Manifest ${layers} lists ${agent}, but ${root}/${agent}/${file} does not exist`);
+        }
         files.push({ agent, root, srcPath: promptPath, relPath: 'SKILL.md' });
 
         const refsPath = path.join(agentPath, 'references');
@@ -296,8 +313,8 @@ export interface ManagedCopy {
 /** The install layer that ships a managed copy; undefined means no layer ships it. */
 export function managedCopyLayer(manifest: WikiManifest, copy: ManagedCopy): ContractLayer | undefined {
   if (copy.kind === 'doc') return manifest.docLayers[copy.name];
-  const entry = SOURCE_ROOTS.find(r => r.root === copy.root) ?? SOURCE_ROOTS[0];
-  return manifest[entry.layers][copy.name];
+  const entry = SOURCE_ROOTS.find(r => r.root === copy.root);
+  return entry ? manifest[entry.layers][copy.name] : undefined;
 }
 
 /**
