@@ -92,8 +92,6 @@ export const REFERENCE = [
   '',
   'Parallel work in one checkout is supported: several sessions and several dispatches run at once. Only five things block. One implement run per work item at a time (`ACTIVE_RUN_EXISTS`). An implement handoff whose base is no longer its work item\'s chain end (`SLICE_NOT_READY`, `not_on_chain_end`). A work item\'s chain end that no longer merges with `HEAD`, for a later slice, a fix-up, a review or a dispatch built on it (`SLICE_NOT_READY`, `conflicts_with_head`). Uncommitted changes in a handoff\'s own `write_scope` at dispatch (`DIRTY_REPO`). At merge, a staged change, or an uncommitted file that the merge changes (`DIRTY_REPO`). Never switch branch, stash or reset in a shared checkout.',
   '',
-  'Before two work items build at once, call `parallel-check` with both; build them side by side only when it passes.',
-  '',
   'Before you say that dispatch cannot do something, name the refusal code or the check you read.',
   '',
   'A `write_scope` entry refuses `STALE_WRITE_SCOPE`, naming the entry, for every family, if it has a `.git` path segment or resolves to the repo root (`""`, `.`, `./`, `/`) — at authoring, inside `dispatch`, and again at admission. A root-level file entry (e.g. `README.md`) is fine: every family binds it as an exact file, never the directory around it. An entry at or under a path the jail masks (`.env`, `.claude/` at the repo root) refuses `WRITE_SCOPE_UNCAPTURABLE`, at authoring and again at dispatch: a worker\'s write there never reaches delivery. Make such a change as a host step in the work item, outside dispatch.',

@@ -1872,14 +1872,16 @@ required.
 
 **The checks.** Per pair of work items: `scoped` (both have a write scope to compare — a work item's
 own `write_scope` frontmatter plus every `## Slices` row's `write_scope`, deduplicated), `dependency`
-(no `depends_on` or `blocks` link either way), `shared-write` (no path both write; a path under the
+(any `depends_on` or `blocks` link either way), `shared-write` (any path both write; a path under the
 other's directory entry counts, and a shared name prefix never overlaps — `src/a` and `src/ab` do
-not), `stale-plan` (no path one writes that the other's `repo_paths` names as read). Per branch: a
+not), `stale-plan` (any path one writes that the other's `repo_paths` names as read). Per branch: a
 trial merge with `HEAD`, not a branch named `main` — a repository's main branch may have another
 name. Per pair of branches: a trial merge of one into the other. Every trial merge runs through
 `work-item-chain.ts`'s `trialMerge` (the same primitive `refuseConflictsWithHead` uses) — no second
-runner of `git merge-tree` — and a failed one names the conflicted paths. A failed check is never a
-refusal: the result is `ok` with that check marked failed.
+runner of `git merge-tree` — and a failed one names the conflicted paths. None of this is a refusal:
+the result is always `ok`. A shared path never holds a build back: `scoped`, `shared-write` and
+`stale-plan` always report `pass: true`, whatever they name. The result's `passed` is `false` only
+when a `dependency` check finds a link, or a `merge-head`/`merge-branches` trial merge conflicts.
 
 **Refusals.** Fewer than two subjects in all, or a work item id not shaped `WK-####`:
 `MISSING_FIELD`. A missing work-item record: `FILE_NOT_FOUND`. A `## Slices` table that does not

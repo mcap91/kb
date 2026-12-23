@@ -208,12 +208,13 @@ Command Options:
       3  watcher timeout (run still non-terminal) — the run may still be going; run the watch again
       4  state unreadable or wait error
 
-  parallel-check              Whether two or more work items (and, optionally, branches) can be
-                               built at the same time. Prints one PASS or FAIL line per check, its
-                               subjects and its detail; exits 0 only when every check passes. A
-                               refusal prints [<code>] <message> and exits non-zero. Carries no
-                               server-stale note: use the MCP tool for that, or check the work
-                               items' write scopes by hand.
+  parallel-check              What building two or more work items (and, optionally, branches) at
+                               the same time would touch. Prints one PASS or FAIL line per check,
+                               its subjects and its detail; a shared or stale write path reports
+                               PASS, never FAIL. Exits 0 unless a dependency link or a trial-merge
+                               conflict is found. A refusal prints [<code>] <message> and exits
+                               non-zero. Carries no server-stale note: use the MCP tool for that, or
+                               check the work items' write scopes by hand.
     --dir <path>             Repository root directory (required)
     --work-items <csv>       Work item ids (e.g. WK-####), comma-separated
     --branches <csv>         Branch refs to trial-merge with HEAD and with each other, comma-separated
