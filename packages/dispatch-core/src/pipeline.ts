@@ -45,7 +45,7 @@ import {
   type ModelEntry,
 } from './model-registry.js';
 import { assemblePrompt, type ResumedWork, type RunStatementInfo, type RunStatementValidation } from './assemble.js';
-import { changedPathsWithStatus, findWorkItemChainHead, latestDeliveredRun, peekUnfinishedTail, resolveFixupLimit } from './work-item-chain.js';
+import { changedPathsWithStatus, findWorkItemChainHead, latestDeliveredRun, peekUnfinishedTail, resolveFixupLimit, trialMerge } from './work-item-chain.js';
 import { buildInvocation, buildModelsJson, parsePiOutput } from './adapters/pi.js';
 import { buildInvocation as buildCodexInvocation, parseCodexOutput, mapCodexUsageToWorkerUsageDetail, CODEX_LOGIN_RULE } from './adapters/codex.js';
 import { buildInvocation as buildClaudeInvocation, parseClaudeOutput, CLAUDE_LOGIN_RULE } from './adapters/claude.js';
@@ -346,6 +346,31 @@ async function writeQuarantineDiff(opts: {
  * delivery itself — the next build of this slice resumes from it
  * (work-item-chain.ts's unfinished tail), it is never merged on its own.
  */
+/** A line starting the git conflict-marker block (`<<<<<<< `), anchored to its own line. */
+const CONFLICT_MARKER_START = /^<<<<<<< /m;
+/** A line ending the git conflict-marker block (`>>>>>>> `), anchored to its own line. */
+const CONFLICT_MARKER_END = /^>>>>>>> /m;
+
+/**
+ * Resolution-only: paths in `writeScope` whose content in `tree` still
+ * carries a git conflict block, checked directly against the tree — never the diff, since an
+ * untouched conflicted path (the worker left it alone) has no delta from the merge-result base
+ * that already carries the block, so it would never appear as a changed path. A path missing from
+ * `tree` (deleted) is skipped. Both the start and end marker must be present: a lone `=======`
+ * line with no flanking `<<<<<<<`/`>>>>>>>` is legitimate content, never a false positive.
+ */
+async function findRemainingConflictMarkers(clonePath: string, tree: string, writeScope: readonly string[]): Promise<string[]> {
+  const offending: string[] = [];
+  for (const path of writeScope) {
+    const out = await spawnAndWait('git', [...frozenGitArgs(), 'cat-file', '-p', `${tree}:${path}`], { cwd: clonePath });
+    if (out.code !== 0) continue;
+    if (CONFLICT_MARKER_START.test(out.stdout) && CONFLICT_MARKER_END.test(out.stdout)) {
+      offending.push(path);
+    }
+  }
+  return offending;
+}
+
 export type SalvageStatus = 'saved' | 'no_delta' | 'refused_out_of_scope' | 'secret_in_diff' | 'skipped_advisory' | 'failed';
 
 export interface SalvageResult {
@@ -415,6 +440,14 @@ export async function landKeptWork(opts: {
   workItem: string;
   runId: string;
   mode: string;
+  /**
+   * The handoff's own `merge_head` (a resolution run) — when set, this call lands nothing at
+   * all: a resolution's land carries two parents (the chain end, `merge_head`), never one, so a
+   * single-parent `unfinished:` kept commit here would carry main's changes as the chain's own
+   * The next resolution starts again from git's merge; what the worker
+   * wrote stays in the run directory, exactly as a refused run's quarantine diff does today.
+   */
+  mergeHead?: string;
 }): Promise<SalvageResult> {
   const failed = (cause: string): SalvageResult => {
     process.stderr.write(`[kept-work] ${opts.handoffId} ${opts.runId}: failed: ${cause}\n`);
@@ -425,8 +458,9 @@ export async function landKeptWork(opts: {
   // advisory branch, step 16 above) — there is never anything of this worker's
   // own to keep beyond what admission already refused it the ability to write,
   // and a kept commit's handoff must be mode: implement (work-item-chain.ts's
-  // chain walk refuses otherwise).
-  if (opts.mode !== 'implement') {
+  // chain walk refuses otherwise). A resolution run (mergeHead set) is skipped the
+  // same way, for the reason given on mergeHead's own doc above.
+  if (opts.mode !== 'implement' || opts.mergeHead !== undefined) {
     return { status: 'skipped_advisory', commit: null };
   }
 
@@ -611,6 +645,7 @@ async function salvageAtRunEnd(ctx: SalvageEndCtx): Promise<SalvageEndResult> {
     workItem: ctx.handoff.work_item!,
     runId: ctx.runId,
     mode: ctx.handoff.mode,
+    mergeHead: ctx.handoff.merge_head,
   });
   const keptClone = salvage.status === 'failed' ? ctx.clonePath : undefined;
   if (keptClone !== undefined) ctx.markKeepClone();
@@ -734,6 +769,7 @@ async function handleWatchdogKill(opts: {
       workItem: opts.handoff.work_item!,
       runId: opts.runId,
       mode: opts.handoff.mode,
+      mergeHead: opts.handoff.merge_head,
     });
     extraDetail = { salvage_status: salvage.status, kept_commit: salvage.commit };
     if (salvage.status === 'failed') {
@@ -2155,12 +2191,37 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
     logVerbose(verbose, `warning: could not probe wiki source in ${dir}: ${wikiSource.ok ? 'no wiki HEAD' : wikiSource.message}`);
   }
 
+  // 8d. Resolution runs (handoff.merge_head set): the clone starts at git's merge of
+  // merge_head into the chain end, conflict markers baked in for every conflicted path. Computed
+  // here (never reused from authoring time) and written as a two-parent commit object in the
+  // mother repo (`git commit-tree`, unreferenced by any ref) so the clone's `git clone` (local,
+  // same filesystem — createClone's own doc) picks the object up along with every other one.
+  // `admission.data.baseSha` itself stays the chain end throughout: it is the land's first parent
+  // and compare-and-swap anchor (step 18/19 below), never overwritten by this.
+  let cloneBaseSha = admission.data.baseSha;
+  if (handoff.mode === 'implement' && handoff.merge_head !== undefined) {
+    const trial = await trialMerge(dir, admission.data.baseSha, handoff.merge_head);
+    if (!trial.ok) return trial;
+    const commitTreeOut = await spawnAndWait(
+      'git',
+      ['commit-tree', trial.data.tree, '-p', admission.data.baseSha, '-p', handoff.merge_head, '-m', `resolution base for ${handoff.id}`],
+      { cwd: dir },
+    );
+    if (commitTreeOut.code !== 0) {
+      return fail(
+        'PIPELINE_FAILED',
+        `Failed to write the resolution merge-base commit for ${handoff.id} in ${dir}: ${commitTreeOut.stderr.trim()}`,
+      );
+    }
+    cloneBaseSha = commitTreeOut.stdout.trim();
+  }
+
   // 9. Clone (ephemeral full clone @ pinned base_sha, same-host ext4)
-  logVerbose(verbose, `cloning mother repo at base_sha ${admission.data.baseSha}`);
+  logVerbose(verbose, `cloning mother repo at base_sha ${cloneBaseSha}`);
   const cloneResult = await createClone({
     motherRepo: dir,
     runId,
-    baseSha: admission.data.baseSha,
+    baseSha: cloneBaseSha,
   });
   if (!cloneResult.ok) return cloneResult;
   const { clonePath } = cloneResult.data;
@@ -2305,6 +2366,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       workItem: handoff.work_item!,
       runId,
       mode: handoff.mode,
+      mergeHead: handoff.merge_head,
     });
     if (salvage.status === 'failed') {
       // A failed land keeps the clone — never call `removeClone`
@@ -3380,7 +3442,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       logVerbose(verbose, 'staging changes in the clone');
       const stageRun = await runStageScript({
         clonePath,
-        baseSha: admission.data.baseSha,
+        baseSha: cloneBaseSha,
         attrSha: admission.data.attrSha,
         writeScope: handoff.write_scope,
         skeletonPaths: createdSkeletonPaths,
@@ -3403,7 +3465,38 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       // MAX_BUFFER_BYTES; an over-cap or failed diff is DELIVERY_FAILED and
       // names no content.
       const verdict = classifyStage(stage, handoff.write_scope);
-      if (verdict.kind === 'no_delta') {
+      // 17b. Resolution-only (handoff.merge_head set): a conflicted path still holding a
+      // conflict block git wrote is refused before anything lands, named by path. Checked
+      // against the STAGED TREE directly, never the diff: an untouched conflicted path has no
+      // delta from cloneBaseSha, which itself already carries the block, so the diff listing
+      // alone could never surface it.
+      const remainingConflictPaths =
+        handoff.merge_head !== undefined && (verdict.kind === 'clean' || verdict.kind === 'no_delta')
+          ? await findRemainingConflictMarkers(clonePath, stage.tree, handoff.write_scope)
+          : [];
+      if (remainingConflictPaths.length > 0) {
+        const quarantine = await writeQuarantineDiff({
+          secretValues: ctx.secretValues,
+          runDir,
+          clonePath,
+          baseSha: cloneBaseSha,
+          attrSha: admission.data.attrSha,
+          tree: stage.tree,
+        });
+        if (!quarantine.ok) return await salvageFailedRunEnd(quarantine, salvageEndCtx);
+        logVerbose(verbose, `refused: conflict block(s) left in ${remainingConflictPaths.join(', ')}`);
+        // Reuses `refused_out_of_scope`'s shape (every out-of-scope consumer outside this
+        // package, e.g. dispatch-controller-entry.ts's exhaustive switch, already handles it) —
+        // a conflict block git wrote is content a resolution worker must have cleared, the same
+        // family of refusal as a changed path outside write_scope: nothing lands, named by path.
+        // `cause: 'conflict_markers'` tells `capture.ts` this path is IN write_scope, not outside it.
+        delivery = {
+          status: 'refused_out_of_scope',
+          offendingPaths: remainingConflictPaths,
+          quarantinePath: quarantine.data,
+          cause: 'conflict_markers',
+        };
+      } else if (verdict.kind === 'no_delta') {
         // Only when this run resumed kept work (step 6c found a tail) does an empty stage do
         // anything beyond today's plain no_delta end. Decided by process facts only
         // (workerOutcome, the two trees), never by the worker's own words.
@@ -3500,7 +3593,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
           secretValues: ctx.secretValues,
           runDir,
           clonePath,
-          baseSha: admission.data.baseSha,
+          baseSha: cloneBaseSha,
           attrSha: admission.data.attrSha,
           tree: stage.tree,
         });
@@ -3529,6 +3622,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
           attrSha: admission.data.attrSha,
           tree: stage.tree,
           branch: workItemBranch,
+          secondParent: handoff.merge_head,
         });
         const landLimitMs = DELIVERY_STEP_TIMEOUT_SECONDS * 1000;
         const landExec = await execBash({

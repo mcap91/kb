@@ -846,7 +846,10 @@ export async function checkWorkItemExists(
       `Handoff ${handoff.id} (mode=implement) does not declare a work_item; an implement handoff is generated from a slice of an existing work item. ${fix}`,
     );
   }
-  if (handoff.slice === undefined) {
+  // A conflict-resolution handoff is keyed on merge_head, not a slice row: it
+  // declares no slice, and there is no row for it to match.
+  const isResolution = handoff.merge_head !== undefined;
+  if (handoff.slice === undefined && !isResolution) {
     return fail(
       'BAD_RECORD',
       `Handoff ${handoff.id} (mode=implement) declares work_item "${workItem}" but no slice; an implement handoff is generated from a slice of its work item. ${fix}`,
@@ -865,6 +868,8 @@ export async function checkWorkItemExists(
       err,
     );
   }
+
+  if (isResolution) return ok(null);
 
   const slices = readSlices(workItemText);
   if (!slices.ok) {
@@ -1174,9 +1179,27 @@ export async function checkAdmission(handoff: Handoff, repoRoot: string, exclude
   // handoff, a fix-up, or a code_review handoff deriveReview writes) must still merge with HEAD: main
   // can move between createHandoff and dispatch. A handoff with no base_ref, or no work_item, is not
   // a step of any chain and is not checked.
-  if (handoff.base_ref !== null && handoff.base_ref !== '' && handoff.work_item !== undefined && handoff.work_item.trim() !== '') {
-    const conflictCheck = await refuseConflictsWithHead(repoRoot, handoff.base_ref, `Handoff ${handoff.id}`);
-    if (!conflictCheck.ok) return conflictCheck;
+  // A resolution handoff (merge_head set) exists to clear exactly this conflict, so it is never
+  // refused for carrying one.
+  if (
+    handoff.base_ref !== null && handoff.base_ref !== '' &&
+    handoff.work_item !== undefined && handoff.work_item.trim() !== '' &&
+    handoff.merge_head === undefined
+  ) {
+    // Resuming kept work is exempt: an implement handoff whose branch tip already carries an
+    // unfinished tail is, by checkWorkItemChain's own tailCheck above, necessarily this same
+    // handoff's slice and kind -- never a fresh build, so the conflict check is skipped for it.
+    // A non-implement handoff (a code_review derivation) is always checked.
+    let resumingKeptWork = false;
+    if (handoff.mode === 'implement') {
+      const tailPeek = await peekUnfinishedTail(repoRoot, handoff.base_ref);
+      if (!tailPeek.ok) return tailPeek;
+      resumingKeptWork = tailPeek.data.tail.length > 0;
+    }
+    if (!resumingKeptWork) {
+      const conflictCheck = await refuseConflictsWithHead(repoRoot, handoff.base_ref, `Handoff ${handoff.id}`);
+      if (!conflictCheck.ok) return conflictCheck;
+    }
   }
 
   // attrSha is always the mother repo's current HEAD. For an unchained

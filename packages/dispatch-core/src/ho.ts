@@ -42,6 +42,7 @@ export interface Handoff {
   base_wiki_sha?: string; // WK-0152: nested-private wiki repo's commit this HO was checked against
   reviewed_run?: string; // Run id this review targets (WK-0153 discharge evidence)
   reviewed_sha?: string; // Delivery-branch commit this review was derived for; merge requires it to equal the branch head (WK-0294 F1)
+  merge_head?: string; // a resolution commit's second parent -- the main commit it merged into the chain
   web: boolean;
   credentials: string[];
   data_mounts: string[];
@@ -291,6 +292,10 @@ export function parseHandoffContent(content: string, filename: string): Dispatch
     return fail(`Handoff reviewed_sha must be a full commit sha; got: ${String(raw.reviewed_sha)}`);
   }
 
+  if (raw.merge_head !== undefined && (typeof raw.merge_head !== 'string' || !FULL_SHA.test(raw.merge_head))) {
+    return fail(`Handoff merge_head must be a full commit sha; got: ${String(raw.merge_head)}`);
+  }
+
   if (raw.work_item !== undefined && raw.work_item !== null) {
     if (typeof raw.work_item !== 'string' || !/^WK-\d{4}$/.test(raw.work_item)) {
       return fail(`Handoff work_item must match /^WK-\\d{4}$/; got: ${String(raw.work_item)}`);
@@ -344,6 +349,7 @@ export function parseHandoffContent(content: string, filename: string): Dispatch
   if (typeof raw.response === 'string') handoff.response = raw.response;
   if (typeof raw.reviewed_run === 'string') handoff.reviewed_run = raw.reviewed_run;
   if (typeof raw.reviewed_sha === 'string') handoff.reviewed_sha = raw.reviewed_sha;
+  if (typeof raw.merge_head === 'string') handoff.merge_head = raw.merge_head;
 
   return ok(handoff);
 }
