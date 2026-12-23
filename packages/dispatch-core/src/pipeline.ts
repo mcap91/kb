@@ -3508,6 +3508,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
           baseSha: cloneBaseSha,
           attrSha: admission.data.attrSha,
           tree: stage.tree,
+          deliveryStepTimeoutMs,
         });
         if (!quarantine.ok) return await salvageFailedRunEnd(quarantine, salvageEndCtx);
         logVerbose(verbose, `refused: conflict block(s) left in ${remainingConflictPaths.join(', ')}`);

@@ -25,9 +25,16 @@ import { parseHandoff } from '../packages/dispatch-core/src/ho.js';
 import { runDispatch, landKeptWork } from '../packages/dispatch-core/src/pipeline.js';
 import { readValidationEvidence, validationEvidencePath } from '../packages/dispatch-core/src/host-validation.js';
 import * as spawnIsolatedModule from '../packages/dispatch-core/src/spawn-isolated.js';
+import * as execDirectModule from '../packages/dispatch-core/src/exec-direct.js';
 import { ok as dispatchOk } from '../packages/dispatch-core/src/errors.js';
 import { writeHostConfig } from './helpers/host-config-fixture.js';
 import { stubToolchainProbes } from './helpers/toolchain-stub.js';
+
+// Captured at file-load time, before any `vi.spyOn` in this file ever runs -- the pristine
+// reference `recordExecBashCalls` below falls back to, mirroring tests/dispatch.test.ts's
+// REAL_EXEC_BASH (vi.spyOn immediately replaces the module export with a call-through spy, so a
+// fallback read AFTER spying would recurse into the spy itself).
+const REAL_EXEC_BASH = execDirectModule.execBash;
 
 const MODEL = 'claude-sonnet-5';
 const BACKEND = 'claude-saas';
@@ -53,6 +60,22 @@ function commitParents(repoRoot: string, ref: string): string[] {
 
 function freshRunId(): string {
   return `RUN-${randomUUID()}`;
+}
+
+/**
+ * Records every `execBash` call's `timeoutMs` and `scriptContent` without altering behavior --
+ * every call still runs through whatever implementation was already installed. Local copy of the
+ * `recordExecBashCalls` pattern in tests/dispatch.test.ts (not exported from there).
+ */
+function recordExecBashCalls(): { calls: Array<{ scriptContent: string; timeoutMs: number | undefined }> } {
+  const spy = vi.spyOn(execDirectModule, 'execBash');
+  const previousImpl = spy.getMockImplementation() ?? REAL_EXEC_BASH;
+  const calls: Array<{ scriptContent: string; timeoutMs: number | undefined }> = [];
+  spy.mockImplementation(async (bashOpts) => {
+    calls.push({ scriptContent: bashOpts.scriptContent, timeoutMs: bashOpts.timeoutMs });
+    return previousImpl(bashOpts);
+  });
+  return { calls };
 }
 
 /** A work item whose `## Slices` table has one row, write_scope two files (one for each conflict shape this suite needs). */
@@ -751,6 +774,44 @@ describe('the resolution run (fake-tier pipeline)', () => {
     expect(responseText).not.toContain('outside the declared write_scope');
   });
 
+  it('runs the quarantine diff of a left-in-conflict-block refusal under the repo\'s own delivery_step_timeout_seconds', async () => {
+    const { chainEndSha } = await setupConflictedChain(repoRoot);
+    await writeFile(
+      join(repoRoot, 'wiki', '.dispatch', 'limits.json'),
+      JSON.stringify({ schema_version: 1, max_worker_timeout_seconds: 3600, delivery_step_timeout_seconds: 60 }),
+      'utf8',
+    );
+    git(repoRoot, 'add', '-A');
+    git(repoRoot, 'commit', '-m', 'record: set delivery_step_timeout_seconds to 60');
+
+    const resolution = await createResolutionHandoff({ dir: repoRoot, work_item: WK_ID });
+    expect(resolution.ok).toBe(true);
+    if (!resolution.ok) return;
+
+    // Resolves the modify/delete survivor only; leaves src/one.ts exactly as checked out
+    // (still carrying the raw conflict block git wrote) -- same shape as the test above.
+    installFakeAgent(() => ({
+      'src/three.ts': "export const three = 'chain-modified'; // resolved\n",
+    }));
+
+    const { calls } = recordExecBashCalls();
+
+    const result = await runDispatch({
+      dir: repoRoot, handoff: resolution.data.handoffRelativePath, model: MODEL, backend: BACKEND, preflight: false, runId: freshRunId(),
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    if (result.data.delivery.status !== 'refused_out_of_scope') {
+      throw new Error(`expected refused_out_of_scope, got ${JSON.stringify(result.data.delivery)}`);
+    }
+    expect(result.data.delivery.cause).toBe('conflict_markers');
+    expect(branchSha(repoRoot, `dispatch/${WK_ID}`)).toBe(chainEndSha);
+
+    const quarantineCall = calls.find((call) => call.scriptContent.includes('diff --no-renames'));
+    expect(quarantineCall).toBeDefined();
+    expect(quarantineCall?.timeoutMs).toBe(60_000);
+  });
+
   it('a worker process failure (non-zero exit) leaves the branch unchanged and lands nothing', async () => {
     const { chainEndSha } = await setupConflictedChain(repoRoot);
     const resolution = await createResolutionHandoff({ dir: repoRoot, work_item: WK_ID });
@@ -840,6 +901,7 @@ describe('landKeptWork skips a resolution run outright', () => {
       runId: freshRunId(),
       mode: 'implement',
       mergeHead: '1'.repeat(40),
+      deliveryStepTimeoutMs: 60_000,
     });
     expect(result).toEqual({ status: 'skipped_advisory', commit: null });
   });
