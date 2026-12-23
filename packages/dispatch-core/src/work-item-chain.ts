@@ -132,6 +132,19 @@ export interface ChainMember {
   commitSha: string;
   parentSha: string;
   handoff: Handoff;
+  /** The main commit a resolution merged (its handoff's `merge_head`, equal to its second parent); undefined for every other member. */
+  mergeHead?: string;
+}
+
+/** `true` when `sha` is reachable from `HEAD` (an ancestor of it, or `HEAD` itself). A `merge-base --is-ancestor` exit other than 0 or 1 is a failure. */
+async function isReachableFromHead(dir: string, sha: string): Promise<DispatchResult<boolean>> {
+  try {
+    await execFile('git', ['merge-base', '--is-ancestor', sha, 'HEAD'], { cwd: dir });
+    return ok(true);
+  } catch (err) {
+    if ((err as { code?: unknown }).code === 1) return ok(false);
+    return fail('BAD_RECORD', `Failed to check whether ${sha} is reachable from HEAD in ${dir}.`, err);
+  }
 }
 
 /**
@@ -197,13 +210,38 @@ export async function walkChain(
     }
 
     const parentShas = parentsLine.split(/\s+/).filter((p) => p.length > 0);
-    if (parentShas.length !== 1) {
-      return fail(
-        'BAD_RECORD',
-        `Commit ${commitSha} in range HEAD..${deliveryBranch} has ${parentShas.length} parents; the chain must be a linear sequence of dispatch deliveries, not a merge commit.`,
-      );
+    const multiParentMessage = `Commit ${commitSha} in range HEAD..${deliveryBranch} has ${parentShas.length} parents; the chain must be a linear sequence of dispatch deliveries, not a merge commit.`;
+
+    let parentSha: string;
+    let mergeHead: string | undefined;
+
+    if (parentShas.length === 1) {
+      parentSha = parentShas[0]!;
+    } else if (parentShas.length === 2) {
+      // A resolution is the one two-parent commit the chain accepts: its handoff is a delivery
+      // of mode=implement whose merge_head equals this commit's second parent, which must itself
+      // be reachable from HEAD -- main's own content, never a chain member of its own.
+      const resolutionDeliveryMatch = DISPATCH_COMMIT_SUBJECT.exec(subject);
+      let isResolution = false;
+      if (resolutionDeliveryMatch) {
+        const resolutionParsed = await parseHandoff(join(targetDir, 'wiki', 'handoffs', `${resolutionDeliveryMatch[1]!}.md`));
+        if (
+          resolutionParsed.ok &&
+          resolutionParsed.data.mode === 'implement' &&
+          resolutionParsed.data.merge_head !== undefined &&
+          resolutionParsed.data.merge_head === parentShas[1]
+        ) {
+          const reachable = await isReachableFromHead(targetDir, parentShas[1]!);
+          if (!reachable.ok) return reachable;
+          isResolution = reachable.data;
+        }
+      }
+      if (!isResolution) return fail('BAD_RECORD', multiParentMessage);
+      parentSha = parentShas[0]!;
+      mergeHead = parentShas[1]!;
+    } else {
+      return fail('BAD_RECORD', multiParentMessage);
     }
-    const parentSha = parentShas[0]!;
     rangeBase = parentSha;
 
     const deliveryMatch = DISPATCH_COMMIT_SUBJECT.exec(subject);
@@ -235,7 +273,7 @@ export async function walkChain(
     const kind = kindOf(handoff);
 
     if (deliveryMatch) {
-      const member: ChainMember = { hoId, commitSha, parentSha, handoff };
+      const member: ChainMember = { hoId, commitSha, parentSha, handoff, ...(mergeHead !== undefined ? { mergeHead } : {}) };
       members.push(member);
       nearestNewerDelivery = { slice, kind };
       extendingMember = member;

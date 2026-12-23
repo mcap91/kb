@@ -395,7 +395,10 @@ function checkReviewEvidence(reviewId: string, content: string): DispatchResult<
  */
 async function listUnmergedCommits(dir: string, range: string): Promise<DispatchResult<{ sha: string; subject: string }[]>> {
   try {
-    const { stdout } = await execFile('git', ['log', '--topo-order', '--format=%H%x09%s', range], { cwd: dir });
+    // --first-parent: a resolution's second parent is main's own history, merged in, never part of
+    // the chain this walks -- the chain itself is always linear through first parents,
+    // the same lineage walkChain follows, so this changes nothing for an ordinary linear range.
+    const { stdout } = await execFile('git', ['log', '--first-parent', '--topo-order', '--format=%H%x09%s', range], { cwd: dir });
     return ok(
       stdout
         .split('\n')
@@ -479,6 +482,13 @@ async function checkMembersAfterReviewAreFixups(
     }
     if (!afterReview) continue;
     if ((member.handoff.fixup_context ?? '').trim() !== '') continue;
+    if (member.mergeHead !== undefined) {
+      return fail(
+        'ADMISSION_FAILED',
+        `${member.commitSha} (${member.hoId}) is a resolution that merged main after review ${review.id} (reviewed_sha ${review.sha}) was derived — a resolution needs a review that covers it. Run dispatch with work_item and mode: code_review again — it derives a review of the head handoff, which becomes the governing review. An override cannot merge it.`,
+        { commitSha: member.commitSha, hoId: member.hoId, reviewId: review.id, reviewedSha: review.sha },
+      );
+    }
     return fail(
       'ADMISSION_FAILED',
       `${member.commitSha} (${member.hoId}) is a new slice, not a fix-up — it carries no fixup_context, so review ${review.id} (reviewed_sha ${review.sha}) never saw this delivery. Run dispatch with work_item and mode: code_review again — it derives a review of the head handoff, which becomes the governing review. An override cannot merge it.`,
