@@ -25,7 +25,7 @@ import type { BackendFingerprint } from './model-registry.js';
 import type { RecoveryBlockEvidence, RecoveryBlockPayload } from './recovery-block.js';
 import type { PiCompaction } from './adapters/pi.js';
 import type { BackendFamily } from './repo-config.js';
-import type { HostValidationBaselineSummary, HostValidationSummary, TimedOutStepSummary } from './host-validation.js';
+import { describeAcceptanceEvidence, type HostValidationBaselineSummary, type HostValidationSummary, type TimedOutStepSummary } from './host-validation.js';
 import { scrubText, type SecretValue } from './secret-scrub.js';
 import { getKbRoot } from './paths.js';
 import type { ParsedDeniedDestinations } from './tunnel.js';
@@ -1407,7 +1407,15 @@ export async function writeResponseDoc(opts: CaptureOpts): Promise<DispatchResul
     '',
     '## Outcome',
     describeOutcome(delivery),
-    ...(opts.hostValidation ? ['', describeHostValidation(opts.hostValidation)] : []),
+    ...(opts.hostValidation
+      ? [
+          '',
+          describeHostValidation(opts.hostValidation),
+          ...(opts.hostValidation.status !== 'not_run' && opts.hostValidation.acceptanceEvidence
+            ? [describeAcceptanceEvidence(opts.hostValidation.acceptanceEvidence)]
+            : []),
+        ]
+      : []),
     '',
     '## Changed Files',
     formatChangedFilesSection(delivery),

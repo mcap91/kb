@@ -34,11 +34,20 @@
  */
 import { randomUUID } from 'node:crypto';
 import { execFile as execFileCb } from 'node:child_process';
-import { readFile, realpath, stat, writeFile } from 'node:fs/promises';
+import { lstat, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { cpus, loadavg } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 
+import {
+  collectAcceptanceEntries,
+  computeAcceptanceOutcome,
+  evaluateAcceptanceEntries,
+  parseJUnitReport,
+  type AcceptanceEvidence,
+  type AcceptanceReportState,
+  type JUnitTestCase,
+} from './acceptance-evidence.js';
 import { CANONICAL_CLONE_ROOT, createClone, removeClone } from './clone.js';
 import type { DispatchResult } from './errors.js';
 import { fail, ok } from './errors.js';
@@ -46,11 +55,11 @@ import { execBash } from './exec-direct.js';
 import { buildBwrapPlan } from './jail.js';
 import { checkDataMountEntry, isMountableRoot, isWithinRoot } from './mountability.js';
 import { getRunDir, isRunId } from './paths.js';
-import { loadValidationRegistry, validationRegistryFingerprint, type ValidationRegistry } from './repo-config.js';
+import { JUNIT_REPORT_PLACEHOLDER, loadValidationRegistry, validationRegistryFingerprint, type ValidationRegistry } from './repo-config.js';
 import { writeJsonAtomic } from './run-state.js';
 import { loadKnownSecretValues, type SecretValue } from './secret-scrub.js';
 import { spawnIsolated } from './spawn-isolated.js';
-import { DISPATCH_COMMIT_SUBJECT } from './work-item-chain.js';
+import { DISPATCH_COMMIT_SUBJECT, walkChain } from './work-item-chain.js';
 
 const execFile = promisify(execFileCb);
 
@@ -132,6 +141,12 @@ export interface ValidationEvidence {
    * on the base commit. Never changes `outcome`.
    */
   baseline?: ValidationBaseline;
+  /**
+   * Present only when at least one acceptance item of the chain names test
+   * evidence (`Check: test \`<path>\` "<name>"`). Never changes `outcome` above and starts no
+   * baseline run on its own.
+   */
+  acceptance_evidence?: AcceptanceEvidence;
 }
 
 export type ValidationBaseline =
@@ -266,7 +281,17 @@ async function runStep(opts: {
   dataMounts: string[];
   env: Record<string, string>;
   secretValues: ReadonlyArray<SecretValue>;
+  /**
+   * When set, every argv string's `{junit_report}` text is replaced with this
+   * absolute path before the process spawns. The recorded step's own `argv` keeps the
+   * placeholder text as registered (`opts.argv`, unchanged) -- only the execution argv is rewritten.
+   */
+  junitReportPath?: string;
 }): Promise<DispatchResult<ValidationStepResult>> {
+  const execArgv =
+    opts.junitReportPath === undefined
+      ? opts.argv
+      : opts.argv.map((a) => a.split(JUNIT_REPORT_PLACEHOLDER).join(opts.junitReportPath!));
   const plan = buildBwrapPlan({
     clonePath: opts.clonePath,
     cwd: opts.clonePath,
@@ -274,7 +299,7 @@ async function runStep(opts: {
     dataMounts: opts.dataMounts.map((path) => ({ path, access: 'ro' as const })),
     unshareNet: !opts.network,
     allowlistEnv: opts.env,
-    command: opts.argv,
+    command: execArgv,
   });
   const started = Date.now();
   const spawned = await spawnIsolated(plan, {
@@ -305,15 +330,76 @@ async function runStep(opts: {
   });
 }
 
-interface RegistrySteps {
+interface StepsFacts {
   setup: ValidationStepResult | null;
   commands: ValidationStepResult[];
+}
+
+/**
+ * The registered test command's JUnit report state, read inside
+ * `runRegistrySteps` before its clone is removed. `not_registered`: no command's argv holds
+ * `{junit_report}`. `not_run`: the placeholder command was registered but did not run to its
+ * end (a failed setup kept it from starting, or it timed out). `absent`/`unreadable`/`read`:
+ * `readJunitReportFile`'s result once the command ran to completion.
+ */
+type JunitOutcome =
+  | { state: 'not_registered' }
+  | { state: 'not_run' }
+  | { state: 'absent' }
+  | { state: 'unreadable' }
+  | { state: 'read'; text: string };
+
+interface RegistrySteps extends StepsFacts {
+  junit: JunitOutcome;
+}
+
+/** 64 MiB: the JUnit report size ceiling above which it is `unreadable`. */
+const JUNIT_REPORT_MAX_BYTES = 64 * 1024 * 1024;
+
+/**
+ * Reads `<clonePath>/.kb-junit/report.xml`: `absent` when either path does not exist, `unreadable`
+ * when the directory or the file is some other type (including a symbolic link -- `lstat`, never
+ * followed), the file exceeds `JUNIT_REPORT_MAX_BYTES`, or the read itself fails; otherwise `read`
+ * with its text.
+ */
+async function readJunitReportFile(clonePath: string): Promise<JunitOutcome> {
+  const dir = join(clonePath, '.kb-junit');
+  const reportPath = join(dir, 'report.xml');
+  let dirStat;
+  try {
+    dirStat = await lstat(dir);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { state: 'absent' };
+    return { state: 'unreadable' };
+  }
+  if (!dirStat.isDirectory()) return { state: 'unreadable' };
+  let fileStat;
+  try {
+    fileStat = await lstat(reportPath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { state: 'absent' };
+    return { state: 'unreadable' };
+  }
+  if (!fileStat.isFile() || fileStat.size > JUNIT_REPORT_MAX_BYTES) return { state: 'unreadable' };
+  try {
+    const text = await readFile(reportPath, 'utf8');
+    return { state: 'read', text };
+  } catch {
+    return { state: 'unreadable' };
+  }
 }
 
 /**
  * Run the registry's setup and commands against `sha` in a fresh clone inside
  * the jail. The one code path for the delivery run and the base-commit
  * baseline, so both run under identical jail conditions.
+ *
+ * At most one registered command's argv holds `{junit_report}` (enforced at load,
+ * repo-config.ts). Each time that command runs -- here, for the delivery, its baseline, and the
+ * merge-result run alike -- the host removes `<clonePath>/.kb-junit` first (without following it
+ * if it is a link), substitutes the placeholder with `<clonePath>/.kb-junit/report.xml` for
+ * execution only, and reads that file back (`junit` below) before the clone is removed, in every
+ * case: the result is unused by the baseline/merge-result callers, who read only `setup`/`commands`.
  */
 async function runRegistrySteps(opts: {
   dir: string;
@@ -324,7 +410,12 @@ async function runRegistrySteps(opts: {
   const registry = opts.registry;
   let setup: ValidationStepResult | null = null;
   const commands: ValidationStepResult[] = [];
-  if (registry === null || (registry.setup === null && registry.commands.length === 0)) return ok({ setup, commands });
+  let junit: JunitOutcome = { state: 'not_registered' };
+  if (registry === null || (registry.setup === null && registry.commands.length === 0)) {
+    return ok({ setup, commands, junit });
+  }
+
+  const junitCommandName = registry.commands.find((c) => c.argv.some((a) => a.includes(JUNIT_REPORT_PLACEHOLDER)))?.name ?? null;
 
   const runtime = await resolveRuntimePaths(registry.runtime_paths);
   if (!runtime.ok) return runtime;
@@ -358,8 +449,14 @@ async function runRegistrySteps(opts: {
       setup = ran.data;
     }
 
+    let junitCommandRan: ValidationStepResult | undefined;
     if (setup === null || setup.result === 'pass') {
       for (const command of registry.commands) {
+        const hasPlaceholder = junitCommandName !== null && command.name === junitCommandName;
+        const junitReportPath = join(clonePath, '.kb-junit', 'report.xml');
+        if (hasPlaceholder) {
+          await rm(join(clonePath, '.kb-junit'), { recursive: true, force: true });
+        }
         const ran = await runStep({
           ...step,
           name: command.name,
@@ -367,24 +464,34 @@ async function runRegistrySteps(opts: {
           timeoutMs: command.timeout_ms,
           network: false,
           env,
+          ...(hasPlaceholder ? { junitReportPath } : {}),
         });
         if (!ran.ok) return ran;
         commands.push(ran.data);
+        if (hasPlaceholder) junitCommandRan = ran.data;
       }
+    }
+
+    if (junitCommandName === null) {
+      junit = { state: 'not_registered' };
+    } else if (junitCommandRan === undefined || junitCommandRan.timed_out) {
+      junit = { state: 'not_run' };
+    } else {
+      junit = await readJunitReportFile(clonePath);
     }
   } finally {
     const removed = await removeClone(clonePath);
     if (!removed.ok) process.stderr.write(`[host-validation] warning: ${removed.message}\n`);
   }
-  return ok({ setup, commands });
+  return ok({ setup, commands, junit });
 }
 
-function stepsFailed(steps: RegistrySteps): boolean {
+function stepsFailed(steps: StepsFacts): boolean {
   return (steps.setup !== null && steps.setup.result === 'fail') || steps.commands.some((c) => c.result === 'fail');
 }
 
 /** Every failed step (setup included), in registry order. */
-function failedSteps(steps: RegistrySteps): ValidationStepResult[] {
+function failedSteps(steps: StepsFacts): ValidationStepResult[] {
   return [...(steps.setup === null ? [] : [steps.setup]), ...steps.commands].filter((s) => s.result === 'fail');
 }
 
@@ -393,7 +500,7 @@ function failedSteps(steps: RegistrySteps): ValidationStepResult[] {
  * nothing about the code, so a second run never starts for it, and a stored result holding
  * only this case is the one `createHandoff` runs again.
  */
-export function allFailedStepsTimedOut(steps: RegistrySteps): boolean {
+export function allFailedStepsTimedOut(steps: StepsFacts): boolean {
   const failed = failedSteps(steps);
   return failed.length > 0 && failed.every((s) => s.timed_out);
 }
@@ -458,6 +565,54 @@ async function runBaseline(opts: RunHostValidationOpts, secretValues: ReadonlyAr
  * failure, unwritable run dir) is a `DispatchResult` failure — and then no
  * evidence file is written, so the merge gate sees evidence as missing.
  */
+/** `git show <sha>:<path>` in the mother repo; `null` when the path does not exist at that commit (or the read otherwise fails). */
+async function readFileAtCommit(dir: string, sha: string, path: string): Promise<string | null> {
+  try {
+    const { stdout } = await execFile('git', ['show', `${sha}:${path}`], { cwd: dir, maxBuffer: 16 * 1024 * 1024 });
+    return stdout;
+  } catch {
+    return null;
+  }
+}
+
+function isValidAcceptanceEvidence(a: unknown): boolean {
+  if (a === null || typeof a !== 'object') return false;
+  const x = a as Record<string, unknown>;
+  const validReports = ['read', 'absent', 'unreadable', 'not_registered', 'not_run'];
+  const validOutcomes = ['met', 'unmet', 'not_checked'];
+  if (typeof x.report !== 'string' || !validReports.includes(x.report)) return false;
+  if (typeof x.outcome !== 'string' || !validOutcomes.includes(x.outcome)) return false;
+  if (!Array.isArray(x.entries)) return false;
+  return x.entries.every((e) => {
+    if (e === null || typeof e !== 'object') return false;
+    const entry = e as Record<string, unknown>;
+    return (
+      typeof entry.path === 'string' &&
+      typeof entry.name === 'string' &&
+      Array.isArray(entry.handoffs) &&
+      typeof entry.in_tree === 'boolean' &&
+      typeof entry.result === 'string'
+    );
+  });
+}
+
+/**
+ * Run the registry against `deliverySha` and write the evidence JSON into
+ * the implement run dir (atomic write). A failing command is evidence, not
+ * an error: the result is `ok` with `outcome: 'fail'`, and the same steps then
+ * also run on the base commit (`baseline`). Only a delivery run that could
+ * not be carried out at all (bad runtime path, clone failure, bwrap spawn
+ * failure, unwritable run dir) is a `DispatchResult` failure — and then no
+ * evidence file is written, so the merge gate sees evidence as missing.
+ *
+ * Before any step runs, the chain down from `deliverySha`
+ * (`walkChain`) is read for every implement member's named test-evidence entries
+ * (`acceptance-evidence.ts`'s `collectAcceptanceEntries`, oldest member first). A chain that
+ * cannot be walked, or a member whose acceptance clause does not parse, fails this call the
+ * same way an unbuildable clone does — no evidence is written. When no entry is named, no
+ * `acceptance_evidence` field is added and the rest of this function is unchanged from before
+ * this feature existed.
+ */
 export async function runHostValidation(opts: RunHostValidationOpts): Promise<DispatchResult<ValidationEvidence>> {
   // Built once per run and threaded to every step, so `stdout_tail` and
   // `stderr_tail` are scrubbed at capture. A loader failure (e.g.
@@ -465,14 +620,44 @@ export async function runHostValidation(opts: RunHostValidationOpts): Promise<Di
   // could not build.
   const secretValueList = await loadKnownSecretValues(opts.dir);
   if (!secretValueList.ok) return secretValueList;
+
+  const chainResult = await walkChain(opts.dir, opts.deliverySha);
+  if (!chainResult.ok) return chainResult;
+  const membersOldestFirst = [...chainResult.data.membersNewestFirst].reverse().map((m) => ({ hoId: m.hoId, acceptance: m.handoff.acceptance }));
+  const collected = collectAcceptanceEntries(membersOldestFirst);
+  if (!collected.ok) return collected;
+  const namedEntries = collected.data;
+
   const startedAt = new Date().toISOString();
   const ran = await runRegistrySteps({ dir: opts.dir, sha: opts.deliverySha, registry: opts.registry, secretValues: secretValueList.data });
   if (!ran.ok) return ran;
-  const { setup, commands } = ran.data;
+  const { setup, commands, junit } = ran.data;
   const failed = stepsFailed(ran.data);
   // A baseline run says nothing about the code when every failed step only
   // timed out, and doubles the load at the worst moment, so it does not start for that case.
   const baseline = failed && !allFailedStepsTimedOut(ran.data) ? await runBaseline(opts, secretValueList.data) : undefined;
+
+  let acceptanceEvidence: AcceptanceEvidence | undefined;
+  if (namedEntries.length > 0) {
+    let reportState: AcceptanceReportState = junit.state;
+    let testcases: JUnitTestCase[] = [];
+    if (junit.state === 'read') {
+      const parsed = parseJUnitReport(junit.text);
+      if (parsed === null) {
+        reportState = 'unreadable';
+      } else {
+        testcases = parsed;
+      }
+    }
+    const entries = await evaluateAcceptanceEntries({
+      entries: namedEntries,
+      report: reportState,
+      testcases,
+      readDeliveredFile: (path) => readFileAtCommit(opts.dir, opts.deliverySha, path),
+    });
+    acceptanceEvidence = { report: reportState, entries, outcome: computeAcceptanceOutcome(reportState, entries) };
+  }
+
   const evidence: ValidationEvidence = {
     schema_version: 1,
     handoff_id: opts.handoffId,
@@ -486,6 +671,7 @@ export async function runHostValidation(opts: RunHostValidationOpts): Promise<Di
     commands,
     outcome: failed ? 'fail' : 'pass',
     ...(baseline === undefined ? {} : { baseline }),
+    ...(acceptanceEvidence === undefined ? {} : { acceptance_evidence: acceptanceEvidence }),
   };
 
   const pathCheck = validationEvidencePath(opts.dir, opts.handoffId, opts.runId);
@@ -535,7 +721,8 @@ export async function readValidationEvidence(path: string): Promise<DispatchResu
     typeof e.registry_fingerprint !== 'string' ||
     (e.outcome !== 'pass' && e.outcome !== 'fail') ||
     !Array.isArray(e.commands) ||
-    (e.baseline !== undefined && !isValidBaseline(e.baseline))
+    (e.baseline !== undefined && !isValidBaseline(e.baseline)) ||
+    (e.acceptance_evidence !== undefined && !isValidAcceptanceEvidence(e.acceptance_evidence))
   ) {
     return fail('BAD_RECORD', `Validation evidence at ${path} does not match schema_version 1.`);
   }
@@ -729,10 +916,25 @@ export interface TimedOutStepSummary {
   cpuCount: number;
 }
 
+/** One-line acceptance-evidence result carried alongside `HostValidationSummary`. */
+export interface AcceptanceEvidenceSummary {
+  outcome: 'met' | 'unmet' | 'not_checked';
+  report: AcceptanceReportState;
+  entryCount: number;
+  /** Every entry whose `result` is not `pass`; meaningful when `report === 'read'`. */
+  unmetEntries: { path: string; name: string; result: string }[];
+}
+
 /** One-line host validation result carried in the run result and the response doc. */
 export type HostValidationSummary =
-  | { status: 'pass'; commandCount: number }
-  | { status: 'fail'; failedCommands: string[]; timedOutCommands?: TimedOutStepSummary[]; baseline?: HostValidationBaselineSummary }
+  | { status: 'pass'; commandCount: number; acceptanceEvidence?: AcceptanceEvidenceSummary }
+  | {
+      status: 'fail';
+      failedCommands: string[];
+      timedOutCommands?: TimedOutStepSummary[];
+      baseline?: HostValidationBaselineSummary;
+      acceptanceEvidence?: AcceptanceEvidenceSummary;
+    }
   | { status: 'not_run'; reason: string };
 
 /** Lookup of a step by name in a ran baseline (setup included). */
@@ -751,8 +953,20 @@ function summarizeTimedOutStep(step: ValidationStepResult, isSetup: boolean): Ti
   };
 }
 
+function summarizeAcceptanceEvidence(a: AcceptanceEvidence): AcceptanceEvidenceSummary {
+  return {
+    outcome: a.outcome,
+    report: a.report,
+    entryCount: a.entries.length,
+    unmetEntries: a.entries.filter((e) => e.result !== 'pass').map((e) => ({ path: e.path, name: e.name, result: e.result })),
+  };
+}
+
 export function summarizeValidation(evidence: ValidationEvidence): HostValidationSummary {
-  if (evidence.outcome === 'pass') return { status: 'pass', commandCount: evidence.commands.length };
+  const acceptanceEvidence = evidence.acceptance_evidence !== undefined ? summarizeAcceptanceEvidence(evidence.acceptance_evidence) : undefined;
+  if (evidence.outcome === 'pass') {
+    return { status: 'pass', commandCount: evidence.commands.length, ...(acceptanceEvidence ? { acceptanceEvidence } : {}) };
+  }
   const steps = [...(evidence.setup === null ? [] : [evidence.setup]), ...evidence.commands];
   const failed = steps.filter((s) => s.result === 'fail');
   // A timed-out step is named apart from a failed one, never folded into the same list.
@@ -762,6 +976,7 @@ export function summarizeValidation(evidence: ValidationEvidence): HostValidatio
     status: 'fail',
     failedCommands,
     ...(timedOutCommands.length > 0 ? { timedOutCommands } : {}),
+    ...(acceptanceEvidence ? { acceptanceEvidence } : {}),
   };
   const b = evidence.baseline;
   if (b === undefined) return base;
@@ -769,6 +984,21 @@ export function summarizeValidation(evidence: ValidationEvidence): HostValidatio
   const onBase = baselineStep(b);
   // The baseline note covers only the steps that actually failed.
   return { ...base, baseline: { status: 'ran', alsoFailing: failedCommands.filter((n) => onBase(n)?.result === 'fail') } };
+}
+
+/**
+ * The response doc's one acceptance-evidence line, following the `Host validation:` line
+ * `met`: every named test passed. `not_checked`: the registered test
+ * command did not run to its end. `unmet`: either the report itself could not be read
+ * (`absent`/`unreadable`/`not_registered`), or it was read but at least one named test did not
+ * pass, listed with its result.
+ */
+export function describeAcceptanceEvidence(a: AcceptanceEvidenceSummary): string {
+  if (a.outcome === 'not_checked') return 'Acceptance evidence: not checked (the test command did not run to its end).';
+  if (a.outcome === 'met') return `Acceptance evidence: met (${a.entryCount} named tests).`;
+  if (a.report !== 'read') return `Acceptance evidence: unmet: no readable test report (${a.report}).`;
+  const list = a.unmetEntries.map((e) => `${e.path} "${e.name}" (${e.result})`).join('; ');
+  return `Acceptance evidence: unmet: ${list}.`;
 }
 
 /**
@@ -1052,6 +1282,16 @@ export function renderValidationEvidence(evidence: ValidationEvidence): string {
   }
   if (hasFailedNonTimedOutCommand(evidence.commands)) {
     lines.push(`_${JAIL_HERMETICITY_TEACHING_SENTENCE}_`, '');
+  }
+  if (evidence.acceptance_evidence !== undefined) {
+    const a = evidence.acceptance_evidence;
+    lines.push(`#### Acceptance evidence: report ${a.report}, ${a.outcome.toUpperCase()}`, '');
+    for (const entry of a.entries) {
+      lines.push(
+        `- \`${entry.path}\` "${entry.name}" (${entry.result}, in_tree=${entry.in_tree}, named by ${entry.handoffs.join(', ')})`,
+      );
+    }
+    lines.push('');
   }
   return lines.join('\n').trimEnd();
 }

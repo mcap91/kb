@@ -13,6 +13,7 @@ import { checkWriteScopeEntryShape, readFirstEntryExists } from './admission.js'
 import { checkWriteScopeEntryKind } from './write-scope-chain.js';
 import { parseHandoff } from './ho.js';
 import { buildReadingList } from './reading-list.js';
+import { parseAcceptanceClause } from './acceptance-evidence.js';
 import { allFailedStepsTimedOut, evidenceForDelivery, readValidationEvidence, validationEvidencePath, type ValidationEvidence } from './host-validation.js';
 import { loadLimitsConfig, loadValidationRegistry } from './repo-config.js';
 import { checkResumeLimit, checkUnfinishedTailBlocks, checkUnfinishedTailScope, findWorkItemChainHead, latestDeliveredRun, mergedSliceDeliveries, refuseConflictsWithHead, resolveFixupLimit, sliceChainState, walkChain, MAX_RESUMES_PER_SLICE, type WorkItemChainHead } from './work-item-chain.js';
@@ -456,6 +457,13 @@ async function resolveSliceOpts(
   if (isFixup) acceptance = [...acceptance, FIXUP_ACCEPTANCE_ITEM, FIXUP_STALE_ASSERTION_ITEM];
   if (row.validation === '') {
     return fail('MISSING_FIELD', `Slice ${slice} of ${workItem} has an empty validation cell.`);
+  }
+
+  // Every acceptance item is checked for a test-evidence clause before any handoff
+  // file is written; a clause that starts but does not parse refuses here, naming the item.
+  for (const item of acceptance) {
+    const parsed = parseAcceptanceClause(item);
+    if (!parsed.ok) return parsed;
   }
 
   if (!isFixup) {
