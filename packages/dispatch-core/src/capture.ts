@@ -1073,6 +1073,9 @@ function describeOutcome(delivery: DeliveryOutcome): string {
       }
       return 'No changes: the worker produced no diff from the base tree. No branch was created.';
     case 'refused_out_of_scope':
+      if (delivery.cause === 'conflict_markers') {
+        return `Refused: ${delivery.offendingPaths.join(', ')} still holds a conflict block git wrote (a "<<<<<<<"/"======="/">>>>>>>" marker left in). Diff quarantined at \`${delivery.quarantinePath}\`.`;
+      }
       return `Refused: changes touched paths outside the declared write_scope (${delivery.offendingPaths.join(', ')}). Diff quarantined at \`${delivery.quarantinePath}\`.`;
     case 'secret_in_diff':
       return `Refused: the delivered tree holds credential value(s) (${delivery.names.join(', ')}). Diff quarantined at \`${delivery.quarantinePath}\`.`;

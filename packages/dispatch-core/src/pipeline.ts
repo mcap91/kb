@@ -3489,7 +3489,13 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
         // package, e.g. dispatch-controller-entry.ts's exhaustive switch, already handles it) —
         // a conflict block git wrote is content a resolution worker must have cleared, the same
         // family of refusal as a changed path outside write_scope: nothing lands, named by path.
-        delivery = { status: 'refused_out_of_scope', offendingPaths: remainingConflictPaths, quarantinePath: quarantine.data };
+        // `cause: 'conflict_markers'` tells `capture.ts` this path is IN write_scope, not outside it.
+        delivery = {
+          status: 'refused_out_of_scope',
+          offendingPaths: remainingConflictPaths,
+          quarantinePath: quarantine.data,
+          cause: 'conflict_markers',
+        };
       } else if (verdict.kind === 'no_delta') {
         // Only when this run resumed kept work (step 6c found a tail) does an empty stage do
         // anything beyond today's plain no_delta end. Decided by process facts only

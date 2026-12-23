@@ -469,7 +469,15 @@ describe('the resolution run (fake-tier pipeline)', () => {
       throw new Error(`expected refused_out_of_scope, got ${JSON.stringify(result.data.delivery)}`);
     }
     expect(result.data.delivery.offendingPaths).toEqual(['src/one.ts']);
+    expect(result.data.delivery.cause).toBe('conflict_markers');
     expect(branchSha(repoRoot, `dispatch/${WK_ID}`)).toBe(chainEndSha);
+
+    // Resume note, point 5: the refusal text must name its own cause -- a conflicted path is
+    // IN write_scope, so the plain out-of-scope wording is false and misleading here.
+    const responseText = await readFile(result.data.responsePath, 'utf8');
+    expect(responseText).toContain('src/one.ts');
+    expect(responseText).toContain('conflict block');
+    expect(responseText).not.toContain('outside the declared write_scope');
   });
 
   it('a worker process failure (non-zero exit) leaves the branch unchanged and lands nothing', async () => {
@@ -773,6 +781,100 @@ describe('the conflict-resolution limit (max_conflict_resolutions_per_chain)', (
     // of s1 must still be authored -- a resolution never counts as a fix-up.
     const fixup = await createHandoff({ dir: repoRoot, work_item: WK_ID, slice: 's1', fixup_context: 'F1: tighten it up' });
     expect(fixup.ok).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Kept-clone recovery never lands a resolution's clone (Cold Redteam amendments,
+// Hardening row 2, part of point 7): a stopped/failed resolution run's handoff carries
+// merge_head and no slice, so a later dispatch's own kept-clone recovery -- which lands
+// a candidate only when its handoff's `slice` field equals the sliceId being dispatched
+// (`matchesSliceKind`, dispatch-background.ts) -- can never match it. The invariant is
+// structural: a resolution handoff never has a `slice` field to match against.
+// ---------------------------------------------------------------------------
+
+describe('kept-clone recovery never lands a resolution run as a single-parent commit', () => {
+  let repoRoot: string;
+
+  beforeEach(async () => {
+    repoRoot = await mkdtemp(join(tmpdir(), 'kb-resolve-keptclone-'));
+  });
+
+  afterEach(async () => {
+    await rm(repoRoot, { recursive: true, force: true });
+  });
+
+  it("a stopped resolution's kept clone never matches a later dispatch's slice/fix-up kind; the branch sha is unaffected", async () => {
+    const { chainEndSha, mergeHeadSha } = await setupConflictedChain(repoRoot);
+
+    // Manufactures a prior resolution run left behind exactly the way a watchdog kill or an
+    // unconfirmed exit leaves one (landKeptWork's own mergeHead short-circuit never marks such a
+    // clone kept for recovery to find in practice -- this fixture stands in for that edge so the
+    // match-time guard is exercised directly, not merely inferred).
+    const fakeResolutionHoId = 'HO-9701';
+    await writeFile(
+      join(repoRoot, 'wiki', 'handoffs', `${fakeResolutionHoId}.md`),
+      [
+        '---',
+        `id: ${fakeResolutionHoId}`,
+        'title: Resolve a conflict fixture',
+        'mode: implement',
+        'write_scope: ["src/one.ts", "src/three.ts"]',
+        `base_ref: dispatch/${WK_ID}`,
+        `merge_head: ${mergeHeadSha}`,
+        'web: false',
+        'credentials: []',
+        'data_mounts: []',
+        'read_first: []',
+        `work_item: ${WK_ID}`,
+        'acceptance:',
+        '  - "AC-1: placeholder"',
+        'validation: ["npm test"]',
+        'status: draft',
+        '---',
+        '',
+        '## Task',
+        'Candidate fixture; never dispatched directly.',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const fakeRunId = freshRunId();
+    const runDir = join(repoRoot, '.agent-runs', 'runs', fakeResolutionHoId, fakeRunId);
+    await mkdir(runDir, { recursive: true });
+    await writeFile(
+      join(runDir, 'state.json'),
+      `${JSON.stringify({
+        schema_version: 2, run_id: fakeRunId, handoff_id: fakeResolutionHoId, work_item: WK_ID,
+        mode: 'implement', model: MODEL, status: 'failed', pid: 999999999, pgid: 999999999,
+        started_at: '2026-01-01T00:00:00.000Z', heartbeat_at: '2026-01-01T00:00:05.000Z',
+        completed_at: '2026-01-01T00:00:05.000Z', outcome: 'failed', delivery_status: null, branch: null,
+        error: 'PIPELINE_FAILED: fixture stands in for a kept resolution clone.',
+      }, null, 2)}\n`,
+      'utf8',
+    );
+    const { getClonePathForRun } = await import('../packages/dispatch-core/src/clone.js');
+    const clonePath = getClonePathForRun(fakeRunId);
+    await mkdir(clonePath, { recursive: true });
+    try {
+      const { listKeptCloneCandidates } = await import('../packages/dispatch-core/src/dispatch-background.js');
+      const candidates = await listKeptCloneCandidates(repoRoot, WK_ID, 's1', true);
+      const candidate = candidates.find((c) => c.runId === fakeRunId);
+      expect(candidate).toBeDefined();
+      expect(candidate?.matchesSliceKind).toBe(false);
+
+      // The real call-level path: a plain dispatch of s1 runs kept-clone recovery before
+      // anything else, but never lands this candidate (matchesSliceKind is false), so the
+      // chain's branch sha is exactly what it was before the call, whatever the call's own
+      // outcome (the chain still conflicts with HEAD here, so admission refuses it for an
+      // unrelated reason -- s4's own refusal, out of this slice's scope).
+      const { launch } = makeMockLaunch();
+      await dispatch({ dir: repoRoot, work_item: WK_ID, slice: 's1', launch });
+      expect(branchSha(repoRoot, `dispatch/${WK_ID}`)).toBe(chainEndSha);
+    } finally {
+      await rm(clonePath, { recursive: true, force: true });
+    }
   });
 });
 

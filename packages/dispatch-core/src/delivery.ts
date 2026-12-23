@@ -111,7 +111,18 @@ export type DeliveryOutcome =
   | { status: 'delivered'; branch: string; commitSha: string; changedFiles: string[]; ignoredFiles?: string[] }
   | { status: 'no_changes' }
   | { status: 'no_delta'; ignoredFiles?: string[] }
-  | { status: 'refused_out_of_scope'; offendingPaths: string[]; quarantinePath: string }
+  | {
+      status: 'refused_out_of_scope';
+      offendingPaths: string[];
+      quarantinePath: string;
+      /**
+       * Names why `offendingPaths` is refused, when it is not a plain out-of-scope change: a
+       * resolution-only cause, absent for every other `refused_out_of_scope` (a plain path outside
+       * `write_scope`). `capture.ts`'s `describeOutcome` reads it to avoid telling the reader a
+       * conflicted path -- which IS in `write_scope` -- lies outside it.
+       */
+      cause?: 'conflict_markers';
+    }
   | { status: 'secret_in_diff'; names: string[]; quarantinePath: string }
   | { status: 'conflict'; existingTree: string; newTree: string }
   | { status: 'error'; message: string };
