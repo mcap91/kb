@@ -1899,6 +1899,7 @@ pipeline executes + delivers     → automatic
 pipeline validates the delivery  → host runs the repo's test suite, writes the `Host validation:` line, telling a failed step from a timed-out one (automatic, every implement delivery)
 pipeline auto-commits artifacts  → automatic
 orchestrator reads result        → HO-XXXX.response.md (the orchestrator never runs tests)
+orchestrator reads every item   → the delivered diff against each acceptance item; an unmet one is resumed (resume: true on its delivery; a plain dispatch on its kept work), never a fix-up
 orchestrator chains next slice   → back to the first line, on a green delivery; a red one gets a fix-up first, a timed-out one gets the gate called again
 orchestrator reviews the chain    → dispatch --work-item --mode code_review, once, after the last slice (derives the review handoff and starts it in one call, reusing the delivery's evidence)
 orchestrator judges each finding → fix | dismiss | defer, per the judgment rule in the orchestrator role (reason required for dismiss and defer)
@@ -1907,6 +1908,8 @@ orchestrator reviews the fix-up  → dispatch --work-item --mode code_review (co
 orchestrator merges the chain    → merge-delivery with --work-item, once, with a judgment for every finding of every review on the chain
 orchestrator hits a stuck resume → abandon-delivery with --work-item (drops only the unfinished tail; the delivered slices stay), or --whole-branch too (on the operator's ruling) to give the whole chain up
 ```
+
+After each implement run, before the next slice, read the delivered diff against every acceptance item of the slice: an item that is missing or wrong is unmet, even when the tests pass. The worker's report is diagnosis that helps this reading, never the decision. A slice with an unmet item is resumed, never repaired by a fix-up: dispatch the same `work_item` and `slice` again (with `fixup_context` when the chain end is a fix-up), with `resume: true` when the work item's branch ends in a delivery of that slice, and without it when the branch ends in that slice's kept work (`unfinished:` commits) or the run committed nothing. A fix-up repairs a review finding, or a red test in a slice whose items are met. After a resume of a delivery that a finished review covered, the chain takes a new review: the replaced review no longer counts for the chain, so its findings need no judgment.
 
 The review audits the delivered code. Its findings advise the orchestrator; the review outcome does not
 block a merge by itself. The merge is refused while a finding has no judgment, while a `fix` judgment has
