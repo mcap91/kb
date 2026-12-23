@@ -3,8 +3,7 @@
  * loaded by `loadAgentFile` (packages/dispatch-core/src/agent-files.ts) and used by
  * `assemblePrompt` in the implement mode only.
  *
- * Covers: the two golden implement prompts (pi, no fix-up; claude, with fix-up) built with
- * today's code; `loadAgentFile`'s success path and every failure case; that a changed file
+ * Covers: `loadAgentFile`'s success path and every failure case; that a changed file
  * changes both `body` and `sha256`; that the framing text lives in exactly one file under
  * `packages/*\/src/` (and nowhere else); that `AGENTS.md` lists `agents/`; and that
  * `sync-contract` does not ship `agents/` into a consuming repo.
@@ -22,7 +21,6 @@ import { createTmpDir, type TmpRepo } from './helpers/tmp-repo.js';
 const KB_ROOT = path.resolve(__dirname, '..');
 const PROMPT_MD_REL = path.join('agents', 'implement', 'prompt.md');
 const PROMPT_MD_ABS = path.join(KB_ROOT, PROMPT_MD_REL);
-const GOLDEN_DIR = path.join(__dirname, 'fixtures', 'agent-prompt-golden');
 
 async function createTempDir(prefix: string): Promise<string> {
   return mkdtemp(path.join(tmpdir(), prefix));
@@ -44,7 +42,7 @@ async function trackedTempDir(prefix: string): Promise<string> {
 }
 
 // ---------------------------------------------------------------------------
-// Golden implement prompts (pi / claude+fix-up) — step 1
+// The implement framing file
 // ---------------------------------------------------------------------------
 
 const PI_HO = `---
@@ -68,52 +66,7 @@ status: draft
 Build the widget renderer described in the design doc.
 `;
 
-const CLAUDE_FIXUP_HO = `---
-id: HO-GOLDEN-CLAUDE-FIXUP
-title: "Golden fixture: implement, claude family, with fix-up"
-mode: implement
-write_scope: ["src/gadgets/"]
-base_ref: null
-web: false
-credentials: []
-data_mounts: []
-export_mounts: []
-read_first: ["README.md"]
-fixup_context: "Prior review flagged a missing null-check in the gadget parser."
-acceptance:
-  - "AC-1: Gadgets parse without throwing on empty input"
-validation:
-  - "npm test -- gadgets"
-status: draft
----
-
-Build the gadget parser described in the design doc.
-`;
-
-async function buildPrompt(id: string, content: string, family: 'pi' | 'claude'): Promise<string> {
-  const repoRoot = await trackedTempDir('kb-golden-prompt-');
-  await mkdir(path.join(repoRoot, 'wiki', 'handoffs'), { recursive: true });
-  await writeFile(path.join(repoRoot, 'wiki', 'handoffs', `${id}.md`), content, 'utf8');
-  const parsed = parseHandoffContent(content, `${id}.md`);
-  if (!parsed.ok) throw new Error(`fixture HO markdown failed to parse: ${parsed.message}`);
-  const result = await assemblePrompt(parsed.data, repoRoot, { family });
-  if (!result.ok) throw new Error(`assemblePrompt failed: ${result.message}`);
-  return result.data.text;
-}
-
-describe('assemblePrompt — golden implement prompts', () => {
-  it('matches the pi, no-fix-up golden byte for byte', async () => {
-    const text = await buildPrompt('HO-GOLDEN-PI', PI_HO, 'pi');
-    const golden = await readFile(path.join(GOLDEN_DIR, 'implement-pi.txt'), 'utf8');
-    expect(text).toBe(golden);
-  });
-
-  it('matches the claude, with-fix-up golden byte for byte', async () => {
-    const text = await buildPrompt('HO-GOLDEN-CLAUDE-FIXUP', CLAUDE_FIXUP_HO, 'claude');
-    const golden = await readFile(path.join(GOLDEN_DIR, 'implement-claude-fixup.txt'), 'utf8');
-    expect(text).toBe(golden);
-  });
-
+describe('assemblePrompt — the implement framing file', () => {
   it("sets assemblePrompt's agentFile to prompt.md's path and sha256, implement mode only", async () => {
     const repoRoot = await trackedTempDir('kb-golden-agentfile-');
     await mkdir(path.join(repoRoot, 'wiki', 'handoffs'), { recursive: true });

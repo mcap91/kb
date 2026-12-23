@@ -1,20 +1,23 @@
 /**
- * Mechanical prompt assembly (spec §8 "Prompt assembly is mechanical"; T7 S0-lite,
- * T30 S6a mode framings). Wrapper templated from HO fields — mode framing + envelope +
- * task body + AC list + read_first pointers. No model call here, ever. Framings are
- * subagent profiles that set posture, never guardrails (s6-rulings.md ruling 2) — all
- * guardrails are deterministic elsewhere (delivery gate, bwrap, etc). Every framing
- * instructs the worker that if it cannot finish, its final chat message should state
- * exactly what it needed and why it stopped — diagnosis only (DEC-0010): that text is
- * embedded verbatim as the response doc's `## Worker Report` evidence section
- * (capture.ts) and is never parsed or consulted by the mechanical verdict ladder.
+ * Mechanical prompt assembly: the worker's framing from `agents/`, then the envelope, the
+ * task body, the acceptance list and the read_first pointers, all built from the handoff's
+ * own fields. No model call here, ever. Framings are subagent profiles that set posture,
+ * never guardrails: every guardrail is deterministic elsewhere (delivery gate, bwrap, etc).
+ * Every framing tells the worker that if it cannot finish, its final chat message should
+ * state exactly what it needed and why it stopped: diagnosis only, embedded verbatim as the
+ * response doc's `## Worker Report` section (capture.ts) and never parsed or consulted by
+ * the mechanical verdict ladder.
+ *
+ * Every sentence of a worker's own prose (intro line, framing, response format, and the
+ * lines several modes share) is a file under `agents/`; this module joins those files in a
+ * fixed order and fills two values, `{{role}}` and `{{base_ref}}`.
  */
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import type { DispatchResult } from './errors.js';
 import { ok } from './errors.js';
-import { loadAgentFile } from './agent-files.js';
+import { agentFileFail, loadAgentFile } from './agent-files.js';
 import type { Handoff } from './ho.js';
 import type { StagedReviewEvidence } from './host-validation.js';
 import type { BackendFamily } from './repo-config.js';
@@ -25,6 +28,8 @@ export interface AssembledPrompt {
   tokenEstimate: number;
   /** The implement worker's framing file, set in the implement mode only. */
   agentFile?: { path: string; sha256: string };
+  /** Every agent file the prompt was built from, once each, sorted by path. */
+  agentFiles: Array<{ path: string; sha256: string }>;
 }
 
 // New v2 error code produced by this module; will be merged into the shared
@@ -47,95 +52,10 @@ function bulletList(entries: string[]): string {
 }
 
 /**
- * `kb-dispatch-recovery.v1` terminal block plumbing (mid_project_review_rulings.md ruling 1;
- * schema/transport adapted from agent-chassis's `agent-role-result.v1` — ELv2: mirrored
- * design, TypeScript written from scratch, no copied code. Chassis source:
- * `work-record-launch-prompt.mjs:157-175,205-209` (terminal fenced-block transport rules +
- * example-rendering pattern), `agent-role-result.v1.schema.json` (field shapes).
- *
- * Transport: exactly one fenced block, info-string `kb-dispatch-recovery.v1`, as the LAST
- * content in the worker's output (ruling 1 item 2). The consequence of a missing/malformed
- * block is role-dependent and stated in each responseFormat constant below, not here: for
- * `implement` it costs only diagnostic evidence (ruling 1 item 8); for `code_review`/`redteam`/
- * `research` the prose is the deliverable and the block is optional structured metadata — its
- * absence does not fail the run (DEC-0037 reverses V4 note 3; WK-0145 widens this optional-
- * metadata treatment to research). WK-0146 removed pipeline.ts's research mode-gate —
- * extraction now runs for every mode, and `researcher` is a valid `reported_role`.
+ * What the code decides for each mode: which handoff sections the prompt carries. The
+ * worker's own words (intro line, framing, response format and the lines several modes
+ * share) are files under `agents/`, read by `loadModeParts`.
  */
-const RECOVERY_BLOCK_INTRO =
-  'As the LAST content in your output, emit exactly one fenced JSON block whose info-string ' +
-  'is exactly `kb-dispatch-recovery.v1`. Do not emit ordinary ```json fences, extra JSON ' +
-  'candidates, or any content after the closing fence.';
-
-function recoveryBlockExample(example: Record<string, unknown>): string {
-  return ['```kb-dispatch-recovery.v1', JSON.stringify(example, null, 2), '```'].join('\n');
-}
-
-/**
- * Shared instruction body for `code_review`, `redteam`, `research`, and `explore_code` —
- * identical payload shape (ruling 1 item 4: "redteam | Same as reviewer"; WK-0145 extends
- * the same optional-metadata treatment to research; WK-0183 extends it again to
- * explore_code's `explorer` role), differing only in `reported_role`.
- */
-function reviewerRecoveryFormat(role: 'reviewer' | 'redteam' | 'researcher' | 'explorer'): string {
-  const example = recoveryBlockExample({
-    schema_version: 'kb-dispatch-recovery.v1',
-    reported_role: role,
-    reported_subject: '<handoff id>',
-    reported_outcome: 'changes_requested',
-    summary: '<one-paragraph summary of the review>',
-    findings: [
-      {
-        id: 'F1',
-        title: '<short finding title>',
-        severity: 'high',
-        blocking: true,
-        affected_paths: [{ path: 'src/foo.ts', line: 42 }],
-        control_id: null,
-      },
-    ],
-    finding_counts: { total: 1, blocking: 1, critical: 0, high: 1, medium: 0, low: 0, info: 0 },
-    reviewed_controls: [{ control_id: 'acceptance_criteria', result: 'fail' }],
-  });
-
-  return (
-    '## Recovery Signal\n\n' +
-    `${RECOVERY_BLOCK_INTRO}\n\n` +
-    'Your prose review above is the primary deliverable — it is what gets read and acted on. ' +
-    'If you can, emit this block as the last content in your output: it gives the orchestrator ' +
-    'structured data for automation, an opportunistic shortcut, not a requirement. A missing ' +
-    'block, or one that cannot be parsed, does not fail the run.\n\n' +
-    `\`reported_role\` is \`"${role}"\`. \`reported_subject\` is the handoff id you were ` +
-    'dispatched as. `reported_outcome` is one of `no_findings` | ' +
-    '`passed_no_blocking_or_medium_findings` | `changes_requested`. `no_findings` requires ' +
-    'an empty `findings` array and all-zero `finding_counts`. ' +
-    '`passed_no_blocking_or_medium_findings` permits only `low`/`info` findings and zero ' +
-    'blocking/critical/high/medium counts. Any blocking, critical, high, or medium finding ' +
-    'MUST appear in `findings[]`, MUST use `changes_requested`, and blocks a clean outcome.\n\n' +
-    '`findings`, `finding_counts`, and `reviewed_controls` are REQUIRED for this role. Each ' +
-    'finding is `{id, title, severity, blocking, affected_paths, control_id}` — `severity` ' +
-    'is one of critical|high|medium|low|info, `affected_paths` is an array of ' +
-    '`{"path": "src/foo.ts", "line": 42}` (or `"line": null` when no specific line applies). ' +
-    '`finding_counts` (`{total, blocking, critical, high, medium, low, info}`) MUST match ' +
-    '`findings`. Each `reviewed_controls` entry is `{control_id, result}` with `result` of ' +
-    '`pass` or `fail`, listing controls you actually reviewed.\n\n' +
-    'Your chat response outside the block is free narrative for the operator — it is never ' +
-    'parsed.\n\n' +
-    example
-  );
-}
-
-/**
- * WK-0273 (operator ruling (a), 2026-11-12): the managed block's "search the kb wiki first"
- * step cannot run inside the jail — no kb MCP server and no kb checkout are mounted there.
- * This line overrides that step for every mode's worker prompt from one place in shared
- * assembly code (see `assemblePrompt`'s Framing section), rather than being pasted into each
- * mode's framing constant.
- */
-const JAIL_RETRIEVAL_LINE =
-  'In this jail, read the wiki as plain files; the `read_first` list in this task is your ' +
-  'retrieval set. Do not look for a kb MCP server or kb CLI — neither is mounted here.';
-
 interface ModeParts {
   introLine: string;
   framing: string;
@@ -145,174 +65,69 @@ interface ModeParts {
   responseFormat: string;
 }
 
-const WORKER_RECOVERY_FIELDS = {
-  schema_version: 'kb-dispatch-recovery.v1',
-  reported_role: 'worker',
-  reported_subject: '<handoff id>',
-  reported_outcome: 'completed',
-  summary: '<one-paragraph summary of what you did>',
-  findings: [],
-  finding_counts: { total: 0, blocking: 0, critical: 0, high: 0, medium: 0, low: 0, info: 0 },
-  reviewed_controls: [],
-};
+/** The sections each mode carries, and the `reported_role` its recovery block states (a schema value). */
+const MODE_SECTIONS = {
+  implement: { folder: 'implement', includeWriteScope: true, includeAcceptance: true, includeValidation: true },
+  code_review: { folder: 'code-review', includeWriteScope: false, includeAcceptance: true, includeValidation: false, role: 'reviewer' },
+  redteam: { folder: 'redteam', includeWriteScope: false, includeAcceptance: false, includeValidation: false, role: 'redteam' },
+  research: { folder: 'research', includeWriteScope: false, includeAcceptance: false, includeValidation: false, role: 'researcher' },
+  explore_code: { folder: 'explore-code', includeWriteScope: false, includeAcceptance: true, includeValidation: false, role: 'explorer' },
+} as const;
 
-const IMPLEMENT_RESPONSE_FORMAT_BASE =
-  'If you cannot finish, end your final message stating exactly what you needed and why you ' +
-  'stopped.\n\n' +
-  '## Recovery Signal\n\n' +
-  `${RECOVERY_BLOCK_INTRO}\n\n` +
-  'This block is diagnostic evidence only — delivery authority is the scope-checked commit, ' +
-  'not this block. Failing to emit it, or emitting it malformed, loses only diagnostic ' +
-  'evidence and never invalidates an authenticated delivery.\n\n' +
-  '`reported_role` is `"worker"`. `reported_subject` is the handoff id you were dispatched ' +
-  'as. `reported_outcome` is one of `completed` | `partial` | `blocked` | `failed`. If not ' +
-  '`completed`, also include `kind`: one of `scope_insufficient` | ' +
-  '`dependency_missing` | `spec_unclear` | `partial_progress` | `resource_limit`. `findings`, ' +
-  '`finding_counts`, and `reviewed_controls` are required fields but MAY be populated with ' +
-  'real observations from your work (e.g. a pre-existing bug you noticed) — they are ' +
-  'evidence, not a verdict on your own work.\n\n';
-
-/** Pi implement (no constrained decoding): prose and block share the final message, as before WK-0251. */
-const IMPLEMENT_RESPONSE_FORMAT = IMPLEMENT_RESPONSE_FORMAT_BASE + recoveryBlockExample(WORKER_RECOVERY_FIELDS);
+/** Reads one agent file and records it, with its SHA-256, in the list the prompt was built from. */
+type ReadAgentText = (agent: string, file?: string) => Promise<DispatchResult<string>>;
 
 /**
- * Claude/codex implement (WK-0251): DEC-0037 constrained decoding makes the
- * final message schema-only JSON, so the report has no channel but the
- * block's `report` field (required in contract/kb-dispatch-recovery.v1.schema.json).
+ * Join the files of one mode in the order the prompt carries them. The worker's `prompt.md`
+ * is its intro line, a blank line, then its framing; a sentence shared by several modes
+ * (the stop line, the bwrap refusal, the recovery intro) is its own file, joined here.
  */
-const CONSTRAINED_IMPLEMENT_RESPONSE_FORMAT =
-  IMPLEMENT_RESPONSE_FORMAT_BASE +
-  'Your final message IS this JSON block — there is no separate chat message for prose — so put ' +
-  'your full human-readable report in `report` (a markdown string): what you changed, ' +
-  'before/after quotes, the validation commands you ran with their output tails, and anything ' +
-  "this task's Expected Output asked for. `report` is the only place that report reaches the operator.\n\n" +
-  recoveryBlockExample({
-    ...WORKER_RECOVERY_FIELDS,
-    report:
-      '<the full human-readable report for this handoff: what changed, before/after quotes, ' +
-      "the validation commands you ran with their output tails, and anything this task's " +
-      'Expected Output asked for>',
-  });
+async function loadModeParts(handoff: Handoff, opts: AssembleOpts, read: ReadAgentText): Promise<DispatchResult<ModeParts>> {
+  const sections = MODE_SECTIONS[handoff.mode];
 
-const REDTEAM_FRAMING =
-  'Focus on the full adversarial surface: security holes, unhandled edge cases, spec gaps, ' +
-  'missing decisions, unstated assumptions, shapes defined by guessing instead of capture ' +
-  '(evidence discipline violations), structural complexity, over-engineering, connectedness ' +
-  'gaps (missing links, orphaned dependencies), assumption rot — things that will break when ' +
-  'context changes, and spec violations or missing validation.\n\n' +
-  'Your deliverable is adversarial findings. Do not modify any files.\n\n' +
-  'If bubblewrap (bwrap) sandbox is not available or known-unsupported on this host, refuse ' +
-  'to proceed — stop and state in your final message that you need a bwrap sandbox environment.';
-
-const REDTEAM_RESPONSE_FORMAT = reviewerRecoveryFormat('redteam');
-
-const RESEARCH_FRAMING =
-  'You have read-only access to the full repository including the wiki. Use web tools if ' +
-  'granted.\n\n' +
-  'Your deliverable is findings and sources. Do not modify any files.\n\n' +
-  'If you cannot finish, end your final message stating exactly what you needed and why you stopped.';
-
-const RESEARCH_RESPONSE_FORMAT = reviewerRecoveryFormat('researcher');
-
-const EXPLORE_CODE_FRAMING =
-  'You have read-only access to the full repository including the wiki. This is codebase ' +
-  'investigation, not web research — no web tools are granted.\n\n' +
-  'Your deliverable is structured findings about the codebase. Do not modify any files.\n\n' +
-  'If you cannot finish, end your final message stating exactly what you needed and why you stopped.';
-
-const EXPLORE_CODE_RESPONSE_FORMAT = reviewerRecoveryFormat('explorer');
-
-const SIMPLE_RESPONSE_FORMAT =
-  'If you cannot finish, end your final message stating exactly what you needed and why you stopped.';
-
-const CODE_REVIEW_RESPONSE_FORMAT = reviewerRecoveryFormat('reviewer');
-
-/**
- * Mode framings are subagent profiles (posture), never guardrails — s6-rulings.md ruling 2.
- * `implementFraming` is the implement worker's framing body, pre-loaded by `assemblePrompt`
- * from `agents/implement/prompt.md` (loadAgentFile) — defined whenever
- * `handoff.mode === 'implement'`, and unused otherwise.
- */
-function getModeParts(handoff: Handoff, opts: AssembleOpts, implementFraming?: string): ModeParts {
-  switch (handoff.mode) {
-    case 'implement':
-      return {
-        introLine: 'You are a coding agent executing a handoff task.',
-        framing: implementFraming as string,
-        includeWriteScope: true,
-        includeAcceptance: true,
-        includeValidation: true,
-        // pipeline.ts hands claude/codex implement runs the recovery schema (DEC-0037); pi gets none.
-        responseFormat:
-          opts.family !== undefined && opts.family !== 'pi' ? CONSTRAINED_IMPLEMENT_RESPONSE_FORMAT : IMPLEMENT_RESPONSE_FORMAT,
-      };
-    case 'code_review':
-      return {
-        introLine: 'You are a code reviewer checking this change against its acceptance criteria.',
-        framing:
-          // WK-0270 Specification 6: fixed text, parameterized on identifiers only — this
-          // function never parses the Objective. The Objective (derived or hand-authored)
-          // states the range on its own `Range under review: <range>` line; a hand-authored
-          // review that names no such line falls back to the single-commit default, which
-          // keeps tests/dispatch-v2-base-drift.test.ts passing unchanged.
-          `Review the change delivered on \`${handoff.base_ref}\`. Your checkout is that branch's tip. ` +
-          "Judge the range on the Objective's `Range under review:` line. When the Objective names " +
-          'no such line (a hand-authored review), the default is `git diff HEAD~1 HEAD` — the single ' +
-          'commit each delivery adds on its base.\n\n' +
-          'Check the change against the acceptance criteria below and the rules written in the docs of ' +
-          "your reading list; name the specific rule in each finding that cites a rule violation.\n\n" +
-          'Flag iterative fix-up patterns (multiple small patches to the same region, ' +
-          'trial-and-error artifacts, debug residue) as a quality finding — do not auto-reject; ' +
-          'the orchestrator decides disposition.\n\n' +
-          'Your findings advise the orchestrator, which judges each one; they do not decide the merge. ' +
-          'Report every real defect with a concrete failing case, or the rule it breaks quoted with its doc, ' +
-          'and do not inflate or soften severity to steer the merge.\n\n' +
-          // DEC-0047: advisory workers never execute the toolchain; the host ran the registered
-          // validation commands and the evidence is attached (see "Host Validation Evidence").
-          'Executing tests, builds, or any project toolchain is out of scope for this review: the host ' +
-          'runs the registered validation commands against the delivery and attaches the results. Judge ' +
-          'the diff plus that evidence; do not try to reproduce a test run.\n\n' +
-          'Your deliverable is a structured review outcome, not code changes. Do not modify any files.\n\n' +
-          'If you cannot finish, end your final message stating exactly what you needed and why you stopped.',
-        includeWriteScope: false,
-        includeAcceptance: true,
-        includeValidation: false,
-        responseFormat: CODE_REVIEW_RESPONSE_FORMAT,
-      };
-    case 'redteam':
-      return {
-        introLine:
-          'You are an adversarial reviewer. Your job is to attack the change/claim — find what ' +
-          "breaks, what's missing, what's wrong.",
-        framing: REDTEAM_FRAMING,
-        includeWriteScope: false,
-        includeAcceptance: false,
-        includeValidation: false,
-        responseFormat: REDTEAM_RESPONSE_FORMAT,
-      };
-    case 'research':
-      return {
-        introLine:
-          'You are a research investigator. Investigate the question/topic below and report ' +
-          'findings with sources.',
-        framing: RESEARCH_FRAMING,
-        includeWriteScope: false,
-        includeAcceptance: false,
-        includeValidation: false,
-        responseFormat: RESEARCH_RESPONSE_FORMAT,
-      };
-    case 'explore_code':
-      return {
-        introLine:
-          'You are a code explorer. Investigate the codebase question/topic below and report ' +
-          'structured findings.',
-        framing: EXPLORE_CODE_FRAMING,
-        includeWriteScope: false,
-        includeAcceptance: true,
-        includeValidation: false,
-        responseFormat: EXPLORE_CODE_RESPONSE_FORMAT,
-      };
+  const prompt = await read(sections.folder);
+  if (!prompt.ok) return prompt;
+  const split = prompt.data.indexOf('\n\n');
+  if (split === -1) {
+    return agentFileFail('AGENT_FILE_INVALID', `Agent file body has no intro line followed by a blank line: agents/${sections.folder}/prompt.md`);
   }
+  const introLine = prompt.data.slice(0, split);
+  let framing = prompt.data.slice(split + 2);
+
+  if (handoff.mode === 'code_review') framing = framing.replaceAll('{{base_ref}}', `${handoff.base_ref}`);
+
+  // The line that closes the framing of a mode: the stop line, or for the redteam the bwrap refusal.
+  const closing = await read('_shared', handoff.mode === 'redteam' ? 'bwrap-refusal.md' : 'stop-line.md');
+  if (!closing.ok) return closing;
+  if (handoff.mode !== 'implement') framing = `${framing}\n\n${closing.data}`;
+
+  const recoveryIntro = await read('_shared', 'recovery-intro.md');
+  if (!recoveryIntro.ok) return recoveryIntro;
+
+  let responseFormat: string;
+  if (handoff.mode === 'implement') {
+    // claude and codex implement runs are handed the recovery schema, so their final message is the
+    // block alone; pi gets none (see pipeline.ts).
+    const constrained = opts.family !== undefined && opts.family !== 'pi';
+    const response = await read('implement', 'response.md');
+    if (!response.ok) return response;
+    const example = await read('implement', constrained ? 'response-constrained.md' : 'response-example.md');
+    if (!example.ok) return example;
+    responseFormat = [closing.data, recoveryIntro.data, response.data, example.data].join('\n\n');
+  } else {
+    const reviewer = await read('_shared', 'reviewer-response.md');
+    if (!reviewer.ok) return reviewer;
+    responseFormat = `${recoveryIntro.data}\n\n${reviewer.data.replaceAll('{{role}}', MODE_SECTIONS[handoff.mode].role)}`;
+  }
+
+  return ok({
+    introLine,
+    framing,
+    includeWriteScope: sections.includeWriteScope,
+    includeAcceptance: sections.includeAcceptance,
+    includeValidation: sections.includeValidation,
+    responseFormat,
+  });
 }
 
 /**
@@ -325,6 +140,8 @@ function getModeParts(handoff: Handoff, opts: AssembleOpts, implementFraming?: s
  * assembly.
  */
 export interface AssembleOpts {
+  /** The kb checkout whose `agents/` folder is read. Absent = the running checkout; a test points it at a copy. */
+  kbRoot?: string;
   /** Backend family of the resolved model; selects the implement response format (WK-0251). Absent = pi-style. */
   family?: BackendFamily;
   /** Derived review only: the run-dir copies of the host evidence and implement response (WK-0294/WK-0295). */
@@ -379,20 +196,23 @@ export async function assemblePrompt(
     return fail(`Failed to read handoff markdown for context: ${hoPath}`, err);
   }
 
-  let implementFraming: string | undefined;
-  let agentFile: { path: string; sha256: string } | undefined;
-  if (handoff.mode === 'implement') {
-    const loaded = await loadAgentFile('implement');
+  const used = new Map<string, { path: string; sha256: string }>();
+  const read: ReadAgentText = async (agent, file) => {
+    const loaded = await loadAgentFile(agent, file, opts.kbRoot);
     if (!loaded.ok) return loaded;
-    implementFraming = loaded.data.body;
-    agentFile = { path: loaded.data.path, sha256: loaded.data.sha256 };
-  }
+    used.set(loaded.data.path, { path: loaded.data.path, sha256: loaded.data.sha256 });
+    return ok(loaded.data.body);
+  };
 
-  const modeParts = getModeParts(handoff, opts, implementFraming);
+  const modePartsResult = await loadModeParts(handoff, opts, read);
+  if (!modePartsResult.ok) return modePartsResult;
+  const modeParts = modePartsResult.data;
+  const jailLine = await read('_shared', 'jail-retrieval.md');
+  if (!jailLine.ok) return jailLine;
 
   const sections: string[] = [
     modeParts.introLine,
-    `## Framing\n${modeParts.framing}\n\n${JAIL_RETRIEVAL_LINE}`,
+    `## Framing\n${modeParts.framing}\n\n${jailLine.data}`,
     `## Task: ${handoff.title}`,
     `### Context\n${context}`,
   ];
@@ -473,5 +293,7 @@ export async function assemblePrompt(
   sections.push(modeParts.responseFormat);
 
   const text = sections.join('\n\n');
-  return ok({ text, tokenEstimate: Math.ceil(text.length / 4), agentFile });
+  const agentFiles = [...used.values()].sort((x, y) => (x.path < y.path ? -1 : x.path > y.path ? 1 : 0));
+  const agentFile = handoff.mode === 'implement' ? used.get('agents/implement/prompt.md') : undefined;
+  return ok({ text, tokenEstimate: Math.ceil(text.length / 4), agentFile, agentFiles });
 }

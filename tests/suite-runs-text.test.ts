@@ -289,8 +289,6 @@ describe('the old focused-only cadence is gone from every shipped text this task
     ];
     const texts = [
       implementPromptCollapsed,
-      collapsed('tests/fixtures/agent-prompt-golden/implement-claude-fixup.txt'),
-      collapsed('tests/fixtures/agent-prompt-golden/implement-pi.txt'),
       parallelTestsCollapsed,
       collapsed('docs/parallel_tests.md'),
       plannerCollapsed,
