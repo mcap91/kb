@@ -15,6 +15,7 @@ import { bootstrap } from '@kb/wiki-core';
 
 import {
   classifyAcceptanceEntry,
+  computeAcceptanceOutcome,
   evaluateAcceptanceEntries,
   lastNamePart,
   matchTestcases,
@@ -263,6 +264,13 @@ describe('matching by name (a report with no file per testcase)', () => {
         attribution: 'file',
       },
     ]);
+  });
+
+  it('an ambiguous entry makes the outcome unmet; the same entry set with it changed to pass gives met', async () => {
+    const entry = await evaluate('throws TypeError when text is not a string');
+    expect(entry.result).toBe('ambiguous');
+    expect(computeAcceptanceOutcome('read', [entry])).toBe('unmet');
+    expect(computeAcceptanceOutcome('read', [{ ...entry, result: 'pass' }])).toBe('met');
   });
 });
 
