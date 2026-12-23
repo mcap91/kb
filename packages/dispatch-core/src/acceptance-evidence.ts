@@ -161,12 +161,43 @@ export function matchTestcases(cases: readonly JUnitTestCase[], path: string, na
   });
 }
 
+/** Every parsed testcase whose `name` is `name` or ends with ` > name`, regardless of `file`/`classname`. */
+export function matchTestcasesByName(cases: readonly JUnitTestCase[], name: string): JUnitTestCase[] {
+  return cases.filter((c) => c.name === name || c.name.endsWith(` > ${name}`));
+}
+
+/**
+ * True when some testcase in the report carries a `file`, or a `classname` equal to `path` — the
+ * signal that the report names files at all (for this path), so file-matching governs the entry.
+ * False only when no testcase has a `file` and none has a `classname` equal to `path` (e.g. Node's
+ * built-in runner's JUnit reporter, which writes `classname="test"` and no `file` on every
+ * testcase) — then the entry is matched by name instead (`matchTestcasesByName`).
+ */
+function reportHasFileEvidence(cases: readonly JUnitTestCase[], path: string): boolean {
+  return cases.some((c) => c.file !== null || c.classname === path);
+}
+
 /** `missing` when not `inTree` or no match; else `failing`/`skipped`/`pass`, in that priority order. */
 export function classifyAcceptanceEntry(inTree: boolean, matches: readonly JUnitTestCase[]): 'pass' | 'failing' | 'skipped' | 'missing' {
   if (!inTree || matches.length === 0) return 'missing';
   if (matches.some((m) => m.failure || m.error)) return 'failing';
   if (matches.every((m) => m.skipped)) return 'skipped';
   return 'pass';
+}
+
+/**
+ * Classifies an entry matched by name (`matchTestcasesByName`): `missing` when not `inTree`;
+ * `ambiguous` when more than one candidate shares the name, since no candidate can be trusted to
+ * decide the result; otherwise `classifyAcceptanceEntry`'s usual priority order on the one
+ * candidate (or `missing` when there are none).
+ */
+function classifyNameMatchedEntry(
+  inTree: boolean,
+  matches: readonly JUnitTestCase[],
+): 'pass' | 'failing' | 'skipped' | 'missing' | 'ambiguous' {
+  if (!inTree) return 'missing';
+  if (matches.length > 1) return 'ambiguous';
+  return classifyAcceptanceEntry(inTree, matches);
 }
 
 /** The report's state: `read` (text available, below), or why there is no text to check against. */
@@ -178,7 +209,14 @@ export interface AcceptanceEntryResult {
   name: string;
   handoffs: string[];
   in_tree: boolean;
-  result: 'pass' | 'failing' | 'skipped' | 'missing' | 'not_checked';
+  result: 'pass' | 'failing' | 'skipped' | 'missing' | 'not_checked' | 'ambiguous';
+  /**
+   * How the entry was matched against the report: `file` when a testcase's `file` (or, absent,
+   * `classname`) equalled the named path (today's rule); `name` when the report named no file for
+   * this path at all and the entry was matched by `name` instead (Node's built-in runner's JUnit
+   * reporter). Absent when `result` is `not_checked` (no report was read, so no match was attempted).
+   */
+  attribution?: 'file' | 'name';
 }
 
 export type AcceptanceOutcome = 'met' | 'unmet' | 'not_checked';
@@ -237,11 +275,27 @@ export async function evaluateAcceptanceEntries(opts: {
 }): Promise<AcceptanceEntryResult[]> {
   const results: AcceptanceEntryResult[] = [];
   for (const entry of opts.entries) {
-    const content = await opts.readDeliveredFile(entry.path);
-    const inTree = content !== null && content.includes(lastNamePart(entry.name));
-    const result: AcceptanceEntryResult['result'] =
-      opts.report !== 'read' ? 'not_checked' : classifyAcceptanceEntry(inTree, matchTestcases(opts.testcases, entry.path, entry.name));
-    results.push({ path: entry.path, name: entry.name, handoffs: [...entry.handoffs], in_tree: inTree, result });
+    const deliveredContent = await opts.readDeliveredFile(entry.path);
+    const inTree = deliveredContent !== null && deliveredContent.includes(lastNamePart(entry.name));
+    let result: AcceptanceEntryResult['result'] = 'not_checked';
+    let attribution: 'file' | 'name' | undefined;
+    if (opts.report === 'read') {
+      if (reportHasFileEvidence(opts.testcases, entry.path)) {
+        attribution = 'file';
+        result = classifyAcceptanceEntry(inTree, matchTestcases(opts.testcases, entry.path, entry.name));
+      } else {
+        attribution = 'name';
+        result = classifyNameMatchedEntry(inTree, matchTestcasesByName(opts.testcases, entry.name));
+      }
+    }
+    results.push({
+      path: entry.path,
+      name: entry.name,
+      handoffs: [...entry.handoffs],
+      in_tree: inTree,
+      result,
+      ...(attribution !== undefined ? { attribution } : {}),
+    });
   }
   return results;
 }

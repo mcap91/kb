@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testcase name="chunk: splits an array into chunks of the given size" time="0.001527" classname="test"/>
+	<testcase name="chunk: exact multiple yields even chunks" time="0.000242" classname="test"/>
+	<testcase name="chunk: chunk size larger than the array yields a single chunk" time="0.000123" classname="test"/>
+	<testcase name="chunk: empty array yields empty result" time="0.000065" classname="test"/>
+	<testcase name="chunk: rejects non-array input" time="0.000243" classname="test"/>
+	<testcase name="chunk: rejects non-positive or non-integer size" time="0.000076" classname="test"/>
+	<testcase name="throws TypeError when text is not a string" time="0.000247" classname="test"/>
+	<testcase name="throws TypeError when text is not a string" time="0.000191" classname="test"/>
+</testsuites>

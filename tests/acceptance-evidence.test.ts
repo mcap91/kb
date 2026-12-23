@@ -170,7 +170,98 @@ describe('the check against the golden vitest capture', () => {
       readDeliveredFile: async (p: string) => (p === 'tests/each.fixture.ts' ? deliveredText : null),
     });
     expect(entries).toEqual([
-      { path: 'tests/each.fixture.ts', name: 'adds 1 and 2', handoffs: ['HO-9451'], in_tree: false, result: 'missing' },
+      {
+        path: 'tests/each.fixture.ts',
+        name: 'adds 1 and 2',
+        handoffs: ['HO-9451'],
+        in_tree: false,
+        result: 'missing',
+        attribution: 'file',
+      },
+    ]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Matching by name: a report whose testcases name no file at all (Node's
+// built-in runner's `--test-reporter=junit`, `classname="test"`, no `file`).
+// ---------------------------------------------------------------------------
+
+describe('matching by name (a report with no file per testcase)', () => {
+  const PATH = 'tests/fixtures/node-chunk.fixture.ts';
+  let xml: string;
+
+  beforeEach(async () => {
+    xml = await readFile(join(__dirname, 'fixtures', 'junit', 'node-test-report.xml'), 'utf8');
+  });
+
+  async function evaluate(name: string, inTree = true) {
+    const cases = parseJUnitReport(xml);
+    expect(cases).not.toBeNull();
+    const [entry] = await evaluateAcceptanceEntries({
+      entries: [{ path: PATH, name, handoffs: ['HO-0001'] }],
+      report: 'read',
+      testcases: cases!,
+      readDeliveredFile: async () => (inTree ? `it('${name}', () => {});\n` : null),
+    });
+    return entry!;
+  }
+
+  it('gives pass with attribution "name" for a unique name', async () => {
+    const entry = await evaluate('chunk: empty array yields empty result');
+    expect(entry.result).toBe('pass');
+    expect(entry.attribution).toBe('name');
+  });
+
+  it('gives ambiguous for a name the report holds twice', async () => {
+    const entry = await evaluate('throws TypeError when text is not a string');
+    expect(entry.result).toBe('ambiguous');
+    expect(entry.attribution).toBe('name');
+  });
+
+  it('gives ambiguous for a last-name-part shared by two differently-named testcases', async () => {
+    const reportXml = [
+      '<?xml version="1.0" encoding="utf-8"?><testsuites>',
+      '<testcase name="suite A &gt; saves" time="0.001" classname="test"/>',
+      '<testcase name="suite B &gt; saves" time="0.001" classname="test"/>',
+      '</testsuites>',
+    ].join('');
+    const cases = parseJUnitReport(reportXml)!;
+    const entries = await evaluateAcceptanceEntries({
+      entries: [{ path: PATH, name: 'saves', handoffs: ['HO-0001'] }],
+      report: 'read',
+      testcases: cases,
+      readDeliveredFile: async () => "it('saves', () => {});\n",
+    });
+    expect(entries).toEqual([
+      { path: PATH, name: 'saves', handoffs: ['HO-0001'], in_tree: true, result: 'ambiguous', attribution: 'name' },
+    ]);
+  });
+
+  it('gives missing with attribution "name" for a name no testcase holds', async () => {
+    const entry = await evaluate('chunk: no such test');
+    expect(entry.result).toBe('missing');
+    expect(entry.attribution).toBe('name');
+  });
+
+  it('still gives attribution "file" on the golden vitest capture (which names its file via classname)', async () => {
+    const vitestXml = await readFile(join(__dirname, 'fixtures', 'junit', 'vitest-report.xml'), 'utf8');
+    const cases = parseJUnitReport(vitestXml)!;
+    const entries = await evaluateAcceptanceEntries({
+      entries: [{ path: 'tests/fixtures/junit/sample.fixture.ts', name: 'parses a & b < c', handoffs: ['HO-0001'] }],
+      report: 'read',
+      testcases: cases,
+      readDeliveredFile: async () => "it('parses a & b < c', () => {});\n",
+    });
+    expect(entries).toEqual([
+      {
+        path: 'tests/fixtures/junit/sample.fixture.ts',
+        name: 'parses a & b < c',
+        handoffs: ['HO-0001'],
+        in_tree: true,
+        result: 'pass',
+        attribution: 'file',
+      },
     ]);
   });
 });
