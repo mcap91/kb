@@ -1,5 +1,5 @@
 /**
- * WK-0240 stage 2: bootstrap and sync-contract deliver the shipped skill folders of agents/ into
+ * Bootstrap and sync-contract deliver the shipped skill folders of agents/ into
  * .claude/skills/ and .agents/skills/ (templates pattern, byte-identical);
  * sync-contract's warn-only user-global role/skill checks; the CLI and MCP
  * surfaces that carry the new `warnings` field.

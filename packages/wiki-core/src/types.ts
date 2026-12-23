@@ -812,7 +812,7 @@ export interface WikiManifest {
   runtimeFiles: string[];
   /** Required repo-local directory -> the install layer that ships it (WK-0261). */
   requiredSurfaces: Record<string, ContractLayer>;
-  /** install/wiki/templates/ filename -> the install layer that ships it (WK-0261). A
+  /** install/wiki/templates/ filename -> the install layer that ships it. A
    *  filename present on disk but absent here ships in no layer. */
   templateLayers: Record<string, ContractLayer>;
   /** agents/<name>/ -> the install layer that ships it, keyed by the agent's header name (= its folder name). An agent not named here is not shipped (the workers). */
