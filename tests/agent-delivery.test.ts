@@ -82,6 +82,7 @@ describe('one rendering path', () => {
       overseer: 'dispatch',
       planner: 'planning',
       resolve: 'planning',
+      'spec-check': 'planning',
     });
     expect(manifest).not.toHaveProperty('roleLayers');
     expect(manifest).not.toHaveProperty('skillLayers');
@@ -104,15 +105,39 @@ describe('one rendering path', () => {
     expect(hits).toEqual([]);
   });
 
-  it('a dispatch repository gets each seat and resolve as a skill folder in both harnesses, byte-identical to its prompt.md', async () => {
+  it('a dispatch repository gets each seat, resolve and the spec check as a skill folder in both harnesses, byte-identical to its prompt.md', async () => {
     const dir = await repoWith(true);
     await syncOk(dir);
-    for (const name of ['planner', 'orchestrator', 'overseer', 'resolve']) {
+    for (const name of ['planner', 'orchestrator', 'overseer', 'resolve', 'spec-check']) {
       const src = fs.readFileSync(path.join(KB_ROOT, 'agents', name, 'prompt.md'));
       for (const base of ['.claude/skills', '.agents/skills']) {
         expect(fs.readFileSync(path.join(dir, base, name, 'SKILL.md')).equals(src), `${base}/${name}`).toBe(true);
       }
       expect(fs.existsSync(path.join(dir, '.claude/commands', `${name}.md`))).toBe(false);
     }
+  });
+});
+
+describe('the spec check', () => {
+  it('ships to a repository with dispatch and to none without it', async () => {
+    const withDispatch = await repoWith(true);
+    await syncOk(withDispatch);
+    for (const base of ['.claude/skills', '.agents/skills']) {
+      expect(fs.existsSync(path.join(withDispatch, base, 'spec-check/SKILL.md')), base).toBe(true);
+    }
+
+    const wikiOnly = await repoWith(false);
+    await syncOk(wikiOnly);
+    for (const base of ['.claude/skills', '.agents/skills']) {
+      expect(fs.existsSync(path.join(wikiOnly, base, 'spec-check')), base).toBe(false);
+    }
+  });
+
+  it("the planner's Exit section names the redteam and spec-check agents, and the planner names no kb path", () => {
+    const text = fs.readFileSync(path.join(KB_ROOT, 'agents/planner/prompt.md'), 'utf8');
+    const exit = text.slice(text.indexOf('## Exit'), text.indexOf('## Enforced elsewhere'));
+    expect(exit).toContain('`redteam` agent');
+    expect(exit).toContain('`spec-check` agent');
+    expect(text).not.toContain('contract/');
   });
 });

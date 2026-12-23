@@ -52,8 +52,10 @@ const WIKI_DIRS = ['wiki/areas', 'wiki/decisions', 'wiki/initiatives', 'wiki/iss
 const PLANNING_FILES = [
   '.agents/skills/planner/SKILL.md',
   '.agents/skills/resolve/SKILL.md',
+  '.agents/skills/spec-check/SKILL.md',
   '.claude/skills/planner/SKILL.md',
   '.claude/skills/resolve/SKILL.md',
+  '.claude/skills/spec-check/SKILL.md',
   'docs/engineering_guidelines.md',
   'docs/run_metrics.md',
   'wiki/templates/chain-doc.md',

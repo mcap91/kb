@@ -34,7 +34,8 @@
     "orchestrator": "dispatch",
     "overseer": "dispatch",
     "planner": "planning",
-    "resolve": "planning"
+    "resolve": "planning",
+    "spec-check": "planning"
   },
   "docLayers": {
     "engineering_guidelines": "planning",
