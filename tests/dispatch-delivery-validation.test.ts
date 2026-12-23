@@ -46,7 +46,7 @@ async function setupRepo(opts: { mode: 'implement' | 'code_review'; registry?: s
   git(repo, 'config', 'user.name', 'Test User');
   const writeScope = opts.mode === 'implement' ? ['src/'] : [];
   const ho = `---
-id: HO-V0001
+id: HO-9100
 title: Delivery validation fixture
 mode: ${opts.mode}
 write_scope: ${JSON.stringify(writeScope)}
@@ -68,7 +68,7 @@ status: draft
 Fixture body.
 `;
   await mkdir(join(repo, 'wiki', 'handoffs'), { recursive: true });
-  await writeFile(join(repo, 'wiki', 'handoffs', 'HO-V0001.md'), ho, 'utf8');
+  await writeFile(join(repo, 'wiki', 'handoffs', 'HO-9100.md'), ho, 'utf8');
   await writeFile(join(repo, 'README.md'), 'fixture\n', 'utf8');
   await mkdir(join(repo, 'wiki', 'issues'), { recursive: true });
   await writeFile(
@@ -102,7 +102,7 @@ Fixture body.
   git(repo, 'add', '-A');
   git(repo, 'commit', '-m', 'initial commit');
   const head = git(repo, 'rev-parse', 'HEAD');
-  const hoPath = join(repo, 'wiki', 'handoffs', 'HO-V0001.md');
+  const hoPath = join(repo, 'wiki', 'handoffs', 'HO-9100.md');
   await writeFile(hoPath, (await readFile(hoPath, 'utf8')).replace('base_ref: null\n', `base_ref: null\nbase_sha: "${head}"\n`), 'utf8');
   git(repo, 'add', '-A');
   git(repo, 'commit', '-m', 'stamp');
@@ -188,7 +188,7 @@ function mockValidationSpawns(outcomes: Record<string, StepOutcome>): { callsFor
 async function dispatchFixture(repo: string) {
   return runDispatch({
     dir: repo,
-    handoff: 'wiki/handoffs/HO-V0001.md',
+    handoff: 'wiki/handoffs/HO-9100.md',
     model: 'claude-sonnet-5',
     backend: 'claude-saas',
     preflight: false,
@@ -239,7 +239,7 @@ describe('host validation at delivery (mocked spawnIsolated)', () => {
     expect(spawns.suiteCalls()).toBe(1);
     const evidence = JSON.parse(await readFile(await evidenceFile(result.data), 'utf8'));
     expect(evidence).toMatchObject({
-      handoff_id: 'HO-V0001',
+      handoff_id: 'HO-9100',
       run_id: result.data.runId,
       delivery_branch: 'dispatch/WK-9005',
       outcome: 'pass',

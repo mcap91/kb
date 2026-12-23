@@ -82,13 +82,44 @@ describe.skipIf(!BWRAP_FUNCTIONAL)('runHostValidation (WK-0294) — real bwrap',
   let port: number;
   let connections: number;
 
+  /** Hand-writes and commits `wiki/handoffs/<HANDOFF_ID>.md` (mode: implement) on the current branch, as a
+   * real delivery's own handoff is authored before the dispatch commit that names it. */
+  async function authorHandoff(): Promise<void> {
+    const path = join(repo, 'wiki', 'handoffs', `${HANDOFF_ID}.md`);
+    await mkdir(join(repo, 'wiki', 'handoffs'), { recursive: true });
+    await writeFile(
+      path,
+      [
+        '---',
+        `id: ${HANDOFF_ID}`,
+        'title: "Host validation fixture"',
+        'mode: implement',
+        'write_scope: []',
+        'base_ref: null',
+        'web: false',
+        'credentials: []',
+        'read_first: []',
+        'acceptance: ["The fixture delivers."]',
+        'validation: ["true"]',
+        'status: draft',
+        '---',
+        '',
+        `# ${HANDOFF_ID}`,
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', `author ${HANDOFF_ID}`);
+  }
+
   /** Commit `files` on dispatch/HO-9294 off the current HEAD; returns the delivery sha. */
   async function deliver(files: Record<string, string>): Promise<string> {
     const base = git(repo, 'rev-parse', '--abbrev-ref', 'HEAD');
     git(repo, 'checkout', '-q', '-b', `dispatch/${HANDOFF_ID}`);
     for (const [path, content] of Object.entries(files)) await writeFile(join(repo, path), content);
     git(repo, 'add', '-A');
-    git(repo, 'commit', '-q', '-m', 'delivery');
+    git(repo, 'commit', '-q', '-m', `dispatch: ${HANDOFF_ID}`);
     const sha = git(repo, 'rev-parse', 'HEAD');
     git(repo, 'checkout', '-q', base);
     return sha;
@@ -115,6 +146,7 @@ describe.skipIf(!BWRAP_FUNCTIONAL)('runHostValidation (WK-0294) — real bwrap',
     await writeFile(join(repo, 'README.md'), '# fixture\n');
     git(repo, 'add', '-A');
     git(repo, 'commit', '-q', '-m', 'init');
+    await authorHandoff();
     connections = 0;
     server = createServer((socket) => {
       connections += 1;
@@ -263,7 +295,7 @@ describe.skipIf(!BWRAP_FUNCTIONAL)('runHostValidation (WK-0294) — real bwrap',
     git(repo, 'checkout', '-q', '-b', `dispatch/${HANDOFF_ID}`);
     await symlink('.git', join(repo, '.claude'));
     git(repo, 'add', '-A');
-    git(repo, 'commit', '-q', '-m', 'symlinked delivery');
+    git(repo, 'commit', '-q', '-m', `dispatch: ${HANDOFF_ID}`);
     deliverySha = git(repo, 'rev-parse', 'HEAD');
     git(repo, 'checkout', '-q', base);
 
@@ -445,7 +477,7 @@ describe.skipIf(!BWRAP_FUNCTIONAL)('runHostValidation (WK-0294) — real bwrap',
       git(repo, 'checkout', '-q', `dispatch/${HANDOFF_ID}`);
       await writeFile(join(repo, 'more.txt'), 'more\n');
       git(repo, 'add', '-A');
-      git(repo, 'commit', '-q', '-m', 'second delivery commit');
+      git(repo, 'commit', '-q', '-m', `dispatch: ${HANDOFF_ID}`);
       const newSha = git(repo, 'rev-parse', 'HEAD');
       git(repo, 'checkout', '-q', '-');
       const second = await evidenceForDelivery(opts(newSha, reg()));
@@ -755,21 +787,29 @@ describe.skipIf(!BWRAP_FUNCTIONAL)('runHostValidation (WK-0294) — real bwrap',
       }
     });
 
-    it('records why when the baseline cannot run, and still reports fail', async () => {
-      deliverySha = await deliver({ 't.sh': 'exit 1\n' });
-      // The merge target now has no history in common with the delivery: no merge-base.
-      git(repo, 'checkout', '-q', '--orphan', 'unrelated');
+    // A delivery and a merge target with no common ancestor at all can no longer reach
+    // runBaseline's own no-merge-base branch: the chain walk refuses any such delivery first,
+    // because the delivery's own root commit then falls inside HEAD..deliverySha with zero
+    // parents, which the chain walk already refuses as not a linear chain. Pins that this
+    // refusal, not runBaseline's merge-base check, is what a reviewer now sees for this case.
+    it('refuses before any baseline runs when the delivery shares no history with the merge target', async () => {
+      const base = git(repo, 'rev-parse', '--abbrev-ref', 'HEAD');
+      const orphanBranch = `orphan-${randomUUID()}`;
+      git(repo, 'checkout', '-q', '--orphan', orphanBranch);
       git(repo, 'rm', '-rfq', '.');
-      await writeFile(join(repo, 'other.txt'), 'other\n');
+      await writeFile(join(repo, 't.sh'), 'exit 1\n');
       git(repo, 'add', '-A');
-      git(repo, 'commit', '-q', '-m', 'unrelated root');
+      git(repo, 'commit', '-q', '-m', `dispatch: ${HANDOFF_ID}`);
+      deliverySha = git(repo, 'rev-parse', 'HEAD');
+      git(repo, 'checkout', '-q', base);
       const result = await run(cmd);
-      expect(result.ok).toBe(true);
-      if (!result.ok) return;
-      expect(result.data.outcome).toBe('fail');
-      expect(result.data.baseline).toMatchObject({ status: 'not_run', reason: expect.stringContaining('no merge-base') });
-      expect(renderValidationEvidence(result.data)).toContain('did not run on the base commit');
-      expect(summarizeValidation(result.data)).toMatchObject({ baseline: { status: 'not_run' } });
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('BAD_RECORD');
+      expect(result.message).toContain('0 parents');
+      const evidencePath = join(repo, '.agent-runs', 'runs', HANDOFF_ID, RUN_ID, VALIDATION_EVIDENCE_FILE);
+      const read = await readValidationEvidence(evidencePath);
+      expect(read).toEqual({ ok: true, data: null });
     });
 
     // A timeout claims nothing about the code, so a baseline

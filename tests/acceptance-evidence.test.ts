@@ -21,7 +21,7 @@ import {
 } from '../packages/dispatch-core/src/acceptance-evidence.js';
 import { createHandoff } from '../packages/dispatch-core/src/create-handoff.js';
 import { runHostValidation } from '../packages/dispatch-core/src/host-validation.js';
-import { loadValidationRegistry } from '../packages/dispatch-core/src/repo-config.js';
+import type { ValidationRegistry } from '../packages/dispatch-core/src/repo-config.js';
 import { SLICE_ID, writeSliceWorkItem } from './helpers/slice-fixture.js';
 
 // ---------------------------------------------------------------------------
@@ -274,7 +274,7 @@ describe.skipIf(!BWRAP_FUNCTIONAL)('host validation acceptance evidence — real
     return { hoId, deliverySha };
   }
 
-  function runValidation(hoId: string, deliverySha: string, registry: Awaited<ReturnType<typeof loadValidationRegistry>>['data']) {
+  function runValidation(hoId: string, deliverySha: string, registry: ValidationRegistry | null) {
     return runHostValidation({
       dir: repo,
       handoffId: hoId,
