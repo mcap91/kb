@@ -22,6 +22,7 @@ import { mergeDelivery } from '../packages/dispatch-core/src/merge-delivery.js';
 import { runDispatch } from '../packages/dispatch-core/src/pipeline.js';
 import { dispatch, type DispatchCallOpts } from '../packages/dispatch-core/src/dispatch-background.js';
 import { reopenChainEnd } from '../packages/dispatch-core/src/reopen-delivery.js';
+import { walkChain } from '../packages/dispatch-core/src/work-item-chain.js';
 import { acquireLock, releaseLockIfOwned } from '../packages/dispatch-core/src/file-lock.js';
 import { ok as dispatchOk } from '../packages/dispatch-core/src/errors.js';
 import { getClonePathForRun } from '../packages/dispatch-core/src/clone.js';
@@ -747,6 +748,78 @@ describe('the resume limit counts reopens (max_resumes_per_slice)', () => {
   });
 });
 
+describe('a reopen keeps the chain\'s fix-up count; a reopened fix-up delivery still counts once', () => {
+  let repo: string;
+
+  beforeEach(async () => {
+    repo = await mkdtemp(join(tmpdir(), 'kb-kept-work-reopen-fixup-count-'));
+    await setupWkRepo(repo);
+  });
+
+  afterEach(async () => {
+    await rm(repo, { recursive: true, force: true });
+  });
+
+  async function countFixups(): Promise<number> {
+    const chain = await walkChain(repo, `dispatch/${WK_ID}`);
+    if (!chain.ok) throw new Error(chain.message);
+    return chain.data.membersNewestFirst.filter((m) => (m.handoff.fixup_context ?? '').trim() !== '').length;
+  }
+
+  it('the fix-up count is unchanged by two reopen rounds of a plain slice, and a reopened fix-up still counts once', async () => {
+    // (a) A fix-up earlier in the chain (s1), then a plain delivery of s2: the fix-up count is 1
+    // before any reopen of s2, and still 1 after two reopen-and-deliver rounds of s2 -- neither
+    // round is itself a fix-up, so reopening s2 never touches the count a fix-up elsewhere set.
+    await authorHandoff(repo, 'HO-9960', { slice: 's1' });
+    commitOnWorkItemBranch(repo, 'dispatch: HO-9960', { write: { 'src/s1.ts': 'export const s1 = 2;\n' } });
+    await authorHandoff(repo, 'HO-9961', { slice: 's1', fixupContext: 'fix s1' });
+    commitOnWorkItemBranch(repo, 'dispatch: HO-9961', { write: { 'src/s1.ts': 'export const s1 = 3;\n' } });
+    await writeDeliveredRun(repo, 'HO-9961');
+    await writeEvidence(repo, 'HO-9961');
+    await authorHandoff(repo, 'HO-9962', { slice: 's2' });
+    commitOnWorkItemBranch(repo, 'dispatch: HO-9962', { write: { 'src/s2.ts': 'export const s2 = 2;\n' } });
+
+    expect(await countFixups()).toBe(1);
+
+    for (let round = 1; round <= 2; round += 1) {
+      const { launch } = makeMockLaunch();
+      const result = await dispatch({ dir: repo, work_item: WK_ID, slice: 's2', resume: true, launch });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      const writtenHandoff = await parseHandoff(join(repo, result.data.handoffRelativePath));
+      if (!writtenHandoff.ok) throw new Error(writtenHandoff.message);
+      landPlumbingCommit(repo, WK_ID, `dispatch: ${writtenHandoff.data.id}`);
+      expect(await countFixups()).toBe(1);
+    }
+
+    // (b) A chain whose end is itself a fix-up delivery: resuming it with resume: true and the
+    // same fixup_context reopens it, the handoff dispatch writes carries that fixup_context, and
+    // after a hand-made delivery of that handoff the chain's fix-up count is exactly one higher
+    // than before the original fix-up (never two -- the reopened T never counts, only its
+    // replacement does).
+    const beforeOriginalFixup = await countFixups();
+    await authorHandoff(repo, 'HO-9980', { slice: 's2', fixupContext: 'fix s2 round 1' });
+    const tSha = commitOnWorkItemBranch(repo, 'dispatch: HO-9980', { write: { 'src/s2.ts': 'export const s2 = 3;\n' } });
+    expect(await countFixups()).toBe(beforeOriginalFixup + 1);
+
+    const { launch, calls } = makeMockLaunch();
+    const reopenResult = await dispatch({
+      dir: repo, work_item: WK_ID, slice: 's2', fixup_context: 'fix s2 round 1', resume: true, launch,
+    });
+    expect(reopenResult.ok).toBe(true);
+    if (!reopenResult.ok) return;
+    expect(reopenResult.data.reopened).toEqual({ handoff: 'HO-9980', sha: tSha });
+    expect(calls).toHaveLength(1);
+
+    const resumedHandoff = await parseHandoff(join(repo, reopenResult.data.handoffRelativePath));
+    if (!resumedHandoff.ok) throw new Error(resumedHandoff.message);
+    expect(resumedHandoff.data.fixup_context).toBe('fix s2 round 1');
+
+    landPlumbingCommit(repo, WK_ID, `dispatch: ${resumedHandoff.data.id}`);
+    expect(await countFixups()).toBe(beforeOriginalFixup + 1);
+  });
+});
+
 describe('checkAdmission re-applies the unfinished-work gate', () => {
   let repo: string;
 
@@ -1365,6 +1438,15 @@ describe('a reopened delivery resumes through the real pipeline', () => {
     expect(settingsInjection).toBeDefined();
     const allow: string[] = JSON.parse(settingsInjection?.content ?? '{}').permissions.allow;
     expect(allow).toContain(`Read(//${resumedCopyPath.replace(/^\/+/, '')})`);
+
+    const tipSha = git(repo, 'rev-parse', `dispatch/${WK_ID}`);
+    expect(git(repo, 'log', '-1', '--format=%s', tipSha)).toBe(`dispatch: ${created.data.handoffId}`);
+    expect(git(repo, 'rev-parse', `${tipSha}^{tree}`)).toBe(git(repo, 'rev-parse', `${tSha}^{tree}`));
+    expect(git(repo, 'rev-parse', `${tipSha}^`)).toBe(reopened.data.kept);
+    expect(git(repo, 'rev-list', '--count', `${reopened.data.kept}..${tipSha}`)).toBe('1');
+
+    const responseContent = await readFile(run.data.responsePath, 'utf8');
+    expect(responseContent).toContain('src/s2.ts');
   });
 
   it('a harness outcome of error ends no_deliverable with one more unfinished: commit (the tail is two commits long)', async () => {

@@ -1212,7 +1212,7 @@ export async function dispatch(opts: DispatchCallOpts): Promise<DispatchResult<D
     });
 
     if (!launched.ok) {
-      const handled = await handleLaunchFailure(launched, created.data.handoffPath, created.data.handoffId);
+      const handled = await handleLaunchFailure<DispatchOutcome>(launched, created.data.handoffPath, created.data.handoffId);
       return await withUndo(handled);
     }
 
