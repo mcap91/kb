@@ -29,7 +29,6 @@ import { closeSync, constants as fsConstants, createReadStream, existsSync, open
 import { randomUUID } from 'node:crypto';
 import { chmod, lstat, mkdir, readdir, readFile, readlink, realpath, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 import type { DispatchResult } from './errors.js';
 import { ok, fail } from './errors.js';
@@ -95,7 +94,7 @@ import { writeResponseDoc, buildProvenanceWriteBack, normalizeRawTokenCounts, co
 import { commitArtifacts, hostPathRoots, redactHostPaths } from './commit-artifacts.js';
 import { stageReviewEvidence, validateDelivery, type HostValidationSummary } from './host-validation.js';
 import { runPreflight, gateGitVersion } from './preflight.js';
-import { getRunDir, isRunId } from './paths.js';
+import { getKbRoot, getRunDir, isRunId } from './paths.js';
 import { writeJsonAtomic } from './run-state.js';
 import { getHostConfigPath, loadHostConfig } from './host-config.js';
 import { loadProfilesConfig, loadBackendsTable, loadLimitsConfig, DEFAULT_WORKER_TIMEOUT_SECONDS, type BackendFamily, type EffortMapping } from './repo-config.js';
@@ -205,21 +204,8 @@ export const FORWARDER_EXIT_TIMEOUT_MS = 5_000;
  */
 export const SALVAGE_BUDGET_MS = 2 * WORKER_KILL_GRACE_MS + 2 * DELIVERY_STEP_TIMEOUT_SECONDS * 1000 + 50_000;
 
-/**
- * WK-0125/DEC-0037: kb-owned location of the `kb-dispatch-recovery.v1` JSON
- * Schema (DEC-0009 carve-out — kb authors this format, so this is a
- * repo-root-relative lookup, not an external-shape assumption). Mirrors
- * createHandoff's own `KB_ROOT` resolution (that file lives at the same
- * `packages/dispatch-core/src/` depth, so the same three-levels-up walk
- * lands on the kb repo root whether running from `src/` or the compiled
- * `dist/`). Deliberately always the RUNNING kb checkout's own contract/ dir
- * — never `opts.dir` (the mother/consumer repo being dispatched into) — the
- * same "kb runs from its own checkout" convention this repo's CLAUDE.md
- * states for every kb invocation.
- */
-const THIS_DIR = dirname(fileURLToPath(import.meta.url));
-const KB_ROOT = resolve(THIS_DIR, '..', '..', '..');
-const RECOVERY_SCHEMA_PATH = join(KB_ROOT, 'contract', 'kb-dispatch-recovery.v1.schema.json');
+/** kb-owned location of the `kb-dispatch-recovery.v1` JSON Schema, in the running kb checkout's own `contract/` (never `opts.dir`, the repository being dispatched into). */
+const RECOVERY_SCHEMA_PATH = join(getKbRoot(), 'contract', 'kb-dispatch-recovery.v1.schema.json');
 /** In-jail materialization path for the injected schema (bwrapInjectedFiles — mirrors the claude settings.json convention at step 10 below). */
 const RECOVERY_SCHEMA_JAIL_PATH = '/tmp/kb-dispatch-recovery.v1.schema.json';
 

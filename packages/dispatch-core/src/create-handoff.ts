@@ -1,7 +1,6 @@
 import { execFile as execFileCb } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 
 import { allocate, readSection, readSliceSection, readSlices } from '@kb/wiki-core';
@@ -18,9 +17,8 @@ import { allFailedStepsTimedOut, evidenceForDelivery, readValidationEvidence, va
 import { loadLimitsConfig, loadValidationRegistry } from './repo-config.js';
 import { checkResumeLimit, checkUnfinishedTailBlocks, checkUnfinishedTailScope, findWorkItemChainHead, latestDeliveredRun, mergedSliceDeliveries, refuseConflictsWithHead, sliceChainState, walkChain, MAX_FIXUPS_PER_CHAIN, MAX_RESUMES_PER_SLICE, type WorkItemChainHead } from './work-item-chain.js';
 import { probeWikiSource } from './wiki-source.js';
+import { getKbRoot } from './paths.js';
 
-const THIS_DIR = dirname(fileURLToPath(import.meta.url));
-const KB_ROOT = resolve(THIS_DIR, '..', '..', '..');
 const execFile = promisify(execFileCb);
 
 /**
@@ -77,7 +75,7 @@ async function loadHandoffTemplate(targetDir: string): Promise<DispatchResult<st
   try {
     return ok(await readFile(repoTemplatePath, 'utf-8'));
   } catch {
-    const fallback = join(KB_ROOT, 'contract', 'templates', 'handoff.md');
+    const fallback = join(getKbRoot(), 'contract', 'templates', 'handoff.md');
     try {
       return ok(await readFile(fallback, 'utf-8'));
     } catch {

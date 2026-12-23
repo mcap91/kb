@@ -15,8 +15,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
-import { basename, dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { basename, join } from 'node:path';
 
 import type { DispatchResult } from './errors.js';
 import { fail, ok } from './errors.js';
@@ -28,17 +27,11 @@ import type { PiCompaction } from './adapters/pi.js';
 import type { BackendFamily } from './repo-config.js';
 import type { HostValidationBaselineSummary, HostValidationSummary, TimedOutStepSummary } from './host-validation.js';
 import { scrubText, type SecretValue } from './secret-scrub.js';
+import { getKbRoot } from './paths.js';
 import type { ParsedDeniedDestinations } from './tunnel.js';
 
-/**
- * kb-owned location of the vendored LiteLLM rate snapshot (WK-0123) — mirrors
- * pipeline.ts's `KB_ROOT` resolution (this file lives at the same
- * `packages/dispatch-core/src/` depth). Always the RUNNING kb checkout's own
- * `contract/` dir, never `opts.dir` (the mother repo being dispatched into).
- */
-const THIS_DIR = dirname(fileURLToPath(import.meta.url));
-const KB_ROOT = resolve(THIS_DIR, '..', '..', '..');
-const TOKEN_RATES_PATH = join(KB_ROOT, 'contract', 'token-rates.json');
+/** kb-owned location of the vendored LiteLLM rate snapshot, in the running kb checkout's own `contract/` (never `opts.dir`). */
+const TOKEN_RATES_PATH = join(getKbRoot(), 'contract', 'token-rates.json');
 
 /** One `contract/token-rates.json` row. `null` = no known rate for that bucket. */
 export interface TokenRateEntry {

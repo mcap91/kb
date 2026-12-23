@@ -30,7 +30,7 @@ import { createHandoff } from './create-handoff.js';
 import { deriveReview } from './derive-review.js';
 import type { HostValidationSummary } from './host-validation.js';
 import { resolveModelFromConfig, resolveModelByMode, resolveModelInferBackend } from './model-registry.js';
-import { getRunDir, isRunId } from './paths.js';
+import { getKbRoot, getRunDir, isRunId } from './paths.js';
 import { isAlive, isRunActive } from './run-state.js';
 import { writeJsonAtomic } from './run-state.js';
 import { acquireLock, releaseLockIfOwned } from './file-lock.js';
@@ -47,9 +47,7 @@ const POLL_INTERVAL_MS = 150;
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
 const controllerEntryPath = join(__dirname, 'dispatch-controller-entry.ts');
-// packages/dispatch-core/src/ -> packages/dispatch-core/ -> packages/ -> kb root.
-const kbRoot = join(__dirname, '..', '..', '..');
-const dispatchCliEntryPath = join(kbRoot, 'packages', 'dispatch-cli', 'src', 'index.ts');
+const dispatchCliEntryPath = join(getKbRoot(), 'packages', 'dispatch-cli', 'src', 'index.ts');
 
 export interface DispatchBackgroundOpts {
   dir: string;
@@ -91,7 +89,7 @@ async function buildControllerArgv(): Promise<DispatchResult<string[]>> {
   }
 
   const tsxPaths = [
-    join(__dirname, '..', '..', '..', 'node_modules', 'tsx', 'dist', 'loader.mjs'),
+    join(getKbRoot(), 'node_modules', 'tsx', 'dist', 'loader.mjs'),
     join(__dirname, '..', 'node_modules', 'tsx', 'dist', 'loader.mjs'),
   ];
   for (const loaderPath of tsxPaths) {
