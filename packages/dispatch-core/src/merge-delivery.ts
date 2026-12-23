@@ -158,11 +158,14 @@ import { commitExists, parseResponseDocFrontmatter, readChainReviews } from './c
 import type { DispatchResult } from './errors.js';
 import { ok, fail } from './errors.js';
 import {
+  checkAcceptanceEvidenceGate,
   codePathsBetween,
   evidenceForDelivery,
   evidenceForMergeResult,
+  evidenceUnmetRefusal,
   mergeResultGateRefusal,
   validationGateRefusal,
+  type EvidenceUnmetGate,
   type MergeValidationEvidence,
   type ValidationEvidence,
   type ValidationStepResult,
@@ -392,7 +395,10 @@ function checkReviewEvidence(reviewId: string, content: string): DispatchResult<
  */
 async function listUnmergedCommits(dir: string, range: string): Promise<DispatchResult<{ sha: string; subject: string }[]>> {
   try {
-    const { stdout } = await execFile('git', ['log', '--topo-order', '--format=%H%x09%s', range], { cwd: dir });
+    // --first-parent: a resolution's second parent is main's own history, merged in, never part of
+    // the chain this walks -- the chain itself is always linear through first parents,
+    // the same lineage walkChain follows, so this changes nothing for an ordinary linear range.
+    const { stdout } = await execFile('git', ['log', '--first-parent', '--topo-order', '--format=%H%x09%s', range], { cwd: dir });
     return ok(
       stdout
         .split('\n')
@@ -476,6 +482,13 @@ async function checkMembersAfterReviewAreFixups(
     }
     if (!afterReview) continue;
     if ((member.handoff.fixup_context ?? '').trim() !== '') continue;
+    if (member.mergeHead !== undefined) {
+      return fail(
+        'ADMISSION_FAILED',
+        `${member.commitSha} (${member.hoId}) is a resolution that merged main after review ${review.id} (reviewed_sha ${review.sha}) was derived — a resolution needs a review that covers it. Run dispatch with work_item and mode: code_review again — it derives a review of the head handoff, which becomes the governing review. An override cannot merge it.`,
+        { commitSha: member.commitSha, hoId: member.hoId, reviewId: review.id, reviewedSha: review.sha },
+      );
+    }
     return fail(
       'ADMISSION_FAILED',
       `${member.commitSha} (${member.hoId}) is a new slice, not a fix-up — it carries no fixup_context, so review ${review.id} (reviewed_sha ${review.sha}) never saw this delivery. Run dispatch with work_item and mode: code_review again — it derives a review of the head handoff, which becomes the governing review. An override cannot merge it.`,
@@ -684,7 +697,7 @@ async function trialMergeResultOrRefuse(dir: string, branchName: string, head: s
   if (trial.data.conflicts.length > 0) {
     return fail(
       'ADMISSION_FAILED',
-      `Merge result of ${branchName} into ${head12} could not be built: CONFLICT in ${trial.data.conflicts.join(', ')}. Nothing was committed and the working tree is unchanged. Surface to the operator.`,
+      `Merge result of ${branchName} into ${head12} could not be built: CONFLICT in ${trial.data.conflicts.join(', ')}. Nothing was committed and the working tree is unchanged. Next step: dispatch with work_item and resolve_conflicts: true; it resolves the conflict on the chain and keeps the built work.`,
       { conflicts: trial.data.conflicts },
     );
   }
@@ -962,6 +975,7 @@ function commitOverrideRecord(
   gate: ValidationGate,
   problems: readonly string[],
   mergeGate: MergeResultGate,
+  acceptanceGate: EvidenceUnmetGate | null,
 ): Promise<DispatchResult<string>> {
   const record = {
     schema_version: 1,
@@ -974,6 +988,7 @@ function commitOverrideRecord(
     actor_authenticated: false,
     surface: override.surface,
     problems,
+    acceptance_entries: acceptanceGate === null ? null : acceptanceGate.entries,
     evidence:
       gate.evidence === null
         ? null
@@ -1410,6 +1425,20 @@ export async function mergeDelivery(opts: MergeDeliveryOpts): Promise<DispatchRe
   if (!gateCheck.ok) return gateCheck;
   const gate = gateCheck.data;
 
+  // The one evidence-unmet rule, at this evidence gate and before the refusal of red evidence:
+  // H = every handoff id of the chain's members. An operator's override merges past it (below);
+  // it is never refused on its own once one is given.
+  const acceptanceGate = gate.evidence === null ? null : checkAcceptanceEvidenceGate(gate.evidence, new Set(members.map((m) => m.hoId)));
+  if (acceptanceGate !== null && opts.override === undefined) {
+    const chainEndHoId = members[0]!.hoId;
+    const chainEndSlice = members[0]!.handoff.slice ?? '';
+    const earlierOnly = acceptanceGate.entries.every((e) => !e.handoffs.includes(chainEndHoId));
+    const message =
+      `Host validation gate refused merge of ${branchName}: ${evidenceUnmetRefusal(acceptanceGate, { slice: chainEndSlice, workItem: opts.work_item })}` +
+      (earlierOnly ? " A named test of an earlier slice that a later slice changed on purpose needs the operator's override." : '');
+    return fail('SLICE_NOT_READY', message, { reason: 'evidence_unmet', entries: acceptanceGate.entries });
+  }
+
   // The new gate (points 2-6 above): the merge result itself, built without touching main.
   // H is read here, right after the branch-head gate; Point 3 checks again on H below, because
   // main can move while the branch-head gate runs.
@@ -1426,7 +1455,7 @@ export async function mergeDelivery(opts: MergeDeliveryOpts): Promise<DispatchRe
   const combinedProblems = [...gate.problems, ...mergeGate.problems];
 
   let overrideRecord: string | undefined;
-  if (combinedProblems.length > 0) {
+  if (combinedProblems.length > 0 || acceptanceGate !== null) {
     const override = opts.override;
     if (override === undefined) {
       if (gate.code === 'NO_VALIDATION_REGISTRY') {
@@ -1459,7 +1488,7 @@ export async function mergeDelivery(opts: MergeDeliveryOpts): Promise<DispatchRe
     if (override.reason.trim() === '' || override.actor.trim() === '') {
       return fail('BAD_RECORD', 'A merge override requires a non-empty reason and actor.');
     }
-    const recorded = await commitOverrideRecord(dir, handoff_id, reviewId, override, gate, combinedProblems, mergeGate);
+    const recorded = await commitOverrideRecord(dir, handoff_id, reviewId, override, gate, combinedProblems, mergeGate, acceptanceGate);
     if (!recorded.ok) return recorded;
     overrideRecord = recorded.data;
   }
@@ -1552,7 +1581,7 @@ export async function mergeDelivery(opts: MergeDeliveryOpts): Promise<DispatchRe
       if (retrial.data.conflicts.length > 0) {
         return fail(
           'ADMISSION_FAILED',
-          `Main moved from ${targetSha12} to ${h1_12} while the merge of ${branchName} was checked, and the merge on the new head could not be built: CONFLICT in ${retrial.data.conflicts.join(', ')}. Nothing was merged. ${committedNote} Next step: call merge-delivery again.`,
+          `Main moved from ${targetSha12} to ${h1_12} while the merge of ${branchName} was checked, and the merge on the new head could not be built: CONFLICT in ${retrial.data.conflicts.join(', ')}. Nothing was merged. ${committedNote} Next step: dispatch with work_item and resolve_conflicts: true; it resolves the conflict on the chain and keeps the built work.`,
           { conflicts: retrial.data.conflicts },
         );
       }

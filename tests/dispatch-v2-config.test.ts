@@ -17,6 +17,7 @@ import {
   loadBackendsTable,
   loadProfilesConfig,
   loadLimitsConfig,
+  loadValidationRegistry,
   DEFAULT_MAX_WORKER_TIMEOUT_SECONDS,
   DEFAULT_WORKER_TIMEOUT_SECONDS,
 } from '../packages/dispatch-core/src/repo-config.js';
@@ -1316,6 +1317,56 @@ describe('repo-config.ts — wiki/.dispatch/ table loaders', () => {
       expect(result.message).toContain('max_worker_timeout_seconds');
     });
 
+    it('loads max_conflict_resolutions_per_chain alongside max_worker_timeout_seconds, with no unknown-key warning', async () => {
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        await writeDispatchConfig(
+          dir,
+          'limits.json',
+          JSON.stringify({ schema_version: 1, max_worker_timeout_seconds: 3600, max_conflict_resolutions_per_chain: 5 }),
+        );
+
+        const result = await loadLimitsConfig(dir);
+        expect(result.ok).toBe(true);
+        if (!result.ok) return;
+        expect(result.data).toEqual({ maxWorkerTimeoutSeconds: 3600, maxConflictResolutionsPerChain: 5 });
+        expect(warnSpy).not.toHaveBeenCalled();
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
+
+    it('leaves maxConflictResolutionsPerChain undefined when the key is absent', async () => {
+      await writeDispatchConfig(dir, 'limits.json', JSON.stringify({ schema_version: 1, max_worker_timeout_seconds: 3600 }));
+
+      const result = await loadLimitsConfig(dir);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.data.maxConflictResolutionsPerChain).toBeUndefined();
+    });
+
+    it('leaves maxConflictResolutionsPerChain undefined when limits.json is absent', async () => {
+      const result = await loadLimitsConfig(dir);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.data.maxConflictResolutionsPerChain).toBeUndefined();
+    });
+
+    it.each([0, -1, 1.5, '5'])('refuses a max_conflict_resolutions_per_chain of %j, naming the file and the key', async (badValue) => {
+      await writeDispatchConfig(
+        dir,
+        'limits.json',
+        JSON.stringify({ schema_version: 1, max_worker_timeout_seconds: 3600, max_conflict_resolutions_per_chain: badValue }),
+      );
+
+      const result = await loadLimitsConfig(dir);
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('BAD_RECORD');
+      expect(result.message).toContain('limits.json');
+      expect(result.message).toContain('max_conflict_resolutions_per_chain');
+    });
+
     it('every JSON example in the scaffolded README\'s limits.json section loads through loadLimitsConfig', async () => {
       const init = await initDispatch({ dir });
       expect(init.ok).toBe(true);
@@ -1337,6 +1388,74 @@ describe('repo-config.ts — wiki/.dispatch/ table loaders', () => {
     });
   });
 });
+
+// ---------------------------------------------------------------------------
+// repo-config.ts — validation.json {junit_report} placeholder
+// ---------------------------------------------------------------------------
+
+describe('loadValidationRegistry — {junit_report} placeholder', () => {
+  let dir: string;
+
+  beforeEach(async () => {
+    dir = await createTempDir('kb-validation-placeholder-');
+  });
+
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it('loads a registry whose one command holds the {junit_report} placeholder', async () => {
+    await writeDispatchConfig(
+      dir,
+      'validation.json',
+      JSON.stringify({
+        schema_version: 1,
+        commands: [{ name: 'test', argv: ['npm', 'test', '--', '--outputFile.junit={junit_report}'], timeout_ms: 600000 }],
+      }),
+    );
+    const result = await loadValidationRegistry(dir);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data?.commands[0]?.argv).toEqual(['npm', 'test', '--', '--outputFile.junit={junit_report}']);
+  });
+
+  it('refuses a registry whose two commands hold the {junit_report} placeholder', async () => {
+    await writeDispatchConfig(
+      dir,
+      'validation.json',
+      JSON.stringify({
+        schema_version: 1,
+        commands: [
+          { name: 'test', argv: ['npm', 'test', '--outputFile.junit={junit_report}'], timeout_ms: 600000 },
+          { name: 'other', argv: ['npm', 'run', 'other', '--outputFile.junit={junit_report}'], timeout_ms: 600000 },
+        ],
+      }),
+    );
+    const result = await loadValidationRegistry(dir);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('BAD_RECORD');
+    expect(result.message).toContain('validation.json');
+  });
+
+  it('refuses a registry whose "setup" holds the {junit_report} placeholder', async () => {
+    await writeDispatchConfig(
+      dir,
+      'validation.json',
+      JSON.stringify({
+        schema_version: 1,
+        setup: { argv: ['npm', 'ci', '--outputFile.junit={junit_report}'], timeout_ms: 600000 },
+        commands: [{ name: 'test', argv: ['npm', 'test'], timeout_ms: 600000 }],
+      }),
+    );
+    const result = await loadValidationRegistry(dir);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('BAD_RECORD');
+    expect(result.message).toContain('"setup"');
+  });
+});
+
 
 // ---------------------------------------------------------------------------
 // ho.ts — vars frontmatter field (PLN-0004 S3)

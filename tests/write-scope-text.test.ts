@@ -37,23 +37,14 @@ const PLANNER_TEST_SCOPE_PARAGRAPH =
   'the worker starts, and the worker writes it in place. A test directory is an entry only when the ' +
   'slice deletes, renames or moves a file under it, or edits the hits of a search the worker runs and ' +
   "the slice section names; the section says which. The work item's own `write_scope` field follows " +
-  'the same rule. `parallel-check` compares these entries: a test directory in one work item conflicts ' +
-  'with every other work item that writes a test, so the two do not build at once.';
+  "the same rule.";
 
 const TEMPLATE_WRITE_SCOPE_SENTENCE =
   '`write_scope` names each file the slice creates or edits, its test files included; a test directory ' +
   '(with `/`) only when the slice deletes, renames or moves a file under it, or edits the hits of a ' +
   "search its section names.";
 
-const ORCHESTRATOR_PARALLEL_SENTENCE =
-  'Two work items build at once only when `parallel-check` passes for them; the slices of one work ' +
-  'item are always sequential.';
-
 const overseerPath = path.join(repoRoot, 'agents/overseer/prompt.md');
-
-const OVERSEER_PARALLEL_SENTENCE =
-  'Before you recommend that two work items build at once, run `parallel-check` for them, and ' +
-  'recommend it only when the check passes.';
 
 const OVERSEER_DEFECT_SENTENCE =
   "When you confirm a defect, take the orchestrator's path: if it lies inside the scope of an open " +
@@ -77,12 +68,6 @@ const ORCHESTRATOR_WIDENING_SENTENCE_1 =
 
 const ORCHESTRATOR_WIDENING_SENTENCE_2 =
   'This widening is the one exception to the condition that the scope does not change.';
-
-const ORCHESTRATOR_WIDENING_SENTENCE_3 =
-  "Before that fix-up, run `parallel-check` for the work item against every other work item whose build " +
-  'chain has not merged; when it fails, the two build one at a time: dispatch nothing more for this work ' +
-  'item until the other has merged, and when the other already waits on this one, stop and report to ' +
-  'the operator.';
 
 const MANAGED_BLOCK_SENTENCES =
   'An entry that ends with `/` is a directory; any other entry is one file, which a worker can edit in ' +
@@ -149,18 +134,16 @@ describe('a slice names the test files it writes', () => {
     expect(templateText).toContain('| s2 | _second slice_ | path/to/other.ts, path/to/other.test.ts | s1 |');
   });
 
-  // Why: the orchestrator role must say parallel-check, not seat judgment, decides whether two work items build at once.
-  it('states the parallel-check sentence in the orchestrator role, and drops the judgment-call sentence it replaces', () => {
+  // Why: this older judgment-call sentence stays gone regardless of what replaces it.
+  it('states no lingering judgment-call sentence in the orchestrator role', () => {
     const orchestratorText = fs.readFileSync(orchestratorPath, 'utf-8');
-    expect(orchestratorText).toContain(ORCHESTRATOR_PARALLEL_SENTENCE);
     expect(orchestratorText).not.toContain('Decide which work items can be dispatched in parallel');
   });
 
   // Why: the overseer recommends what builds side by side and files the work a defect needs, so its
   // role names the check it runs first and the path a defect takes.
-  it('states the parallel-check sentence, the defect path, the wiki-edit sentence and the ruling shape in the overseer role', () => {
+  it('states the defect path, the wiki-edit sentence and the ruling shape in the overseer role', () => {
     const overseerText = fs.readFileSync(overseerPath, 'utf-8');
-    expect(overseerText).toContain(OVERSEER_PARALLEL_SENTENCE);
     expect(overseerText).toContain(OVERSEER_DEFECT_SENTENCE);
     expect(overseerText).toContain(OVERSEER_EDIT_SENTENCE);
     expect(overseerText).toContain(OVERSEER_RULING_SHAPE);
@@ -179,9 +162,52 @@ describe('a slice names the test files it writes', () => {
     const orchestratorText = fs.readFileSync(orchestratorPath, 'utf-8');
     expect(orchestratorText).toContain(ORCHESTRATOR_WIDENING_SENTENCE_2);
   });
+});
 
-  it('states the third widening sentence (parallel-check against every unmerged work item, fail builds one at a time) in the orchestrator role', () => {
+// Why (2026-12-22 ruling): a shared path never holds a build back; limits on building at once live in
+// code (parallel-check's own dependency and trial-merge checks), never in a sentence any role text or
+// REFERENCE carries. The five sentences this slice removes, plus the generic patterns a future edit
+// might reintroduce them under, are checked here so a planted replacement sentence is caught too.
+const REMOVED_PARALLEL_GATE_SENTENCES = [
+  'Two work items build at once only when `parallel-check` passes for them;',
+  "Before that fix-up, run `parallel-check` for the work item against every other work item whose build " +
+    'chain has not merged; when it fails, the two build one at a time: dispatch nothing more for this work ' +
+    'item until the other has merged, and when the other already waits on this one, stop and report to ' +
+    'the operator.',
+  'Before you recommend that two work items build at once, run `parallel-check` for them, and ' +
+    'recommend it only when the check passes.',
+  '`parallel-check` compares these entries: a test directory in one work item conflicts ' +
+    'with every other work item that writes a test, so the two do not build at once.',
+  'Before two work items build at once, call `parallel-check` with both; build them side by side only when it passes.',
+];
+
+const PARALLEL_GATE_PATTERNS = ['only when `parallel-check` passes', 'only when it passes'];
+
+function gatesBuildOnParallelCheck(text: string): boolean {
+  return (
+    REMOVED_PARALLEL_GATE_SENTENCES.some((sentence) => text.includes(sentence)) ||
+    PARALLEL_GATE_PATTERNS.some((pattern) => text.includes(pattern))
+  );
+}
+
+describe('building at once never depends on parallel-check passing', () => {
+  // Why: shows the check bites — it must catch the old, removed sentence before it catches nothing.
+  it('flags a planted sentence that gates building at once on parallel-check passing', () => {
+    const planted =
+      'Two work items build at once only when `parallel-check` passes for them; the slices of one ' +
+      'work item are always sequential.';
+    expect(gatesBuildOnParallelCheck(planted)).toBe(true);
+    expect(gatesBuildOnParallelCheck('build them side by side only when it passes.')).toBe(true);
+  });
+
+  it('finds none of the removed sentences, and no generic gate pattern, in the orchestrator, overseer, planner roles or REFERENCE', () => {
     const orchestratorText = fs.readFileSync(orchestratorPath, 'utf-8');
-    expect(orchestratorText).toContain(ORCHESTRATOR_WIDENING_SENTENCE_3);
+    const overseerText = fs.readFileSync(overseerPath, 'utf-8');
+    const plannerText = fs.readFileSync(plannerPath, 'utf-8');
+
+    expect(gatesBuildOnParallelCheck(orchestratorText)).toBe(false);
+    expect(gatesBuildOnParallelCheck(overseerText)).toBe(false);
+    expect(gatesBuildOnParallelCheck(plannerText)).toBe(false);
+    expect(gatesBuildOnParallelCheck(REFERENCE)).toBe(false);
   });
 });

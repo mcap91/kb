@@ -179,6 +179,12 @@ Command Options:
     --export-mounts <csv>    With --work-item or a job mode: export mount paths granted to the written handoff, comma-separated (empty when omitted; a fix-up copies it from the handoff it repairs instead). Refused together with --mode code_review
     --worker-timeout-seconds <n>  With --work-item or a job mode: worker watchdog override in seconds for the written handoff (a fix-up copies it from the handoff it repairs instead). Refused together with --mode code_review
     --vars <csv>             With --work-item, a fix-up of --work-item, or a job mode: KEY=value vars, comma-separated, written into the handoff (a fix-up copies it from the handoff it repairs when omitted). Refused together with --mode code_review
+    --resolve-conflicts       With --work-item alone: resolves a conflict on its chain -- the worker starts from
+                             git's merge of HEAD into the chain end and resolves the conflicted paths; a clean
+                             delivery lands as a two-parent resolution commit (chain end, HEAD). Refused
+                             INVALID_HANDOFF with --slice, --fixup-context, --resume, --mode or any job-only field,
+                             naming both. Refused INVALID_HANDOFF when the work item has no unmerged delivery, or
+                             when its chain end merges clean with HEAD -- no handoff is written either way.
     --resume                 With --work-item alone or with --fixup-context: turns the chain end's delivery back
                              into kept work (one unfinished: commit carrying its own tree and parent), then
                              resumes it through the existing kept-work path -- no fix-up counted, no planning
@@ -208,12 +214,13 @@ Command Options:
       3  watcher timeout (run still non-terminal) — the run may still be going; run the watch again
       4  state unreadable or wait error
 
-  parallel-check              Whether two or more work items (and, optionally, branches) can be
-                               built at the same time. Prints one PASS or FAIL line per check, its
-                               subjects and its detail; exits 0 only when every check passes. A
-                               refusal prints [<code>] <message> and exits non-zero. Carries no
-                               server-stale note: use the MCP tool for that, or check the work
-                               items' write scopes by hand.
+  parallel-check              What building two or more work items (and, optionally, branches) at
+                               the same time would touch. Prints one PASS or FAIL line per check,
+                               its subjects and its detail; a shared or stale write path reports
+                               PASS, never FAIL. Exits 0 unless a dependency link or a trial-merge
+                               conflict is found. A refusal prints [<code>] <message> and exits
+                               non-zero. Carries no server-stale note: use the MCP tool for that, or
+                               check the work items' write scopes by hand.
     --dir <path>             Repository root directory (required)
     --work-items <csv>       Work item ids (e.g. WK-####), comma-separated
     --branches <csv>         Branch refs to trial-merge with HEAD and with each other, comma-separated
@@ -455,6 +462,7 @@ async function cmdDispatch(args: string[]): Promise<number> {
   const json = getFlag(args, '--json');
   const wait = getFlag(args, '--wait');
   const resume = getFlagOrUndefined(args, '--resume');
+  const resolveConflicts = getFlagOrUndefined(args, '--resolve-conflicts');
   const workerTimeoutSeconds = getFlagValue(args, '--worker-timeout-seconds');
 
   if (!dir) {
@@ -487,6 +495,7 @@ async function cmdDispatch(args: string[]): Promise<number> {
     worker_timeout_seconds: workerTimeoutSeconds === undefined ? undefined : Number(workerTimeoutSeconds),
     vars: job.vars,
     resume,
+    resolve_conflicts: resolveConflicts,
   });
   if (!result.ok) {
     if (json) {

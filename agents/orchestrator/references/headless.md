@@ -20,7 +20,7 @@ Headless rules:
    `wiki/.dispatch/limits.json`, three when the key is absent; `dispatch` refuses `FIXUP_LIMIT` past it); past
    that the chain stops and goes in your report, not into one more fix-up.
 2. Stop and escalate — end the run with the statement form in `wiki/templates/escalation.md`, not a
-   workaround — on: a chain past its fix-up limit, a work item that needs more than four slices, a merge conflict,
+   workaround — on: a chain past its fix-up limit, a work item that needs more than four slices,
    a refusal or run outcome that needs operator action, a dead credential, or a new design decision. Inside
    that limit you may add or split slices as the role says; you never send a work item back to planning. A merge override needs an operator instruction you do
    not have; never request or apply one.

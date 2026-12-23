@@ -361,8 +361,8 @@ describe('create-handoff: a later slice', () => {
     expect((created.detail as { conflicts: string[] }).conflicts).toEqual(['conflict.txt']);
     expect((created.detail as { base_ref: string }).base_ref).toBe(`dispatch/${WK}`);
     expect(created.message).toContain('conflict.txt');
-    expect(created.message).toContain('Next step: stop and report to the operator.');
-    expect(created.message).toContain('abandon-delivery');
+    expect(created.message).toContain('resolve_conflicts');
+    expect(created.message).not.toContain('abandon-delivery');
     expect(await readdir(join(repo, 'wiki', 'handoffs'))).toEqual(before);
   });
 
@@ -415,8 +415,8 @@ describe('create-handoff: a fix-up', () => {
     expect(fixup.error).toBe('SLICE_NOT_READY');
     expect((fixup.detail as { reason: string }).reason).toBe('conflicts_with_head');
     expect((fixup.detail as { conflicts: string[] }).conflicts).toEqual(['conflict.txt']);
-    expect(fixup.message).toContain('Next step: stop and report to the operator.');
-    expect(fixup.message).toContain('abandon-delivery');
+    expect(fixup.message).toContain('resolve_conflicts');
+    expect(fixup.message).not.toContain('abandon-delivery');
     expect(await readdir(join(repo, 'wiki', 'handoffs'))).toEqual(before);
   });
 });
@@ -461,8 +461,8 @@ describe('derive-review', () => {
     expect((result.detail as { reason: string }).reason).toBe('conflicts_with_head');
     expect((result.detail as { conflicts: string[] }).conflicts).toEqual(['conflict.txt']);
     expect((result.detail as { base_ref: string }).base_ref).toBe(`dispatch/${WK}`);
-    expect(result.message).toContain('Next step: stop and report to the operator.');
-    expect(result.message).toContain('abandon-delivery');
+    expect(result.message).toContain('resolve_conflicts');
+    expect(result.message).not.toContain('abandon-delivery');
     expect(await readdir(join(repo, 'wiki', 'handoffs'))).toEqual(before);
   });
 
@@ -575,11 +575,13 @@ describe('shipped text names conflicts_with_head', () => {
     }
   });
 
-  it('the dispatch and abandon-delivery tool descriptions contain conflicts_with_head', () => {
-    for (const name of ['dispatch', 'abandon-delivery']) {
-      const tool = tools.find((candidate) => candidate.name === name);
-      expect(tool, name).toBeTruthy();
-      expect(tool?.description, name).toContain('conflicts_with_head');
-    }
+  it('the dispatch tool description contains conflicts_with_head; abandon-delivery no longer names it', () => {
+    const dispatchTool = tools.find((candidate) => candidate.name === 'dispatch');
+    expect(dispatchTool).toBeTruthy();
+    expect(dispatchTool?.description).toContain('conflicts_with_head');
+
+    const abandonTool = tools.find((candidate) => candidate.name === 'abandon-delivery');
+    expect(abandonTool).toBeTruthy();
+    expect(abandonTool?.description).not.toContain('conflicts_with_head');
   });
 });

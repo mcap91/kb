@@ -49,6 +49,7 @@ Body sections:
   Scope       — boundaries, approach, what's explicitly out of scope.
   Checklist   — add items as work progresses; not required at creation.
   Acceptance  — testable criteria that define "done"; each names its check (a command, a test or a live proof) and the result it expects.
+                An item that a test shows ends with Check: test `<path>` "<name>": the test file and the name, a plain string, of the test the worker writes; an item that no test can show names its check in words.
   Notes       — context, links, discussion. Optional.
   Slices      — body table listing the work item's build units, one handoff per row; the slices are built as one chain, reviewed once and merged together; in a repo where dispatch is set up, every work item that will be built declares it, one row included; in a wiki-only repo it is optional. One row with no slice section is the normal shape for work one worker builds (a dispatch repo's `dispatch --work-item` starts it in a single call); several rows are the planner's choice to split a work item that needs more than one chained step. A work item has at most four slices; work that needs more is several work items. See the commented example below Notes.
   Resolutions — optional append-only body table of in-run decisions; see the commented
@@ -98,7 +99,7 @@ _what this slice builds, written for a worker with no other context_
 
 #### Acceptance
 
-- _a checkable criterion for this slice_
+- _what the test must show, and the wrong behavior it rejects_. Check: test `path/to/file.test.ts` "rejects an empty name"
 - _another criterion_
 
 ### Slice s2

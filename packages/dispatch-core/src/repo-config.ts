@@ -601,6 +601,14 @@ export interface LimitsConfig {
    * the caller then falls back to that constant.
    */
   deliveryStepTimeoutSeconds?: number;
+  /**
+   * Repo-owned cap on how many conflict resolutions a work item's unmerged chain may hold,
+   * applied by the resolve_conflicts authoring check in place of
+   * `MAX_CONFLICT_RESOLUTIONS_PER_CHAIN` (work-item-chain.ts). Absent when `limits.json` is
+   * absent or the key is absent — the caller then falls back to that constant. Resolutions
+   * never count toward `maxFixupsPerChain`, and fix-ups never count toward this one.
+   */
+  maxConflictResolutionsPerChain?: number;
 }
 
 const LIMITS_FILE = 'limits.json';
@@ -611,6 +619,7 @@ const LIMITS_KNOWN_KEYS = new Set([
   'max_fixups_per_chain',
   'max_resumes_per_slice',
   'delivery_step_timeout_seconds',
+  'max_conflict_resolutions_per_chain',
 ]);
 
 /**
@@ -679,6 +688,15 @@ export async function loadLimitsConfig(dir: string): Promise<DispatchResult<Limi
     deliveryStepTimeoutSeconds = rawDeliveryStepTimeout;
   }
 
+  const rawMaxResolutions = loaded.data.max_conflict_resolutions_per_chain;
+  let maxConflictResolutionsPerChain: number | undefined;
+  if (rawMaxResolutions !== undefined) {
+    if (typeof rawMaxResolutions !== 'number' || !Number.isInteger(rawMaxResolutions) || rawMaxResolutions <= 0) {
+      return fail('BAD_RECORD', `${LIMITS_FILE}: "max_conflict_resolutions_per_chain" must be a positive integer.`);
+    }
+    maxConflictResolutionsPerChain = rawMaxResolutions;
+  }
+
   const rawDefault = loaded.data.default_worker_timeout_seconds;
   if (rawDefault === undefined) {
     return ok({
@@ -686,6 +704,7 @@ export async function loadLimitsConfig(dir: string): Promise<DispatchResult<Limi
       ...(maxFixupsPerChain !== undefined ? { maxFixupsPerChain } : {}),
       ...(maxResumesPerSlice !== undefined ? { maxResumesPerSlice } : {}),
       ...(deliveryStepTimeoutSeconds !== undefined ? { deliveryStepTimeoutSeconds } : {}),
+      ...(maxConflictResolutionsPerChain !== undefined ? { maxConflictResolutionsPerChain } : {}),
     });
   }
   if (typeof rawDefault !== 'number' || !Number.isInteger(rawDefault) || rawDefault <= 0) {
@@ -704,6 +723,7 @@ export async function loadLimitsConfig(dir: string): Promise<DispatchResult<Limi
     ...(maxFixupsPerChain !== undefined ? { maxFixupsPerChain } : {}),
     ...(maxResumesPerSlice !== undefined ? { maxResumesPerSlice } : {}),
     ...(deliveryStepTimeoutSeconds !== undefined ? { deliveryStepTimeoutSeconds } : {}),
+    ...(maxConflictResolutionsPerChain !== undefined ? { maxConflictResolutionsPerChain } : {}),
   });
 }
 
@@ -719,6 +739,15 @@ export interface ValidationCommand {
   argv: string[];
   timeout_ms: number;
 }
+
+/**
+ * Placeholder a registered command's argv may hold (inside any string): the host
+ * replaces it with the absolute path of a fresh JUnit report inside the validation clone
+ * (`<clone>/.kb-junit/report.xml`) before the command runs, and keeps the placeholder text in
+ * the recorded step's own `argv`. At most one registered command may hold it; `setup` may not.
+ */
+export const JUNIT_REPORT_PLACEHOLDER = '{junit_report}';
+
 
 /**
  * `wiki/.dispatch/validation.json` — the sole source of host-run commands
@@ -840,6 +869,20 @@ export async function loadValidationRegistry(dir: string): Promise<DispatchResul
       return fail('BAD_RECORD', `${VALIDATION_FILE}: "data_mounts" must be an array of absolute paths.`);
     }
     dataMounts.push(...(raw.data_mounts as string[]));
+  }
+
+  // At most one registered command may hold the JUnit-report placeholder; `setup`
+  // may never hold it (it is not a test-reporting step).
+  if (setup !== null && setup.argv.some((a) => a.includes(JUNIT_REPORT_PLACEHOLDER))) {
+    return fail('BAD_RECORD', `${VALIDATION_FILE}: "setup" must not use the ${JUNIT_REPORT_PLACEHOLDER} placeholder.`);
+  }
+  const placeholderCommands = commands.filter((c) => c.argv.some((a) => a.includes(JUNIT_REPORT_PLACEHOLDER)));
+  if (placeholderCommands.length > 1) {
+    return fail(
+      'BAD_RECORD',
+      `${VALIDATION_FILE}: more than one command uses the ${JUNIT_REPORT_PLACEHOLDER} placeholder ` +
+        `(${placeholderCommands.map((c) => c.name).join(', ')}); only one is allowed.`,
+    );
   }
 
   return ok({ setup, commands, env, runtime_paths: runtimePaths, data_mounts: dataMounts });

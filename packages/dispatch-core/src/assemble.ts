@@ -15,6 +15,7 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import { parseAcceptanceClause } from './acceptance-evidence.js';
 import type { DispatchResult } from './errors.js';
 import { ok } from './errors.js';
 import { agentFileFail, loadAgentFile } from './agent-files.js';
@@ -252,6 +253,12 @@ export interface ResumedWork {
    * that copy's absolute path, or `null` when the handoff left no response doc to copy.
    */
   reports: { handoff: string; path: string | null }[];
+  /**
+   * Acceptance-evidence entries code found missing or failing at the newest reopened delivery of
+   * the tail (`resume: true` turned back into kept work) -- absent when the tail holds no reopened
+   * delivery, or that delivery's named tests all passed.
+   */
+  unmetEntries?: { path: string; name: string; result: string }[];
 }
 
 function resumedWorkText(resumed: ResumedWork): string {
@@ -260,18 +267,37 @@ function resumedWorkText(resumed: ResumedWork): string {
       ? `${report.path}: the report of the run that left this work (${report.handoff}), its diagnosis of what is done and what remains. Read it; it is not a verdict.`
       : `${report.handoff} left no report.`,
   );
+  const unmetSection =
+    resumed.unmetEntries === undefined || resumed.unmetEntries.length === 0
+      ? ''
+      : '\n\nCode found these named tests missing or failing at that delivery; the task is not finished until each ' +
+        'exists in its file with its name, written as a plain string literal, and passes.\n' +
+        resumed.unmetEntries.map((e) => `${e.path} "${e.name}" (${e.result})`).join('\n');
   return (
     `This handoff's branch ends in unfinished work of this slice from a run that stopped: ${resumed.commits.join(', ')}. ` +
     'It is already in your working tree. See it with `git diff ' +
     resumed.diffBase +
     '` (the newest delivery below it, or the branch\'s base when there is none). ' +
     'Check it against the task, keep what is right, fix what is not, and finish the task.\n\n' +
-    reportLines.join('\n')
+    reportLines.join('\n') +
+    unmetSection
   );
 }
 
 /** Heading of the findings section an implement fix-up prompt renders; createHandoff's generated objective names it. */
 export const FIXUP_FINDINGS_HEADING = '### Findings to fix (the task of this handoff)';
+
+/**
+ * Appended to `### Acceptance Criteria` only when at least one item parses to one or more
+ * test-evidence entries (`acceptance-evidence.ts`'s `parseAcceptanceClause`); an acceptance list
+ * that names no test renders unchanged, so the golden prompts of `tests/agent-files.test.ts`
+ * never see this text.
+ */
+export const ACCEPTANCE_TEST_FORM_PARAGRAPH =
+  'An item that ends with Check: test `<path>` "<name>" names a test you write: put it in that file, with that ' +
+  "name written as one plain string literal in the test's call, not built by it.each, a template string or " +
+  'concatenation. After delivery, code checks that the delivered file holds the name and that the registered ' +
+  'test run reports that test passed; a named test that is missing or failing holds the work item back.';
 
 export async function assemblePrompt(
   handoff: Handoff,
@@ -361,7 +387,12 @@ export async function assemblePrompt(
   }
 
   if (modeParts.includeAcceptance) {
-    sections.push(`### Acceptance Criteria\n${bulletList(handoff.acceptance)}`);
+    const namesTest = handoff.acceptance.some((item) => {
+      const parsed = parseAcceptanceClause(item);
+      return parsed.ok && parsed.data !== null;
+    });
+    const acceptanceSection = `### Acceptance Criteria\n${bulletList(handoff.acceptance)}`;
+    sections.push(namesTest ? `${acceptanceSection}\n\n${ACCEPTANCE_TEST_FORM_PARAGRAPH}` : acceptanceSection);
   }
 
   if (modeParts.includeValidation) {

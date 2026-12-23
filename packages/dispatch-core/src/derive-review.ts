@@ -60,7 +60,15 @@ import { buildReadingList } from './reading-list.js';
 import type { CreateHandoffOpts } from './types.js';
 import type { DispatchResult } from './errors.js';
 import { ok, fail } from './errors.js';
-import { evidenceForDelivery, renderValidationEvidence, summarizeValidation, validationEvidencePath, type HostValidationSummary } from './host-validation.js';
+import {
+  checkAcceptanceEvidenceGate,
+  evidenceForDelivery,
+  evidenceUnmetRefusal,
+  renderValidationEvidence,
+  summarizeValidation,
+  validationEvidencePath,
+  type HostValidationSummary,
+} from './host-validation.js';
 import { loadValidationRegistry } from './repo-config.js';
 import { checkUnfinishedTailBlocks, DISPATCH_COMMIT_SUBJECT, findWorkItemChainHead, latestDeliveredRun, peekUnfinishedTail, refuseConflictsWithHead, undeliveredSlices, walkChain, type ChainMember } from './work-item-chain.js';
 
@@ -81,18 +89,29 @@ function buildObjective(params: {
   rangeBase: string;
   headSha: string;
   membersOldestFirst: readonly ChainMember[];
+  /** Set only when the chain carries a resolution: the newest resolution's `merge_head`, used in
+   * place of `rangeBase` for the trailing range line, so the range the reviewer reads from excludes
+   * every path only main changed. */
+  resolutionMergeHead?: string;
 }): string {
-  const { headId, branch, reviewedSha, mergeTarget, rangeBase, headSha, membersOldestFirst } = params;
+  const { headId, branch, reviewedSha, mergeTarget, rangeBase, headSha, membersOldestFirst, resolutionMergeHead } = params;
   const memberLines = membersOldestFirst.map(
-    (m) => `- ${m.hoId} (work_item ${m.handoff.work_item ?? 'none'}): ${m.parentSha}..${m.commitSha}`,
+    (m) =>
+      `- ${m.hoId} (work_item ${m.handoff.work_item ?? 'none'}${m.mergeHead !== undefined ? `, a resolution merging ${m.mergeHead}` : ''}): ${m.parentSha}..${m.commitSha}`,
   );
+  const diffBase = resolutionMergeHead ?? rangeBase;
   return [
     `Code review for ${headId}, branch ${branch}, reviewed_sha ${reviewedSha}. Merging ${branch} into ${mergeTarget} ships every member listed below.`,
     '',
     'Members (oldest first):',
     ...memberLines,
     '',
-    `Range under review: ${rangeBase}..${headSha}`,
+    ...(resolutionMergeHead === undefined
+      ? []
+      : [
+          `This chain carries a resolution; the range below starts at the main commit it merged (${resolutionMergeHead}), not the chain's own start, so its diff holds the chain's own changes on top of that main commit, plus what the resolution itself changed in the conflicted paths, and no path that only main changed.`,
+        ]),
+    `Range under review: ${diffBase}..${headSha}`,
   ].join('\n');
 }
 
@@ -109,11 +128,16 @@ function buildFixupObjective(params: {
   earlierSha: string;
   headSha: string;
   membersOldestFirst: readonly ChainMember[];
+  /** Set only when the fix-up range carries a resolution: the newest resolution's `merge_head`,
+   * used in place of `earlierSha` for the trailing range line. */
+  resolutionMergeHead?: string;
 }): string {
-  const { headId, branch, reviewedSha, mergeTarget, earlierReviewId, earlierSha, headSha, membersOldestFirst } = params;
+  const { headId, branch, reviewedSha, mergeTarget, earlierReviewId, earlierSha, headSha, membersOldestFirst, resolutionMergeHead } = params;
   const memberLines = membersOldestFirst.map(
-    (m) => `- ${m.hoId} (work_item ${m.handoff.work_item ?? 'none'}): ${m.parentSha}..${m.commitSha}`,
+    (m) =>
+      `- ${m.hoId} (work_item ${m.handoff.work_item ?? 'none'}${m.mergeHead !== undefined ? `, a resolution merging ${m.mergeHead}` : ''}): ${m.parentSha}..${m.commitSha}`,
   );
+  const diffBase = resolutionMergeHead ?? earlierSha;
   return [
     `Fix-up review for ${headId}, branch ${branch}, reviewed_sha ${reviewedSha}. Merging ${branch} into ${mergeTarget} ships these commits after the code already reviewed.`,
     `This review covers only the commits after review ${earlierReviewId} (${earlierSha}).`,
@@ -124,7 +148,12 @@ function buildFixupObjective(params: {
     'Members (oldest first):',
     ...memberLines,
     '',
-    `Range under review: ${earlierSha}..${headSha}`,
+    ...(resolutionMergeHead === undefined
+      ? []
+      : [
+          `This range carries a resolution; the range below starts at the main commit it merged (${resolutionMergeHead}), not at ${earlierReviewId}'s own reviewed_sha, so its diff holds the chain's own changes on top of that main commit, plus what the resolution itself changed in the conflicted paths, and no path that only main changed.`,
+        ]),
+    `Range under review: ${diffBase}..${headSha}`,
   ].join('\n');
 }
 
@@ -374,6 +403,11 @@ export async function deriveReview(opts: DeriveReviewOpts): Promise<DispatchResu
   }
   const reviewMembersOldestFirst = [...reviewMembersNewestFirst].reverse();
 
+  // When the reviewed range carries a resolution, its merge_head (the newest one, if
+  // several) replaces rangeBase/earlierSha as the diff base, so the range stated below excludes
+  // every path only main changed.
+  const resolutionMergeHead = reviewMembersNewestFirst.find((m) => m.mergeHead !== undefined)?.mergeHead;
+
   const registry = await loadValidationRegistry(targetDir);
   if (!registry.ok) return registry;
   const validation = await evidenceForDelivery({
@@ -385,6 +419,17 @@ export async function deriveReview(opts: DeriveReviewOpts): Promise<DispatchResu
     registry: registry.data,
   });
   if (!validation.ok) return validation;
+
+  // The one evidence-unmet rule, right after the chain end's evidence is read and before the
+  // review handoff is allocated: H = {the chain end's own handoff id}.
+  const acceptanceGate = checkAcceptanceEvidenceGate(validation.data, new Set([implement.id]));
+  if (acceptanceGate !== null) {
+    return fail(
+      'SLICE_NOT_READY',
+      `A review of ${implement.id}: ${evidenceUnmetRefusal(acceptanceGate, { slice: implement.slice ?? '', workItem: opts.work_item })}`,
+      { reason: 'evidence_unmet', entries: acceptanceGate.entries },
+    );
+  }
 
   const evidencePath = validationEvidencePath(targetDir, implement.id, reviewedRunId);
   if (!evidencePath.ok) return evidencePath;
@@ -454,6 +499,7 @@ export async function deriveReview(opts: DeriveReviewOpts): Promise<DispatchResu
             rangeBase,
             headSha: deliverySha,
             membersOldestFirst,
+            resolutionMergeHead,
           })
         : buildFixupObjective({
             headId: implement.id,
@@ -464,6 +510,7 @@ export async function deriveReview(opts: DeriveReviewOpts): Promise<DispatchResu
             earlierSha: covering.data.sha,
             headSha: deliverySha,
             membersOldestFirst: reviewMembersOldestFirst,
+            resolutionMergeHead,
           }),
     expected_output: buildExpectedOutput({ headId: implement.id, reviewedSha: deliverySha, membersOldestFirst: reviewMembersOldestFirst }),
     acceptance,
@@ -496,7 +543,7 @@ export async function deriveReview(opts: DeriveReviewOpts): Promise<DispatchResu
     hostValidation: summarizeValidation(validation.data),
     evidenceRelativePath,
     kind: covering.data === null ? 'whole_chain' : 'fixup',
-    range: covering.data === null ? `${rangeBase}..${deliverySha}` : `${covering.data.sha}..${deliverySha}`,
+    range: `${resolutionMergeHead ?? (covering.data === null ? rangeBase : covering.data.sha)}..${deliverySha}`,
     ...(covering.data === null ? {} : { earlierReviewId: covering.data.id }),
     droppedReadFirst: dropped,
   });

@@ -1,10 +1,12 @@
 /**
- * Can these work items (and, optionally, these branches) be built at the same time? For each
- * pair of work items it checks: both have a write scope to compare, no dependency between them,
- * no path both write, and no path one writes that the other's plan reads. For each branch named,
- * a trial merge with `HEAD`; for each pair of branches, a trial merge of one into the other.
- * Writes nothing; every trial merge runs through `work-item-chain.ts`'s `trialMerge`, which
- * itself writes objects to the store only and moves no ref.
+ * What does building these work items (and, optionally, these branches) at the same time touch?
+ * For each pair of work items it reports: whether both have a write scope to compare, any
+ * `depends_on`/`blocks` link between them, any path both write, and any path one writes that the
+ * other's plan reads. For each branch named, a trial merge with `HEAD`; for each pair of branches,
+ * a trial merge of one into the other. A shared or stale path is reported, never a failure: the
+ * result's `passed` is false only on a dependency link or a trial merge conflict. Writes nothing;
+ * every trial merge runs through `work-item-chain.ts`'s `trialMerge`, which itself writes objects
+ * to the store only and moves no ref.
  */
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -92,7 +94,12 @@ async function readItem(dir: string, id: string): Promise<DispatchResult<Item>> 
   });
 }
 
-/** The four pair checks, with the same meaning as the script's own `checkPair`. */
+/**
+ * The four pair checks, with the same meaning as the script's own `checkPair`. `scoped`,
+ * `shared-write` and `stale-plan` only ever report what they find — a shared or stale path never
+ * holds a build back, so each carries `pass: true` regardless of what it names; only `dependency`
+ * can fail a pair.
+ */
 function checkPair(a: Item, b: Item): ParallelCheckFinding[] {
   const subjects = [a.id, b.id];
   const linked =
@@ -107,7 +114,7 @@ function checkPair(a: Item, b: Item): ParallelCheckFinding[] {
     {
       check: 'scoped',
       subjects,
-      pass: unscoped.length === 0,
+      pass: true,
       detail: unscoped.length > 0 ? `no write scope to compare: ${unscoped.join(', ')}` : 'both',
     },
     {
@@ -116,8 +123,8 @@ function checkPair(a: Item, b: Item): ParallelCheckFinding[] {
       pass: !linked,
       detail: linked ? `${a.id} and ${b.id} are linked by depends_on or blocks` : 'none',
     },
-    { check: 'shared-write', subjects, pass: shared.length === 0, detail: shared.join(', ') || 'none' },
-    { check: 'stale-plan', subjects, pass: stale.length === 0, detail: stale.join('; ') || 'none' },
+    { check: 'shared-write', subjects, pass: true, detail: shared.join(', ') || 'none' },
+    { check: 'stale-plan', subjects, pass: true, detail: stale.join('; ') || 'none' },
   ];
 }
 
@@ -126,7 +133,9 @@ function checkPair(a: Item, b: Item): ParallelCheckFinding[] {
  * `MISSING_FIELD`, as does a work item id not shaped `/^WK-\d{4}$/`. A missing work-item record
  * refuses `FILE_NOT_FOUND`; a `## Slices` table that does not parse refuses `PARSE_ERROR`,
  * naming the record; a branch ref git cannot resolve refuses `LOOKUP_FAILED` (from `trialMerge`
- * itself). A failed check is never a refusal: the result is `ok` with that check marked failed.
+ * itself). None of this is a refusal: the result is always `ok`. `passed` is false only when a
+ * `dependency` check finds a link, or a `merge-head`/`merge-branches` trial merge conflicts —
+ * `scoped`, `shared-write` and `stale-plan` always report `pass: true`, whatever they name.
  */
 export async function parallelCheck(opts: ParallelCheckOpts): Promise<DispatchResult<ParallelCheckResult>> {
   const { dir, workItems } = opts;
@@ -182,6 +191,9 @@ export async function parallelCheck(opts: ParallelCheckOpts): Promise<DispatchRe
   }
 
   return ok({
+    // Only `dependency`, `merge-head` and `merge-branches` can carry `pass: false` (checkPair
+    // always reports `scoped`/`shared-write`/`stale-plan` as `pass: true`), so this is exactly
+    // "no dependency link and no trial-merge conflict" — never "no shared or stale path".
     passed: checks.every((check) => check.pass),
     checks,
     items: items.map((item) => ({ id: item.id, writes: item.writes })),

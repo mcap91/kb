@@ -53,7 +53,15 @@ when a `depends_on` row of the slice has no delivery in the chain (or a `depends
 merged into `HEAD` — naming the delivering handoff; `head_not_green`, when the chain head's last
 delivery's host validation did not pass; `no_head_evidence`, when this machine holds no delivered run of
 the head or its evidence cannot be produced; and `conflicts_with_head`, when a trial merge of the chain
-end with `HEAD` conflicts, naming every conflicted path and the way out through `abandon-delivery`. When
+end with `HEAD` conflicts, naming every conflicted path and `dispatch` with `work_item` and
+`resolve_conflicts: true` as the way out (see "Resolving a conflict with HEAD" below), never
+`abandon-delivery` and never the operator.
+Before any of those checks, and before any handoff file is written, every acceptance item of the slice
+is checked for a test-evidence clause: one that starts (`Check: test `) but does not match the required
+form refuses `BAD_RECORD`, naming the item. When the chain end's own delivery carries no unfinished tail,
+`dispatch` also refuses `SLICE_NOT_READY` (`evidence_unmet`) for the next slice when a named test of that
+delivery's acceptance items is missing or failing in its host validation evidence; the next step is to
+dispatch the chain end's slice again with `resume: true` (see "Host Validation Evidence" below). When
 the delivering handoff named by `already_delivered` is the chain end's own delivery, the next step names
 the way on: `dispatch` it again with `resume: true` when the slice is unfinished (see "Resuming the chain
 end's delivery" below); a change to work an earlier chain member delivered, or that merged into `HEAD`, is
@@ -74,7 +82,8 @@ way, refuses `INVALID_HANDOFF` when the work item has no unmerged delivery or wh
 equal `dispatch/<work item>` (naming the chain end), then walks the chain and refuses `FIXUP_LIMIT`
 when it already holds `MAX_FIXUPS_PER_CHAIN` (three) fix-ups, naming each of them and the limit, then
 runs the same trial merge of the chain end with `HEAD` and refuses `SLICE_NOT_READY` with
-`conflicts_with_head` on a conflict, exactly as the later-slice path does.
+`conflicts_with_head` on a conflict, exactly as the later-slice path does (see "Resolving a conflict
+with HEAD" below for the way out).
 
 `objective` and `acceptance` come from the slice's own section in the work item, a `### Slice <id>`
 heading that ends at the next heading of level 3 or higher. The text before its `#### Acceptance`
@@ -203,6 +212,48 @@ written. This copy happens when the fix-up's handoff is written, not again; it r
 check, so a copied grant that conflicts with an explicit one (credentials together with `web: true`,
 say) is refused at dispatch, same as any other handoff.
 
+### Resolving a conflict with HEAD
+
+A work item's chain end can stop merging with `HEAD` cleanly while it is still unmerged — another
+work item's chain landed first and touched the same lines. This is the one home for how that is
+resolved; every other mention of `conflicts_with_head` in this reference points back here. The way
+out is `dispatch` with `work_item` alone and `resolve_conflicts: true`, never `abandon-delivery` and
+never the operator: every refusal for a conflict with `HEAD` — a later slice, a fix-up, a review,
+dispatch admission of a chained handoff, and `merge-delivery`'s own conflict checks — names this call
+as its next step.
+
+`resolve_conflicts: true` takes `work_item` alone; `slice`, `fixup_context`, `resume`, `mode` or any
+job-only field given with it is refused `INVALID_HANDOFF`, naming both. It finds the work item's chain
+end, trial-merges `HEAD` into it, and refuses `INVALID_HANDOFF` when there is no unmerged delivery to
+resolve or when that trial merge is already clean (nothing to resolve) — writing no handoff either
+way. A non-empty unfinished tail refuses the same unfinished-work gate every other action on the
+chain hits (`SLICE_NOT_READY`, `unfinished_work`): a resolution never runs ahead of kept work.
+`wiki/.dispatch/limits.json`'s `max_conflict_resolutions_per_chain` caps how many resolutions a work
+item's unmerged chain may hold: one more past it refuses `SLICE_NOT_READY` with `detail.reason`
+`resolution_limit`, naming each held resolution and the limit in force. Absent file, or the key
+absent, the limit is `MAX_CONFLICT_RESOLUTIONS_PER_CHAIN` (three, work-item-chain.ts). A resolution
+never counts toward `max_fixups_per_chain`, and a fix-up never counts toward this limit.
+
+The written handoff is `mode: implement` with no `slice` and no `fixup_context`; `write_scope` is
+exactly the trial merge's conflicted paths (never a row's own write scope); `merge_head` (a new
+optional field, a full commit sha — see "Optional fields" below) is the `HEAD` commit it merges, and
+`base_ref` is the chain end. The worker runs in the jail from git's own merge of `HEAD` into the chain
+end (the conflict markers already written into the conflicted paths), edits only those paths to
+resolve them, and its delivery is refused `refused_out_of_scope` if it touches any other path or
+leaves a real conflict-marker block (`<<<<<<<`/`>>>>>>>`) in a conflicted path, naming the cause
+(`conflict_markers`) so the resume note reads correctly even though the path is inside `write_scope`.
+A clean delivery lands as one commit on `dispatch/<work item>` whose two parents are the chain end and
+`merge_head`; the chain end then merges clean with that `HEAD`, host validation runs on the merged
+tree, and a later slice, a fix-up or a review chains on the resolution exactly as on any other
+delivery. `merge-delivery` needs a review that covers the resolution before it merges, the same as any
+other chain member.
+
+Resuming kept work is exempt from `conflicts_with_head`: a dispatch that resumes an unfinished tail of
+the same slice and kind (and `resume: true`, which turns the chain end's delivery back into kept work
+first — see "Resuming the chain end's delivery" below) is not refused for a conflict with `HEAD`, at
+authoring or at admission — only a later slice, a fix-up, a review or a fresh chained handoff is. The
+built work stays on the chain either way; nothing is ever abandoned and rebuilt to clear a conflict.
+
 ### Required fields
 
 | Field | Type | Notes |
@@ -232,6 +283,7 @@ say) is refused at dispatch, same as any other handoff.
 | `vars` | string[] | `"KEY=value"` non-secret literal env for the worker |
 | `fixup_context` | string | The review findings (or red-test failure) a fix-up repairs, injected verbatim; needs `base_ref`. An implement handoff renders them as the task of the fix-up; they grant no write scope or other authority. `dispatch --fixup-context` writes it as a one-line JSON string, so any text survives. The rules for writing it are in the `fixup_context` input description of the `dispatch` tool and in `dispatch --help` |
 | `work_item` | string | `WK-####`; required for `mode: implement`, and its `wiki/issues/<id>.md` must exist and declare the HO's `slice` |
+| `merge_head` | string | Full commit sha a resolution's delivery merged into the chain end — the second parent of its `dispatch:` commit; set only by `dispatch ... resolve_conflicts: true` (see "Resolving a conflict with HEAD" above). Never author-set |
 | `worker_timeout_seconds` | integer | Positive integer; overrides the pipeline's worker watchdog. Absent = the repo's `limits.json` `default_worker_timeout_seconds`, else the built-in 3600s default. Refused above the operator cap (`WORKER_TIMEOUT_EXCEEDS_CAP`; see "Model and Backend Configuration") — never clamped |
 
 ### Written back by the pipeline after a run
@@ -313,7 +365,11 @@ implement handoffs running at once, is exactly what these two checks close. Righ
 check, any handoff with a non-empty `base_ref` and a `work_item` — a chained implement handoff, a fix-up, or
 or a `code_review` handoff — gets a trial merge of `base_ref` with `HEAD`, refusing
 `SLICE_NOT_READY` with `detail.reason` `conflicts_with_head` and the conflicted paths on a conflict, before
-the `REVIEWED_SHA_MISMATCH` check; a handoff with no `base_ref`, or no `work_item`, is not checked. The
+the `REVIEWED_SHA_MISMATCH` check (the way out: `dispatch` with `work_item` and `resolve_conflicts: true`,
+see "Resolving a conflict with HEAD" above); a handoff with no `base_ref`, or no `work_item`, is not
+checked. An `implement` handoff whose branch already carries a matching unfinished tail — a resume — is
+exempt from this check: it is always the tail's own slice and kind, by the chain-end check above, so it
+is never a fresh build. A `code_review` handoff is always checked. The
 controller re-runs the
 whole admission gate again after it writes its own `running` state, so two launches of the same work item
 at the same moment can both still be admitted by the synchronous pre-spawn gate and then have at most one
@@ -694,7 +750,7 @@ is written only if absent):
 | `backends.json` | name → `family` (`pi` \| `codex` \| `claude`), `base_url`, `api_key_env`, optional `effort_mapping`, optional `rate_key_prefix` — no secrets path; see "Host config" below |
 | `profiles.json` | credential profiles — see "Credentials" |
 | `validation.json` | optional, not scaffolded: commands the host runs against a delivery before review — see "Host Validation Evidence"; absent = no command; `merge-delivery` refuses `NO_VALIDATION_REGISTRY` unless an operator overrides |
-| `limits.json` | optional, not scaffolded: operator cap on a handoff's `worker_timeout_seconds`, plus an optional repo default applied when a handoff declares none, plus an optional cap on a work item's unmerged fix-up chain, plus an optional cap on how many times a slice may resume, plus an optional wall-clock limit for one delivery step — `{ "schema_version": 1, "max_worker_timeout_seconds": <positive integer>, "default_worker_timeout_seconds": <positive integer, optional, <= the cap>, "max_fixups_per_chain": <positive integer, optional>, "max_resumes_per_slice": <positive integer, optional>, "delivery_step_timeout_seconds": <positive integer, optional> }`; absent = 3600s timeout cap, no repo default, three-fix-up chain cap, three-resume cap, 900s delivery-step limit |
+| `limits.json` | optional, not scaffolded: operator cap on a handoff's `worker_timeout_seconds`, plus an optional repo default applied when a handoff declares none, plus an optional cap on a work item's unmerged fix-up chain, plus an optional cap on how many times a slice may resume, plus an optional wall-clock limit for one delivery step, plus an optional cap on how many conflict resolutions a chain may hold — `{ "schema_version": 1, "max_worker_timeout_seconds": <positive integer>, "default_worker_timeout_seconds": <positive integer, optional, <= the cap>, "max_fixups_per_chain": <positive integer, optional>, "max_resumes_per_slice": <positive integer, optional>, "delivery_step_timeout_seconds": <positive integer, optional>, "max_conflict_resolutions_per_chain": <positive integer, optional> }`; absent = 3600s timeout cap, no repo default, three-fix-up chain cap, three-resume cap, 900s delivery-step limit, three-resolution chain cap |
 | `reading.json` | optional, not scaffolded: the repository's standing reading-list docs per kind and its menu of optional docs — see "Reading lists" below; absent = no standing docs, no menu |
 
 ### Reading lists
@@ -798,6 +854,14 @@ config load the same way a bad `max_fixups_per_chain` does. `schema_version: 1` 
 every delivery step of that run, and by a kept-clone recovery's own land before the next dispatch of
 the work item starts; a step the limit stops names the limit in force in its own failure message (see
 "Delivery" below).
+
+The same file's `max_conflict_resolutions_per_chain` caps how many conflict-resolution deliveries a
+work item's unmerged chain may hold: a `resolve_conflicts: true` call that would add one more is
+refused `SLICE_NOT_READY` with `detail.reason` `resolution_limit`, naming each held resolution and the
+limit in force (see "Resolving a conflict with HEAD" above). Absent file, or the key absent, the limit
+is `MAX_CONFLICT_RESOLUTIONS_PER_CHAIN` (three, work-item-chain.ts). A value that is not a positive
+integer refuses at config load the same way a bad `max_fixups_per_chain` does. A resolution never
+counts toward `max_fixups_per_chain`, and a fix-up never counts toward this limit.
 
 Independently of a watchdog kill, every v2 run's `state.json` also carries `worker_limit_seconds`: the
 effective watchdog bound resolved by the same three-step order above, written once a run starts and
@@ -919,6 +983,9 @@ tree, with subject `unfinished: <that delivery's handoff id>`, and moves `dispat
 compare-and-swap; a tip that moved in the meantime refuses `SLICE_NOT_READY` (`not_on_chain_end`) with
 nothing changed, and calling `dispatch` again is the way on. The replaced delivery's own handoff file, run
 directory, response doc and host validation evidence are untouched either way -- only the branch moves.
+A resume is exempt from `conflicts_with_head`: when the chain end also conflicts with `HEAD`, resuming
+it (with or without `resume: true`) is not refused for that conflict, at authoring or at admission --
+only a later slice, a fix-up or a review on the chain is (see "Resolving a conflict with HEAD" above).
 
 Every refusal the rest of the call gives, from the kept-clone recovery through the launch, undoes the
 reopen first when it comes back before a controller is spawned: the reopen's own start lock is taken
@@ -1318,7 +1385,9 @@ itself. The chain is computed against `HEAD` at derive time, so the merge target
 **The chain end still merges with HEAD.** Right after the chain walk succeeds, a trial merge of the
 delivery branch with `HEAD` runs before anything else: a conflict refuses `SLICE_NOT_READY` with
 `detail.reason` `conflicts_with_head`, naming every conflicted path, and writes no review handoff — before
-`undeliveredSlices` even runs, so a conflicting chain never refuses `SLICES_UNDELIVERED` instead.
+`undeliveredSlices` even runs, so a conflicting chain never refuses `SLICES_UNDELIVERED` instead. The way
+out is `dispatch` with `work_item` and `resolve_conflicts: true` (see "Resolving a conflict with HEAD"
+above).
 
 **Every slice first.** Right after the chain walk succeeds, `undeliveredSlices` reads each distinct
 `work_item` among the chain members' handoffs from `wiki/issues/<work_item>.md` on disk, reads its
@@ -1552,6 +1621,8 @@ value list (`loadKnownSecretValues(dir)`, built once per validation run); eviden
 scrubbing existed is not rescrubbed. A failing command is evidence, not an error: the
 review still derives. This JSON is the record; the review HO's evidence section renders from it.
 
+**Acceptance evidence.** At most one registered command's `argv` may hold the `{junit_report}` placeholder; at run time the host substitutes it with an absolute path inside the step's own clone, runs that one command, then reads the JUnit XML report back from that path before the clone is removed — the recorded step's own `argv` keeps the literal placeholder text, never the substituted path. When the chain being validated names at least one acceptance item with a `Check: test `<path>` "<name>"`` clause ("Author acceptance" in the planner role), the host also checks each named entry: the delivered tree at the validated sha (`git show <sha>:<path>`, an in-tree check — the test's own file, read from the commit, not the working copy) must contain the test's name literally, and the JUnit report, when one was read, must carry a matching, passing testcase. The result is written into `validation-evidence.json`'s optional `acceptance_evidence` field — present only when the chain names at least one such entry, absent otherwise, and never changing the top-level `outcome` or starting a baseline run on its own — as `{ report, entries, outcome }`: `report` is `read` when a JUnit report was read, or `absent`/`unreadable`/`not_registered`/`not_run` for why it could not be; `entries` lists every named entry across the chain, each with its `path`, `name`, the handoff ids that name it, whether it was found in the delivered tree (`in_tree`), its own `result` (`pass`, `failing`, `skipped`, `missing`, `ambiguous`, or `not_checked` when the report itself is not `read`), and `attribution` (`file` or `name`) naming which rule matched it. A report whose testcases carry no `file` attribute and no `classname` equal to the named path (Node's built-in runner's JUnit reporter writes neither) is matched by name instead: the candidates are every testcase whose own name equals or ends with ` > ` the entry's name. A unique candidate counts and is recorded as a match by name (`attribution: 'name'`), which does not prove which file ran it — the delivered-tree check still requires the name to appear literally in the named file. A name that matches more than one candidate is `ambiguous`, never `pass`. `outcome` is `met` only when the report was read and every entry passed, `not_checked` when the registered command did not run to its end, and `unmet` otherwise. The response doc's one acceptance-evidence line, right after the `Host validation:` line, takes one of four forms: `Acceptance evidence: met (<n> named tests).`; `Acceptance evidence: not checked (the test command did not run to its end).`; `Acceptance evidence: unmet: no readable test report (<report>).` when the report itself could not be read; or `Acceptance evidence: unmet: <path> "<name>" (<result>); ...` listing every entry that did not pass. This evidence is what delivered code reports about itself — a passing `met` line is not independent proof the worker did not game the report; the review and the operator still read the diff.
+
 **Merge-result evidence.** When `merge-delivery` runs the registered steps on a merge result
 (precondition 7), it writes `merge-validation-evidence.json` in the same run dir as the head's
 `validation-evidence.json`. It holds `handoff_id`, `run_id`, `target_sha` (main's head), `delivery_sha`
@@ -1672,11 +1743,20 @@ Preconditions (checked in order, fail-closed):
    says to fix the cause and call `merge-delivery` again. Every refusal ends with `An override needs an
    explicit operator instruction.`
 
+   Within this same step, once the head's evidence is otherwise in hand: any named test of any slice of
+   the chain (an acceptance item ending `` Check: test `<path>` "<name>" ``) that is missing or failing
+   in that evidence refuses `SLICE_NOT_READY` (`evidence_unmet`), naming the unmet entries; the next step
+   is to dispatch the chain end's slice again with `resume: true`. `override_reason`/`override_actor`
+   reach this gate too, the same pair that clears the rest of step 7, and the committed override record
+   names the tests it merged past.
+
    When the merge is not a fast-forward (main's head is not an ancestor of the evidence sha), the gate
    builds the merge result without touching the branch, the index or the working tree (`git merge-tree
    --write-tree`, git 2.38 or later). A text conflict refuses before any validation run and before any
-   record is committed, naming the conflicted paths; so does a git that cannot build the merge result. No
-   override applies to either. A record path is a path under `wiki/` and not under `wiki/.dispatch/`.
+   record is committed, naming the conflicted paths and `dispatch` with `work_item` and
+   `resolve_conflicts: true` as the next step (see "Resolving a conflict with HEAD" above); so does a git
+   that cannot build the merge result, which names no such step. No override applies to either. A record
+   path is a path under `wiki/` and not under `wiki/.dispatch/`.
    When the merge result differs from the evidence sha's tree only in record paths, the head's evidence
    covers it and nothing more runs; in a repository that tracks `wiki/`, that is every merge whose main
    side holds only dispatch's own records. Otherwise the gate makes an unreferenced merge commit of the
@@ -1792,9 +1872,11 @@ always worked before kept work landed on one branch per work item: it renames `d
 `abandoned/<work item>/<full commit sha>` outright. A work item abandoned again after a new delivery
 gets a new name, since the sha differs; when the target name already exists (a second abandon landing on
 the same commit), it deletes `refs/heads/dispatch/<work item>` instead of renaming, since the old name
-would no longer point anywhere new. It is the way out of a `SLICE_NOT_READY` / `conflicts_with_head`
-refusal and of a `FIXUP_LIMIT` refusal (give the chain up, then build its slices again from `HEAD`), and
-of a chain the operator gives up on outright.
+would no longer point anywhere new. It is the way out of a `FIXUP_LIMIT` refusal (give the chain up,
+then build its slices again from `HEAD`), and of a chain the operator gives up on outright. A
+`SLICE_NOT_READY` / `conflicts_with_head` refusal is never one of these: that conflict is resolved on
+the chain instead, with `dispatch` and `resolve_conflicts: true` (see "Resolving a conflict with HEAD"
+above), keeping the built work -- it is never abandoned to clear a conflict.
 
 Either path -- the default drop or `whole_branch: true` -- also drops the work item's kept clones: for
 every run of the work item whose kept clone directory still exists (the same candidate list the
@@ -1811,10 +1893,12 @@ the active-run check, the move or rename, and the kept-clone marking, so no reco
 between; and an active implement run of the work item (`ACTIVE_RUN_EXISTS`) — a running fix-up built on
 the branch would bring its commits back.
 
-When a work item's chain end no longer merges with `HEAD`, or a chain has already spent its fix-up
-budget, a seat stops and reports rather than trying to clear it itself (a fix-up does not clear a
-conflict). The tool path back is `abandon-delivery` with `whole_branch: true`, on the operator's ruling,
-then the slices again from `HEAD` with `dispatch` — which gives up the built work on that chain. Any
+When a work item's chain end no longer merges with `HEAD`, the way out is `dispatch` with `work_item`
+and `resolve_conflicts: true` (see "Resolving a conflict with HEAD" above): it resolves the conflict on
+the chain and keeps the built work, with no operator. When a chain has already spent its fix-up budget, a
+seat stops and reports rather than trying to clear it itself. The tool path back there is
+`abandon-delivery` with `whole_branch: true`, on the operator's ruling, then the slices again from `HEAD`
+with `dispatch` — which gives up the built work on that chain. Any
 other path, such as a merge by hand, is outside dispatch: it needs the operator's own waiver of the rule
 that merges go through `merge-delivery` only, it skips every `merge-delivery` gate (test evidence, review
 judgments, the slice-delivered check), and it leaves the validation run on the merged tree as a host step.
@@ -1878,14 +1962,16 @@ required.
 
 **The checks.** Per pair of work items: `scoped` (both have a write scope to compare — a work item's
 own `write_scope` frontmatter plus every `## Slices` row's `write_scope`, deduplicated), `dependency`
-(no `depends_on` or `blocks` link either way), `shared-write` (no path both write; a path under the
+(any `depends_on` or `blocks` link either way), `shared-write` (any path both write; a path under the
 other's directory entry counts, and a shared name prefix never overlaps — `src/a` and `src/ab` do
-not), `stale-plan` (no path one writes that the other's `repo_paths` names as read). Per branch: a
+not), `stale-plan` (any path one writes that the other's `repo_paths` names as read). Per branch: a
 trial merge with `HEAD`, not a branch named `main` — a repository's main branch may have another
 name. Per pair of branches: a trial merge of one into the other. Every trial merge runs through
 `work-item-chain.ts`'s `trialMerge` (the same primitive `refuseConflictsWithHead` uses) — no second
-runner of `git merge-tree` — and a failed one names the conflicted paths. A failed check is never a
-refusal: the result is `ok` with that check marked failed.
+runner of `git merge-tree` — and a failed one names the conflicted paths. None of this is a refusal:
+the result is always `ok`. A shared path never holds a build back: `scoped`, `shared-write` and
+`stale-plan` always report `pass: true`, whatever they name. The result's `passed` is `false` only
+when a `dependency` check finds a link, or a `merge-head`/`merge-branches` trial merge conflicts.
 
 **Refusals.** Fewer than two subjects in all, or a work item id not shaped `WK-####`:
 `MISSING_FIELD`. A missing work-item record: `FILE_NOT_FOUND`. A `## Slices` table that does not
@@ -1931,6 +2017,7 @@ orchestrator judges each finding → fix | dismiss | defer, per the judgment rul
 orchestrator sends one fix-up    → dispatch --work-item --fixup-context (the findings to fix); writes the fix-up handoff on the chain end automatically and starts the run in one call
 orchestrator reviews the fix-up  → dispatch --work-item --mode code_review (covers only the fix-up)
 orchestrator merges the chain    → merge-delivery with --work-item, once, with a judgment for every finding of every review on the chain
+orchestrator resolves a conflict → dispatch --work-item --resolve-conflicts (on a SLICE_NOT_READY / conflicts_with_head refusal); lands a resolution commit (chain end, HEAD) and keeps the built work, with no operator
 orchestrator hits a stuck resume → abandon-delivery with --work-item (drops only the unfinished tail; the delivered slices stay), or --whole-branch too (on the operator's ruling) to give the whole chain up
 ```
 
@@ -1983,10 +2070,20 @@ is the source list; a test fails if this table and that list disagree:
 
 `SLICE_NOT_READY`'s `detail.reason` carries, among the cases named elsewhere in this reference,
 `resume_limit`: a dispatch of a slice or fix-up whose branch already ends in more `unfinished:` commits
-of that same slice and kind than `max_resumes_per_slice` allows (naming the count and the limit); and
+of that same slice and kind than `max_resumes_per_slice` allows (naming the count and the limit);
 `nothing_to_resume`: a `dispatch` call with `resume: true` whose work item has no unmerged branch, whose
 branch already ends in unfinished work, or whose chain end delivers another slice or kind than the call
-(see "Resuming the chain end's delivery" above). This
+(see "Resuming the chain end's delivery" above); `evidence_unmet`: a named test (an acceptance item
+ending `` Check: test `<path>` "<name>" ``) of the chain end's slice is missing or failing in its host
+validation evidence, given by `dispatch` for the next slice or a `mode: code_review` review and by
+`merge-delivery` for any slice of the chain, with `resume: true` on the chain end's slice named as the
+next step (see "Host Validation Evidence" and the `merge-delivery` section above); `conflicts_with_head`:
+a trial merge of the chain end with `HEAD` conflicts, naming every conflicted path, given by `dispatch`
+for a later slice, a fix-up or a review and by admission for a chained handoff, with `dispatch` with
+`work_item` and `resolve_conflicts: true` named as the next step (resuming kept work is exempt — see
+"Resolving a conflict with HEAD" above); and `resolution_limit`: a `resolve_conflicts: true` call once a
+work item's unmerged chain already holds `max_conflict_resolutions_per_chain` resolutions (three, absent
+the key), naming each held resolution and the limit. This
 is new alongside kept work landing on one branch per work item: `abandon-delivery`'s own two new
 `BAD_RECORD`/`ACTIVE_RUN_EXISTS` reasons, `nothing_unfinished` (a branch that ends in a delivery, so
 there is nothing unfinished to drop) and `start_lock_held` (another start or kept-clone recovery of the

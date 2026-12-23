@@ -146,7 +146,7 @@ describe('parallelCheck pair checks', () => {
     expect(result.data.checks).toHaveLength(4);
   });
 
-  it('fails the scoped check, and only that one, when a work item has no write scope', async () => {
+  it('reports the scoped check, without failing it, when a work item has no write scope', async () => {
     const dir = await makeTempDir('kb-parallel-check-');
     await writeWorkItem(dir, ID_A, [inlineField('write_scope', [])]);
     await writeWorkItem(dir, ID_B, [inlineField('write_scope', ['src/b.ts'])]);
@@ -154,8 +154,9 @@ describe('parallelCheck pair checks', () => {
     const result = await parallelCheck({ dir, workItems: [ID_A, ID_B] });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.data.passed).toBe(false);
-    expect(failedChecks(result.data.checks)).toEqual(['scoped']);
+    expect(result.data.passed).toBe(true);
+    expect(failedChecks(result.data.checks)).toEqual([]);
+    expect(findingsFor(result.data.checks, 'scoped')[0]?.pass).toBe(true);
     expect(findingsFor(result.data.checks, 'scoped')[0]?.detail).toContain(ID_A);
   });
 
@@ -181,7 +182,7 @@ describe('parallelCheck pair checks', () => {
     expect(failedChecks(result.data.checks)).toEqual(['dependency']);
   });
 
-  it('fails the shared-write check when a path sits under the other item\'s directory entry', async () => {
+  it('reports the shared-write check, without failing it, when a path sits under the other item\'s directory entry', async () => {
     const dir = await makeTempDir('kb-parallel-check-');
     await writeWorkItem(dir, ID_A, [inlineField('write_scope', ['src/'])]);
     await writeWorkItem(dir, ID_B, [inlineField('write_scope', ['src/x.ts'])]);
@@ -189,7 +190,9 @@ describe('parallelCheck pair checks', () => {
     const result = await parallelCheck({ dir, workItems: [ID_A, ID_B] });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(failedChecks(result.data.checks)).toEqual(['shared-write']);
+    expect(result.data.passed).toBe(true);
+    expect(failedChecks(result.data.checks)).toEqual([]);
+    expect(findingsFor(result.data.checks, 'shared-write')[0]?.pass).toBe(true);
     expect(findingsFor(result.data.checks, 'shared-write')[0]?.detail).toContain('src/');
   });
 
@@ -204,7 +207,7 @@ describe('parallelCheck pair checks', () => {
     expect(failedChecks(result.data.checks)).toEqual([]);
   });
 
-  it('fails the stale-plan check when one item writes a path the other\'s repo_paths reads', async () => {
+  it('reports the stale-plan check, without failing it, when one item writes a path the other\'s repo_paths reads', async () => {
     const dir = await makeTempDir('kb-parallel-check-');
     await writeWorkItem(dir, ID_A, [inlineField('write_scope', ['src/x.ts'])]);
     await writeWorkItem(dir, ID_B, [inlineField('write_scope', ['docs/note.md']), inlineField('repo_paths', ['src'])]);
@@ -212,7 +215,9 @@ describe('parallelCheck pair checks', () => {
     const result = await parallelCheck({ dir, workItems: [ID_A, ID_B] });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(failedChecks(result.data.checks)).toEqual(['stale-plan']);
+    expect(result.data.passed).toBe(true);
+    expect(failedChecks(result.data.checks)).toEqual([]);
+    expect(findingsFor(result.data.checks, 'stale-plan')[0]?.pass).toBe(true);
     const detail = findingsFor(result.data.checks, 'stale-plan')[0]?.detail ?? '';
     expect(detail).toContain(ID_A);
     expect(detail).toContain(ID_B);
@@ -231,7 +236,8 @@ describe('parallelCheck reads every list field form the same way', () => {
     const inlineResult = await parallelCheck({ dir: inlineDir, workItems: [ID_A, ID_B] });
     expect(inlineResult.ok).toBe(true);
     if (!inlineResult.ok) return;
-    expect(failedChecks(inlineResult.data.checks)).toEqual(['shared-write']);
+    expect(failedChecks(inlineResult.data.checks)).toEqual([]);
+    expect(findingsFor(inlineResult.data.checks, 'shared-write')[0]?.detail).toContain('src/shared.ts');
 
     const blockDir = await makeTempDir('kb-parallel-check-');
     await writeWorkItem(blockDir, ID_A, blockField('write_scope', ['src/shared.ts']));
@@ -239,7 +245,8 @@ describe('parallelCheck reads every list field form the same way', () => {
     const blockResult = await parallelCheck({ dir: blockDir, workItems: [ID_A, ID_B] });
     expect(blockResult.ok).toBe(true);
     if (!blockResult.ok) return;
-    expect(failedChecks(blockResult.data.checks)).toEqual(['shared-write']);
+    expect(failedChecks(blockResult.data.checks)).toEqual([]);
+    expect(findingsFor(blockResult.data.checks, 'shared-write')[0]?.detail).toContain('src/shared.ts');
   });
 
   it('an empty inline list ([]) reads as no entries, not a parse failure', async () => {
@@ -307,7 +314,8 @@ describe('parallelCheck reads every list field form the same way', () => {
     const todoResult = await parallelCheck({ dir: todoDir, workItems: [ID_A, ID_B] });
     expect(todoResult.ok).toBe(true);
     if (!todoResult.ok) return;
-    expect(failedChecks(todoResult.data.checks)).toEqual(['shared-write']);
+    expect(failedChecks(todoResult.data.checks)).toEqual([]);
+    expect(findingsFor(todoResult.data.checks, 'shared-write')[0]?.pass).toBe(true);
     expect(findingsFor(todoResult.data.checks, 'shared-write')[0]?.detail).toContain(sharedPath);
   });
 });
@@ -639,7 +647,7 @@ describe('the parallel-check CLI command', () => {
     }
   });
 
-  it('exits non-zero when a check fails', async () => {
+  it('prints no FAIL line and exits 0 for a shared path alone', async () => {
     const dir = await makeTempDir('kb-parallel-check-cli-');
     await writeWorkItem(dir, ID_A, [inlineField('write_scope', ['src/shared.ts'])]);
     await writeWorkItem(dir, ID_B, [inlineField('write_scope', ['src/shared.ts'])]);
@@ -652,8 +660,47 @@ describe('the parallel-check CLI command', () => {
     try {
       const run = await loadDispatchCliRun();
       const exitCode = await run(['parallel-check', '--dir', dir, '--work-items', `${ID_A},${ID_B}`]);
-      expect(exitCode).not.toBe(0);
-      expect(logs.some((line) => line.startsWith('FAIL shared-write'))).toBe(true);
+      expect(exitCode).toBe(0);
+      expect(logs.some((line) => line.startsWith('PASS shared-write'))).toBe(true);
+      expect(logs.some((line) => line.startsWith('FAIL'))).toBe(false);
+    } finally {
+      console.log = originalLog;
+    }
+  });
+
+  it('exits 1 for a conflicting trial merge', async () => {
+    const dir = await makeTempDir('kb-parallel-check-cli-');
+    initGitRepo(dir);
+    fs.writeFileSync(join(dir, 'conflict.txt'), 'base\n', 'utf-8');
+    await commitAll(dir, 'init');
+
+    git(dir, 'checkout', '-q', '-b', 'feature');
+    fs.writeFileSync(join(dir, 'conflict.txt'), 'feature change\n', 'utf-8');
+    await commitAll(dir, 'feature edits conflict.txt');
+    git(dir, 'checkout', '-q', '-');
+    fs.writeFileSync(join(dir, 'conflict.txt'), 'main change\n', 'utf-8');
+    await commitAll(dir, 'main edits conflict.txt');
+
+    await writeWorkItem(dir, ID_A, [inlineField('write_scope', ['src/a.ts'])]);
+
+    const logs: string[] = [];
+    const originalLog = console.log;
+    console.log = (msg?: unknown) => {
+      logs.push(String(msg));
+    };
+    try {
+      const run = await loadDispatchCliRun();
+      const exitCode = await run([
+        'parallel-check',
+        '--dir',
+        dir,
+        '--work-items',
+        ID_A,
+        '--branches',
+        'feature',
+      ]);
+      expect(exitCode).toBe(1);
+      expect(logs.some((line) => line.startsWith('FAIL merge-head'))).toBe(true);
     } finally {
       console.log = originalLog;
     }
@@ -717,9 +764,9 @@ describe('docs and REFERENCE name parallel-check', () => {
     expect(text.match(/`parallel-check`/g)?.length).toBeGreaterThanOrEqual(2);
   });
 
-  it('the server REFERENCE names it, with a Parallel-work sentence', () => {
+  it('the server REFERENCE names it, and no longer gates building at once on it passing', () => {
     expect(REFERENCE).toContain('parallel-check');
-    expect(REFERENCE).toContain('Before two work items build at once, call `parallel-check`');
+    expect(REFERENCE).not.toContain('Before two work items build at once, call `parallel-check`');
   });
 
   it('docs/dispatch-protocol.md states the CLI carries no server-stale note, and names the MCP tool and the hand check', () => {

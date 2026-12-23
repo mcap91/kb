@@ -25,7 +25,7 @@ import type { BackendFingerprint } from './model-registry.js';
 import type { RecoveryBlockEvidence, RecoveryBlockPayload } from './recovery-block.js';
 import type { PiCompaction } from './adapters/pi.js';
 import type { BackendFamily } from './repo-config.js';
-import type { HostValidationBaselineSummary, HostValidationSummary, TimedOutStepSummary } from './host-validation.js';
+import { describeAcceptanceEvidence, type HostValidationBaselineSummary, type HostValidationSummary, type TimedOutStepSummary } from './host-validation.js';
 import { scrubText, type SecretValue } from './secret-scrub.js';
 import { getKbRoot } from './paths.js';
 import type { ParsedDeniedDestinations } from './tunnel.js';
@@ -1073,6 +1073,9 @@ function describeOutcome(delivery: DeliveryOutcome): string {
       }
       return 'No changes: the worker produced no diff from the base tree. No branch was created.';
     case 'refused_out_of_scope':
+      if (delivery.cause === 'conflict_markers') {
+        return `Refused: ${delivery.offendingPaths.join(', ')} still holds a conflict block git wrote (a "<<<<<<<"/"======="/">>>>>>>" marker left in). Diff quarantined at \`${delivery.quarantinePath}\`.`;
+      }
       return `Refused: changes touched paths outside the declared write_scope (${delivery.offendingPaths.join(', ')}). Diff quarantined at \`${delivery.quarantinePath}\`.`;
     case 'secret_in_diff':
       return `Refused: the delivered tree holds credential value(s) (${delivery.names.join(', ')}). Diff quarantined at \`${delivery.quarantinePath}\`.`;
@@ -1407,7 +1410,15 @@ export async function writeResponseDoc(opts: CaptureOpts): Promise<DispatchResul
     '',
     '## Outcome',
     describeOutcome(delivery),
-    ...(opts.hostValidation ? ['', describeHostValidation(opts.hostValidation)] : []),
+    ...(opts.hostValidation
+      ? [
+          '',
+          describeHostValidation(opts.hostValidation),
+          ...(opts.hostValidation.status !== 'not_run' && opts.hostValidation.acceptanceEvidence
+            ? [describeAcceptanceEvidence(opts.hostValidation.acceptanceEvidence)]
+            : []),
+        ]
+      : []),
     '',
     '## Changed Files',
     formatChangedFilesSection(delivery),
