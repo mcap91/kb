@@ -15,6 +15,7 @@ import { bootstrap } from '@kb/wiki-core';
 import {
   assemblePrompt,
   createHandoff,
+  loadValidationRegistry,
   ok as dispatchOk,
   parseHandoffContent,
   runDispatch,
@@ -493,6 +494,47 @@ describe('the ### This run section states what the real pipeline enforces or rec
     expect(prompt).toContain(
       "Host validation: none is registered in `wiki/.dispatch/validation.json`; the merge then needs an operator's override.",
     );
+  });
+
+  it('with an unreadable validation.json, states the load error verbatim and that host validation is recorded as not run, never "none is registered"', async () => {
+    fixture = await setupPipelineFixture({ validation: false });
+    const { repo } = fixture;
+    await mkdir(join(repo, 'wiki', '.dispatch'), { recursive: true });
+    await writeFile(
+      join(repo, 'wiki', '.dispatch', 'validation.json'),
+      JSON.stringify({ schema_version: 1, commands: [], unknown_key: true }, null, 2),
+      'utf8',
+    );
+    const registryLoad = await loadValidationRegistry(repo);
+    expect(registryLoad.ok).toBe(false);
+    if (registryLoad.ok) return;
+    const loadErrorMessage = registryLoad.message;
+
+    const created = await createHandoff({ dir: repo, work_item: WK_ID, slice: 's1' });
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+
+    const capture: SpawnCapture = { callCount: 0 };
+    stubSpawn(capture, created.data.handoffId);
+
+    const runId = 'RUN-00000000-0000-4000-8000-000000009419';
+    const result = await runDispatch({
+      dir: repo,
+      handoff: created.data.handoffRelativePath,
+      model: 'claude-sonnet-5',
+      backend: 'claude-saas',
+      preflight: false,
+      runId,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    const runDir = getRunDir(repo, created.data.handoffId, runId);
+    const prompt = await readFile(join(runDir, 'prompt.txt'), 'utf8');
+    expect(prompt).toContain(loadErrorMessage);
+    expect(prompt).toContain('`wiki/.dispatch/validation.json` could not be read');
+    expect(prompt).toContain('The host therefore records host validation as not run for this delivery');
+    expect(prompt).not.toContain('none is registered');
   });
 });
 

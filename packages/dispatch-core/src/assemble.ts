@@ -352,6 +352,19 @@ export interface RunStatementValidationCommand {
 }
 
 /**
+ * The host-validation case the `### This run` section states — the same three
+ * outcomes `loadValidationRegistry`/`validateDelivery` themselves produce, carried
+ * as its own discriminated value rather than overloading `null`: commands actually
+ * registered, a registry that registers nothing, or a registry that failed to load
+ * (in which case the run's own post-delivery host validation records `not_run` too —
+ * see `host-validation.ts`'s `validateDelivery`).
+ */
+export type RunStatementValidation =
+  | { kind: 'registered'; commands: RunStatementValidationCommand[] }
+  | { kind: 'none' }
+  | { kind: 'load_error'; message: string };
+
+/**
  * The facts `assemblePrompt`'s `### This run` section states, each resolved
  * by the pipeline the same way it is enforced or recorded elsewhere: the
  * watchdog bound (`pipeline.ts` step 2b), the model it resolved (step 3), the
@@ -368,8 +381,7 @@ export interface RunStatementInfo {
   harness: BackendFamily;
   /** Absent when no effort was passed to this run. */
   effort?: string;
-  /** `null` when `wiki/.dispatch/validation.json` registers nothing. */
-  validationCommands: RunStatementValidationCommand[] | null;
+  validation: RunStatementValidation;
   /** `max_fixups_per_chain`, resolved against the built-in default. */
   fixupLimit: number;
 }
@@ -387,11 +399,14 @@ function runStatementText(info: RunStatementInfo): string {
     ? `Effort: \`${info.effort}\`.`
     : "Effort: none is set; the model's default applies.";
   const validationLine =
-    info.validationCommands === null || info.validationCommands.length === 0
-      ? 'Host validation: none is registered in `wiki/.dispatch/validation.json`; the merge then needs ' +
-        "an operator's override."
-      : 'Host validation: after delivery the host runs these registered commands:\n' +
-        bulletList(info.validationCommands.map((c) => `${c.name}: \`${c.argv.join(' ')}\``));
+    info.validation.kind === 'registered'
+      ? 'Host validation: after delivery the host runs these registered commands:\n' +
+        bulletList(info.validation.commands.map((c) => `${c.name}: \`${c.argv.join(' ')}\``))
+      : info.validation.kind === 'load_error'
+        ? 'Host validation: `wiki/.dispatch/validation.json` could not be read: ' +
+          `${info.validation.message} The host therefore records host validation as not run for this delivery.`
+        : 'Host validation: none is registered in `wiki/.dispatch/validation.json`; the merge then needs ' +
+          "an operator's override.";
   return [
     `Worker timeout: ${info.timeoutSeconds}s, from ${info.timeoutSourcePhrase}. The watchdog will not ` +
       `stop this worker before ${deadline} — run \`date -u\` to see the current time.`,

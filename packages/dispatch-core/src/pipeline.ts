@@ -45,7 +45,7 @@ import {
   type ResolvedModel,
   type ModelEntry,
 } from './model-registry.js';
-import { assemblePrompt, type ResumedWork, type RunStatementInfo } from './assemble.js';
+import { assemblePrompt, type ResumedWork, type RunStatementInfo, type RunStatementValidation } from './assemble.js';
 import { changedPathsWithStatus, findWorkItemChainHead, peekUnfinishedTail, resolveFixupLimit } from './work-item-chain.js';
 import { buildInvocation, buildModelsJson, parsePiOutput } from './adapters/pi.js';
 import { buildInvocation as buildCodexInvocation, parseCodexOutput, mapCodexUsageToWorkerUsageDetail, CODEX_LOGIN_RULE } from './adapters/codex.js';
@@ -2072,20 +2072,28 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
   // this call, the commands `wiki/.dispatch/validation.json` registers (the
   // same file `validateDelivery` reads after the worker runs), and the work
   // item's fix-up limit (the same resolver the handoff-authoring module's
-  // `FIXUP_LIMIT` check calls).
+  // `FIXUP_LIMIT` check calls). A registry that fails to load states that
+  // load error verbatim and that host validation is therefore recorded as
+  // not run — the same case `validateDelivery` itself falls back to — rather
+  // than being dropped and reported as "none is registered".
   let runStatement: RunStatementInfo | undefined;
   if (handoff.mode === 'implement') {
     const validationRegistryForPrompt = await loadValidationRegistry(dir);
+    const validation: RunStatementValidation = !validationRegistryForPrompt.ok
+      ? { kind: 'load_error', message: validationRegistryForPrompt.message }
+      : validationRegistryForPrompt.data === null || validationRegistryForPrompt.data.commands.length === 0
+        ? { kind: 'none' }
+        : {
+            kind: 'registered',
+            commands: validationRegistryForPrompt.data.commands.map((c) => ({ name: c.name, argv: c.argv })),
+          };
     runStatement = {
       timeoutSeconds: effectiveTimeoutSeconds,
       timeoutSourcePhrase: TIMEOUT_LIMIT_SOURCE_PHRASE[timeoutLimitSource],
       model: canonicalModel,
       harness: model.family,
       ...(opts.effort !== undefined ? { effort: opts.effort } : {}),
-      validationCommands:
-        validationRegistryForPrompt.ok && validationRegistryForPrompt.data !== null
-          ? validationRegistryForPrompt.data.commands.map((c) => ({ name: c.name, argv: c.argv }))
-          : null,
+      validation,
       fixupLimit: resolveFixupLimit(limitsForDefault.data),
     };
   }
