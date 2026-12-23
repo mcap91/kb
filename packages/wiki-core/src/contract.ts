@@ -241,8 +241,9 @@ export function layerNameCheck(manifest: Pick<WikiManifest, 'agentLayers' | 'ski
  * List the files of every shipped agent and skill that are delivered: a key of manifest
  * `agentLayers` read from `agents/<name>/prompt.md`, a key of `skillLayers` read from
  * `skills/<name>/SKILL.md`, each rendered as `SKILL.md`, and every file under the folder's
- * `references/`, at its own relative path. A missing root directory, or a shipped name with no
- * folder, gives no files and no error.
+ * `references/`, at its own relative path. A listed name whose file is missing fails with
+ * `CONTRACT_NOT_FOUND`, naming the file. A missing root directory gives no files and no error,
+ * on purpose: a checkout may ship no agents or no skills at all.
  */
 export function getAgentSources(): Result<AgentFile[]> {
   const manifestResult = loadManifest();

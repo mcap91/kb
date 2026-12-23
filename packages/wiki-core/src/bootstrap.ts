@@ -388,19 +388,20 @@ export async function bootstrap(
   // (docs/engineering_guidelines.md) is written in the marked shape — kb's
   // block wrapped around the contract source — not as a verbatim copy.
   const copiesResult = getManagedCopies();
-  if (copiesResult.ok) {
-    for (const copy of copiesResult.data) {
-      const layer = managedCopyLayer(manifest, copy);
-      if (!layer || !layerActive(layer, layers)) continue;
-      const srcBytes = fs.readFileSync(copy.srcPath);
-      const content = copy.managedBlock
-        ? Buffer.concat([
-            Buffer.from(wrapManagedBlock(srcBytes.toString('utf-8').replace(/\n$/, '')), 'utf-8'),
-            Buffer.from('\n', 'utf-8'),
-          ])
-        : srcBytes;
-      writeIfAbsent(path.join(targetDir, copy.dest), content, dryRun, created, skipped);
-    }
+  if (!copiesResult.ok) {
+    return fail('CONTRACT_NOT_FOUND', `Failed to read skills and roles: ${copiesResult.message}`);
+  }
+  for (const copy of copiesResult.data) {
+    const layer = managedCopyLayer(manifest, copy);
+    if (!layer || !layerActive(layer, layers)) continue;
+    const srcBytes = fs.readFileSync(copy.srcPath);
+    const content = copy.managedBlock
+      ? Buffer.concat([
+          Buffer.from(wrapManagedBlock(srcBytes.toString('utf-8').replace(/\n$/, '')), 'utf-8'),
+          Buffer.from('\n', 'utf-8'),
+        ])
+      : srcBytes;
+    writeIfAbsent(path.join(targetDir, copy.dest), content, dryRun, created, skipped);
   }
 
   // 6. Write agent instructions managed block

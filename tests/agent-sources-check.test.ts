@@ -52,3 +52,19 @@ describe('the agent and skill source listing', () => {
     expect(managedCopyLayer(manifest.data, { ...copy, root: 'agents' })).toBe('planning');
   });
 });
+
+describe('bootstrap with a listed name that has no source file', () => {
+  it('fails instead of reporting success with no skills shipped', async () => {
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const { bootstrap } = await import('../packages/wiki-core/src/bootstrap.js');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-agent-sources-'));
+    try {
+      const result = await bootstrap({ dir, repo: 'test/repo' });
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.message).toContain('skills/spec-check/SKILL.md');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
