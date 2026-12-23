@@ -53,12 +53,18 @@ when a `depends_on` row of the slice has no delivery in the chain (or a `depends
 merged into `HEAD` — naming the delivering handoff; `head_not_green`, when the chain head's last
 delivery's host validation did not pass; `no_head_evidence`, when this machine holds no delivered run of
 the head or its evidence cannot be produced; and `conflicts_with_head`, when a trial merge of the chain
-end with `HEAD` conflicts, naming every conflicted path and the way out through `abandon-delivery`. A row
+end with `HEAD` conflicts, naming every conflicted path and the way out through `abandon-delivery`. When
+the delivering handoff named by `already_delivered` is the chain end's own delivery, the next step names
+the way on: `dispatch` it again with `resume: true` when the slice is unfinished (see "Resuming the chain
+end's delivery" below); a change to work an earlier chain member delivered, or that merged into `HEAD`, is
+a fix-up (or, once merged, an operator decision) as before. A row
 counts as delivered by a delivery — in the chain or already
 merged into `HEAD` — never by its own status cell; a row with a closed status is not required. A
 chain-head lookup outside a
 git repository, or one that otherwise cannot run, refuses `LOOKUP_FAILED`. The head's host validation
-evidence is read once from its stored file when that file is for the head's own commit — pass or fail, it
+evidence is read once from its stored file when that file is for the head's own DELIVERY commit — the
+commit `hoId`'s own `dispatch:` subject names, never a kept commit sitting above it when the branch has
+since been reopened (below) — pass or fail, it
 is never run again, with one exception: a stored red whose failed steps all timed out (never a claim about
 the code) is run again once, the same way as when no stored result exists, and the new result decides the
 call; a refusal for a head that times out again names the timeout, never a fix-up. It is produced once, the
@@ -252,6 +258,20 @@ into delivery.
 
 A work item's build chain is implement (each slice in turn, chained on the last), one code_review of the whole chain, merge. A redteam runs against a plan or spec
 before the build, or on the operator's order; it is not a step of a build chain.
+
+The implement worker's prompt tells it to finish the task and stop unfinished only for a named
+missing or contradictory fact of the assignment, reporting `scope_insufficient`, `dependency_missing`
+or `spec_unclear` (the recovery-block schema keeps `partial_progress` and `resource_limit` valid, but
+the implement prompt no longer offers them — remaining work, however large, is never a reason to
+stop). Its prompt also carries a `### This run` section, written entirely by the pipeline, naming:
+the effective worker timeout in seconds and its source (`handoff worker_timeout_seconds`,
+`limits.json default_worker_timeout_seconds`, or `built-in default`), plus the UTC clock time by
+which the watchdog will not yet have stopped it; the model as `<backend>/<model id>`; the harness
+backend family (`pi`, `claude`, or `codex`); the effort passed to the run, or that none is set; the
+commands `wiki/.dispatch/validation.json` registers (or that none is registered, so the merge needs
+an operator's override); and the work item's fix-up limit (`max_fixups_per_chain`, defaulting to
+`MAX_FIXUPS_PER_CHAIN`). No handoff field, seat, or prose supplies any of these values. A worker's own
+recovery block is diagnostic evidence only — code never reads it to decide the run's outcome.
 
 ## Admission Gate
 
@@ -761,7 +781,10 @@ slice and kind a work item branch's tip may hold before a further resume refuses
 slice and kind once past the cap is refused `SLICE_NOT_READY` with `detail.reason` `resume_limit`,
 naming the count and the limit in force. Absent file, or the key absent, the limit is
 `MAX_RESUMES_PER_SLICE` (three, work-item-chain.ts). A value that is not a positive integer refuses at
-config load the same way a bad `max_fixups_per_chain` does. The way out of a stuck resume is
+config load the same way a bad `max_fixups_per_chain` does. `dispatch` with `resume: true` (see
+"Resuming the chain end's delivery" below) counts against this same limit -- each reopen makes the
+tail one commit longer than the last, whether or not the run between reopens changed anything. The way
+out of a stuck resume is
 `abandon-delivery` (`work_item`): by default it drops only the branch's unfinished tail, leaving the
 work item's delivered slices in place (see "`abandon-delivery`" below).
 
@@ -793,9 +816,11 @@ that is stuck.
 A run that ends without delivering after its worker ran lands the clone the same way, whether it
 fails outright (a non-zero exit, a failed export-mount scan, an unreadable or unparseable worker
 output, a failed stage or land step, a pipeline error after the worker ran) or lands a `conflict`; a
-run refused before the worker ever started, and a run that delivers, finds no delta, or is refused
-out of scope or for a granted credential value in the diff, does not (a refused delivery's record
-stays its quarantine diff, never an `unfinished:` commit). A land that itself fails keeps the clone
+run refused before the worker ever started, and a run that delivers, finds no delta while resuming no
+kept work, or is refused out of scope or for a granted credential value in the diff, does not (a refused
+delivery's record stays its quarantine diff, never an `unfinished:` commit). A run that resumes kept
+work and finds no delta either delivers that kept tree or lands one more `unfinished:` commit instead —
+see "Resuming the chain end's delivery" below. A land that itself fails keeps the clone
 instead of removing it, and names the kept path in `kept_clone` (`state.json`, the message, or the
 cancelled report, whichever this run end carries).
 
@@ -842,12 +867,66 @@ the clone it cuts is cut from that tip, kept commits included -- there is no sep
 the pre-jail setup (the lockfile-gated `npm ci --ignore-scripts`) runs against this already-kept tree,
 after the clone is made. The pipeline's own read of the tail (`peekUnfinishedTail`) is purely
 informational at this point: it names the kept commits as `resumedFrom` in the dispatch result and the
-response doc, and tells the worker in its prompt that the changes are already there. A kept tail whose
+response doc, and tells the worker in its prompt that the changes are already there. For each distinct
+handoff id the tail's kept commits name, the pipeline also copies that handoff's own
+`wiki/handoffs/<handoff id>.response.md`, when it has one, into the run directory as
+`resumed/<handoff id>.response.md` -- a handoff with no response doc gets no copy. This copy, not the
+wiki's own `wiki/handoffs/` path, is what the "Resumed work" section of the prompt names (by its
+absolute path in the run directory) and what a Claude worker's settings grant an exact `Read` rule for:
+a tracked-wiki worker's own clone of `wiki/` is cut from this run's base, older than a kept commit's own
+response doc, so the wiki path itself is not a reliable read for it. A kept tail whose
 changes no longer fit the handoff's CURRENT `write_scope` refuses the dispatch before any of this runs
 (`SLICE_NOT_READY`, `unfinished_out_of_scope`, naming the offending paths), with the remedy to restore
 the write_scope or drop the kept work with `abandon-delivery` (below). `wiki/.dispatch/limits.json`'s
 `max_resumes_per_slice` bounds how many times this can happen in a row before a further resume itself
 refuses (`resume_limit`, above).
+
+A resumed run whose stage has no delta against its base (the worker made no change beyond what the
+kept tail already carried) is never a plain `no_delta` end: when the worker's own process completed and
+the kept tree it resumed is not itself empty (its base's tree differs from the tree of the kept tail's
+own base), the run lands that unchanged tree as its own `dispatch: <handoff id>` commit -- exactly as a
+clean stage lands -- and ends `delivered`, with `changedFiles` naming what the kept tail itself changed and
+host validation running on it as on any delivery. Otherwise (the worker's process failed or errored, or
+the kept tree it resumed was itself empty) the run lands one more `unfinished: <handoff id>` commit
+carrying its base's own tree and ends `failed` (`no_deliverable`) as a plain no-delta end does, but this
+time with a commit: the tail is one commit longer, so `max_resumes_per_slice` counts this run too. Either
+way, a resumed slice always reaches a delivery or counts against the resume limit -- it is never left
+stuck on kept work with nothing to show for a worker that genuinely ran.
+
+### Resuming the chain end's delivery
+
+A dispatch of `work_item` (alone, or with `fixup_context`) with `resume: true` turns the chain end's own
+delivery back into kept work before anything else runs, then goes on exactly as a plain dispatch of that
+slice and kind with no flag -- resuming it through the kept-work path above, counting no fix-up and
+needing no planning step. It is refused `SLICE_NOT_READY` (`detail.reason` `nothing_to_resume`) with
+nothing changed when: the work item has no unmerged branch; the branch already ends in unfinished work
+(dispatch the slice again without `resume` instead -- that already resumes the kept work); or the chain
+end delivers another slice, or the other kind, than this call (naming that delivery's handoff, slice and
+kind -- only the chain end can be resumed; a change to an earlier slice is a fix-up of the chain end).
+The reopen itself writes one commit, parented on the replaced delivery's own parent and carrying its own
+tree, with subject `unfinished: <that delivery's handoff id>`, and moves `dispatch/<work item>` onto it by
+compare-and-swap; a tip that moved in the meantime refuses `SLICE_NOT_READY` (`not_on_chain_end`) with
+nothing changed, and calling `dispatch` again is the way on. The replaced delivery's own handoff file, run
+directory, response doc and host validation evidence are untouched either way -- only the branch moves.
+
+Every refusal the rest of the call gives, from the kept-clone recovery through the launch, undoes the
+reopen first when it comes back before a controller is spawned: the reopen's own start lock is taken
+again, and `dispatch/<work item>` moves back from the kept commit to the original delivery by the same
+compare-and-swap, unless the lock is held or an implement run is active, or the tip has moved on from the
+kept commit, in which case nothing moves. The refusal's own code and message are unchanged; the message
+gains one sentence naming whether the reopen was undone (`dispatch/<work item>` ends in the original
+delivery's sha again) or stays (the branch ends in the kept commit; `status` names any run of the work
+item, and dispatching the slice again without `resume` resumes the kept work, or `abandon-delivery` drops
+it), and `detail.reopen` names the replaced delivery's handoff id and sha, the kept commit's sha, and
+whether the undo ran. Once a controller is spawned nothing is undone -- the run owns the branch -- and a
+launch refusal reached after that point, or an unexpected error anywhere after the reopen, gets the same
+"stays" sentence and `detail.reopen` with `undone: false`, never an undo attempt. A successful result
+carries `reopened: { handoff, sha }` naming the delivery the reopen replaced, alongside `resumedFrom`.
+
+A reopen counts as a resume for `max_resumes_per_slice` the same way a stopped run's own kept commit
+does, and puts whatever kept commits the replaced delivery had itself absorbed back at the branch's tip
+alongside the reopen's own kept commit -- so a chain of several reopen-and-deliver rounds on one slice
+still bounds the same way a chain of several stopped-run resumes does, past the same limit.
 
 `backends.json` never carries a secrets path: a `secrets_file` key there — any value, `null` too —
 refuses `BAD_RECORD`, naming the file, the backend and the field, and pointing at the host config
@@ -1824,6 +1903,7 @@ pipeline executes + delivers     → automatic
 pipeline validates the delivery  → host runs the repo's test suite, writes the `Host validation:` line, telling a failed step from a timed-out one (automatic, every implement delivery)
 pipeline auto-commits artifacts  → automatic
 orchestrator reads result        → HO-XXXX.response.md (the orchestrator never runs tests)
+orchestrator reads every item   → the delivered diff against each acceptance item; an unmet one is resumed (resume: true on its delivery; a plain dispatch on its kept work), never a fix-up
 orchestrator chains next slice   → back to the first line, on a green delivery; a red one gets a fix-up first, a timed-out one gets the gate called again
 orchestrator reviews the chain    → dispatch --work-item --mode code_review, once, after the last slice (derives the review handoff and starts it in one call, reusing the delivery's evidence)
 orchestrator judges each finding → fix | dismiss | defer, per the judgment rule in the orchestrator role (reason required for dismiss and defer)
@@ -1832,6 +1912,8 @@ orchestrator reviews the fix-up  → dispatch --work-item --mode code_review (co
 orchestrator merges the chain    → merge-delivery with --work-item, once, with a judgment for every finding of every review on the chain
 orchestrator hits a stuck resume → abandon-delivery with --work-item (drops only the unfinished tail; the delivered slices stay), or --whole-branch too (on the operator's ruling) to give the whole chain up
 ```
+
+After each implement run, before the next slice, read the delivered diff against every acceptance item of the slice: an item that is missing or wrong is unmet, even when the tests pass. The worker's report is diagnosis that helps this reading, never the decision. A slice with an unmet item is resumed, never repaired by a fix-up: dispatch the same `work_item` and `slice` again (with `fixup_context` when the chain end is a fix-up), with `resume: true` when the work item's branch ends in a delivery of that slice, and without it when the branch ends in that slice's kept work (`unfinished:` commits) or the run committed nothing. A fix-up repairs a review finding, or a red test in a slice whose items are met. After a resume of a delivery that a finished review covered, the chain takes a new review: the replaced review no longer counts for the chain, so its findings need no judgment.
 
 The review audits the delivered code. Its findings advise the orchestrator; the review outcome does not
 block a merge by itself. The merge is refused while a finding has no judgment, while a `fix` judgment has
@@ -1880,7 +1962,10 @@ is the source list; a test fails if this table and that list disagree:
 
 `SLICE_NOT_READY`'s `detail.reason` carries, among the cases named elsewhere in this reference,
 `resume_limit`: a dispatch of a slice or fix-up whose branch already ends in more `unfinished:` commits
-of that same slice and kind than `max_resumes_per_slice` allows (naming the count and the limit). This
+of that same slice and kind than `max_resumes_per_slice` allows (naming the count and the limit); and
+`nothing_to_resume`: a `dispatch` call with `resume: true` whose work item has no unmerged branch, whose
+branch already ends in unfinished work, or whose chain end delivers another slice or kind than the call
+(see "Resuming the chain end's delivery" above). This
 is new alongside kept work landing on one branch per work item: `abandon-delivery`'s own two new
 `BAD_RECORD`/`ACTIVE_RUN_EXISTS` reasons, `nothing_unfinished` (a branch that ends in a delivery, so
 there is nothing unfinished to drop) and `start_lock_held` (another start or kept-clone recovery of the

@@ -20,6 +20,7 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { tools } from '../packages/dispatch-mcp/src/tools.js';
+import { dispatch } from '../packages/dispatch-core/src/dispatch-background.js';
 import { status } from '../packages/dispatch-core/src/status.js';
 import { waitForRun, resolveWatchTimeoutSeconds } from '../packages/dispatch-core/src/wait.js';
 import { DEFAULT_WORKER_TIMEOUT_SECONDS } from '../packages/dispatch-core/src/repo-config.js';
@@ -89,10 +90,33 @@ describe('dispatch MCP tool', () => {
       [
         'acceptance', 'backend', 'constraints', 'context', 'credentials', 'data_mounts', 'dir', 'effort',
         'expected_output', 'export_mounts', 'fixup_context', 'mode', 'model', 'objective',
-        'preflight', 'read_first', 'runtime_envs', 'slice', 'worker_timeout_seconds', 'title', 'validation', 'vars',
+        'preflight', 'read_first', 'resume', 'runtime_envs', 'slice', 'worker_timeout_seconds', 'title', 'validation', 'vars',
         'verbose', 'web', 'work_item',
       ].sort(),
     );
+  });
+
+  it('resume with mode: code_review, or with a job mode, is refused INVALID_HANDOFF naming resume', async () => {
+    const withCodeReview = await dispatch({ dir: repoRoot, work_item: 'WK-0001', mode: 'code_review', resume: true });
+    expect(withCodeReview.ok).toBe(false);
+    if (!withCodeReview.ok) {
+      expect(withCodeReview.error).toBe('INVALID_HANDOFF');
+      expect(withCodeReview.message).toContain('resume');
+    }
+
+    const withJobMode = await dispatch({
+      dir: repoRoot,
+      mode: 'redteam',
+      resume: true,
+      title: 'A job',
+      acceptance: ['a'],
+      validation: ['v'],
+    });
+    expect(withJobMode.ok).toBe(false);
+    if (!withJobMode.ok) {
+      expect(withJobMode.error).toBe('INVALID_HANDOFF');
+      expect(withJobMode.message).toContain('resume');
+    }
   });
 
   it('requires dir; every other field is optional at the schema level — the schema checks types only, and dispatch() itself picks the form and refuses a mix', () => {

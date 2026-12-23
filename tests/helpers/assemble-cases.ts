@@ -56,7 +56,14 @@ export const CASES: Case[] = [
     name: 'implement resumed, with a data mount and an export mount',
     id: 'HO-9004',
     content: handoff('HO-9004', 'implement', ['mounts']),
-    opts: { family: 'claude', resumedFrom: { commits: ['abc1234 first', 'def5678 second'], diffBase: '0123abc' } },
+    opts: { family: 'claude', resumedFrom: {
+      commits: ['abc1234 first', 'def5678 second'],
+      diffBase: '0123abc',
+      reports: [
+        { handoff: 'HO-9011', path: '/runs/HO-9004/RUN-1/resumed/HO-9011.response.md' },
+        { handoff: 'HO-9012', path: null },
+      ],
+    } },
   },
   { name: 'code_review with review evidence', id: 'HO-9005', content: handoff('HO-9005', 'code_review'), opts: { reviewEvidence: EVIDENCE } },
   { name: 'code_review with fixup_context', id: 'HO-9006', content: handoff('HO-9006', 'code_review', ['fixup']), opts: {} },

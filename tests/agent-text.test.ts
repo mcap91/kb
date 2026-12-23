@@ -111,9 +111,9 @@ describe('a bad agent file fails the assembly with a typed result naming the fil
   }
 
   it('a placeholder other than the two', async () => {
-    const r = await assembleWith('agents/_shared/stop-line.md', (t) => `${t}{{other}}\n`);
+    const r = await assembleWith('agents/implement/stop-line.md', (t) => `${t}{{other}}\n`);
     expect(r.error).toBe('AGENT_FILE_INVALID');
-    expect(r.message).toContain('agents/_shared/stop-line.md');
+    expect(r.message).toContain('agents/implement/stop-line.md');
   });
 
   it('a missing file', async () => {

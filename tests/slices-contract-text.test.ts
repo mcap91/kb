@@ -7,6 +7,26 @@ const templateText = fs.readFileSync(path.join(repoRoot, 'install/wiki/templates
 const plannerText = fs.readFileSync(path.join(repoRoot, 'agents/planner/prompt.md'), 'utf-8');
 const orchestratorText = fs.readFileSync(path.join(repoRoot, 'agents/orchestrator/prompt.md'), 'utf-8');
 
+const RESUME_READ_EVERY_ITEM_SENTENCE =
+  "After each implement run, before the next slice, read the delivered diff against every acceptance item of " +
+  "the slice: an item that is missing or wrong is unmet, even when the tests pass. The worker's report is " +
+  'diagnosis that helps this reading, never the decision.';
+const RESUME_NEVER_FIXUP_SENTENCE =
+  'A slice with an unmet item is resumed, never repaired by a fix-up: dispatch the same `work_item` and `slice` ' +
+  "again (with `fixup_context` when the chain end is a fix-up), with `resume: true` when the work item's branch " +
+  "ends in a delivery of that slice, and without it when the branch ends in that slice's kept work " +
+  '(`unfinished:` commits) or the run committed nothing. A fix-up repairs a review finding, or a red test in a ' +
+  'slice whose items are met. After a resume of a delivery that a finished review covered, the chain takes a ' +
+  'new review: the replaced review no longer counts for the chain, so its findings need no judgment.';
+const SLICE_ADD_OR_SPLIT_SENTENCE =
+  'When a work item is too large to build as it is sliced, you may add or split slice rows and their sections ' +
+  'in the work item record you build; you never send a work item back to planning.';
+const KEPT_WORK_NO_SPLIT_SENTENCE =
+  "While a slice has kept work (the work item's branch ends in `unfinished:` commits of it), you do not split, " +
+  "merge or repartition that slice's row: you dispatch the same slice again, after raising " +
+  "`worker_timeout_seconds` when the watchdog killed the run; restoring the row's `write_scope` to cover the " +
+  'kept work stays allowed.';
+
 const SLICES_RULE_PHRASE =
   'in a repo where dispatch is set up, every work item that will be built declares it, one row included; in a wiki-only repo it is optional';
 const SLICE_STATUS_SENTENCE =
@@ -120,5 +140,20 @@ describe('slices contract text', () => {
     );
     expect(countOccurrences(templateText, TEMPLATE_SLICE_LIMIT_SENTENCE + ' See the commented example below Notes.')).toBe(1);
     expect(countOccurrences(templateText, TEMPLATE_ACCEPTANCE_LINE + '\n')).toBe(1);
+  });
+
+  // Why: the orchestrator must read every acceptance item after each run, resume an unmet one instead of
+  // repairing it as a fix-up, and never split a slice row that still holds kept work.
+  it('reads every acceptance item, resumes an unmet one, and never splits a slice with kept work', () => {
+    const normalized = orchestratorText.replace(/\s+/g, ' ');
+    const collapse = (s: string) => s.replace(/\s+/g, ' ');
+    expect(countOccurrences(normalized, collapse(RESUME_READ_EVERY_ITEM_SENTENCE))).toBe(1);
+    expect(countOccurrences(normalized, collapse(RESUME_NEVER_FIXUP_SENTENCE))).toBe(1);
+    expect(countOccurrences(normalized, collapse(SLICE_ADD_OR_SPLIT_SENTENCE))).toBe(1);
+    expect(countOccurrences(normalized, collapse(KEPT_WORK_NO_SPLIT_SENTENCE))).toBe(1);
+    expect(normalized.indexOf(collapse(KEPT_WORK_NO_SPLIT_SENTENCE))).toBeGreaterThan(
+      normalized.indexOf(collapse(SLICE_ADD_OR_SPLIT_SENTENCE)),
+    );
+    expect(orchestratorText).not.toContain('a slice comes back unfinished');
   });
 });

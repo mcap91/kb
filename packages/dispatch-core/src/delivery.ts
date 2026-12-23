@@ -67,6 +67,28 @@ const FROZEN_GIT_CONFIG = [
 ] as const;
 
 /**
+ * The pinned identity every delivery commit carries, as `buildLandScript` renders it into the
+ * land script's own `export` lines below. Exported so a caller that commits straight into the
+ * mother repository outside the land script (`reopen-delivery.ts`'s reopen, which writes its kept
+ * commit with a bare `git commit-tree`, never a generated script) passes the exact same four
+ * values as its own process environment, rather than a second hand-copied literal that could
+ * drift from this one.
+ */
+export const DELIVERY_IDENTITY_ENV: Readonly<Record<string, string>> = {
+  GIT_COMMITTER_NAME: 'kb-dispatch',
+  GIT_COMMITTER_EMAIL: 'dispatch@kb.local',
+  GIT_AUTHOR_NAME: 'kb-dispatch',
+  GIT_AUTHOR_EMAIL: 'dispatch@kb.local',
+};
+
+/** `DELIVERY_IDENTITY_ENV` rendered as the land script's own `export` lines, in declaration order. */
+function identityExportLines(): string {
+  return Object.entries(DELIVERY_IDENTITY_ENV)
+    .map(([key, value]) => `export ${key}="${value}"`)
+    .join('\n');
+}
+
+/**
  * Options for the eventual full delivery run. This is the wave-3
  * `pipeline.ts` shape (clone + mother repo + handoff identity); nothing in
  * this file executes against it — see the module doc above.
@@ -835,10 +857,7 @@ COMMIT_MESSAGE=${shQuote(message)}
 GIT=${frozenGitArray(attrSha)}
 GIT_MOTHER=${frozenGitArray()}
 
-export GIT_COMMITTER_NAME="kb-dispatch"
-export GIT_COMMITTER_EMAIL="dispatch@kb.local"
-export GIT_AUTHOR_NAME="kb-dispatch"
-export GIT_AUTHOR_EMAIL="dispatch@kb.local"
+${identityExportLines()}
 
 cd "$CLONE_PATH"
 

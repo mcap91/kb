@@ -434,4 +434,35 @@ describe('kb-dispatch MCP instructions', () => {
     const dispatchTool = tools.find((tool) => tool.name === 'dispatch')!;
     expect(dispatchTool.description).toContain('conflicts_with_head');
   });
+
+  // Why: the orchestrator must read every acceptance item after each run and resume an unmet one, never
+  // routing it through the old partial_progress/resource_limit fix-up table.
+  it('REFERENCE carries the Resume or fix-up block and drops the old fix-up routing table', () => {
+    const resumeOrFixupLines = [
+      "**Resume or fix-up** (after each implement run, before the next slice): read the delivered diff against every acceptance item of the slice; an item that is missing or wrong is unmet, even when the tests pass. The worker's report, and the `kind` in its `kb-dispatch-recovery.v1` block, is diagnosis that helps this reading, never the decision.",
+      "- an unmet acceptance item → dispatch the same slice again: with `resume: true` when the work item's branch ends in a delivery of that slice; without it when the branch ends in that slice's kept work or the run committed nothing; never a fix-up",
+      "- `scope_insufficient` → restore or widen the row's write_scope/data_mounts/export_mounts, then dispatch the same slice again the same way",
+      '- `dependency_missing` → stop, report to operator (system-level)',
+      '- `spec_unclear` → escalate to operator (needs human input)',
+      '- a review finding, or a red test in a slice whose items are met → a fix-up (`fixup_context`)',
+      '- at most three fix-ups on one chain, review-driven or not, then stop and report to the operator',
+    ];
+    for (const line of resumeOrFixupLines) {
+      expect(REFERENCE, line).toContain(line);
+    }
+    expect(REFERENCE).toContain(
+      'Before the next slice, read the delivered diff against every acceptance item of the slice (**Resume or fix-up**, below).',
+    );
+    expect(REFERENCE).not.toContain('Fix-up routing');
+    expect(REFERENCE).not.toContain('partial_progress');
+    expect(REFERENCE).not.toContain('resource_limit');
+
+    const protocolCollapsed = collapsed('docs/dispatch-protocol.md');
+    const S1 =
+      "After each implement run, before the next slice, read the delivered diff against every acceptance item of the slice: an item that is missing or wrong is unmet, even when the tests pass. The worker's report is diagnosis that helps this reading, never the decision.";
+    const S2 =
+      "A slice with an unmet item is resumed, never repaired by a fix-up: dispatch the same `work_item` and `slice` again (with `fixup_context` when the chain end is a fix-up), with `resume: true` when the work item's branch ends in a delivery of that slice, and without it when the branch ends in that slice's kept work (`unfinished:` commits) or the run committed nothing. A fix-up repairs a review finding, or a red test in a slice whose items are met. After a resume of a delivery that a finished review covered, the chain takes a new review: the replaced review no longer counts for the chain, so its findings need no judgment.";
+    expect(protocolCollapsed).toContain(S1);
+    expect(protocolCollapsed).toContain(S2);
+  });
 });

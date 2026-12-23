@@ -179,6 +179,11 @@ Command Options:
     --export-mounts <csv>    With --work-item or a job mode: export mount paths granted to the written handoff, comma-separated (empty when omitted; a fix-up copies it from the handoff it repairs instead). Refused together with --mode code_review
     --worker-timeout-seconds <n>  With --work-item or a job mode: worker watchdog override in seconds for the written handoff (a fix-up copies it from the handoff it repairs instead). Refused together with --mode code_review
     --vars <csv>             With --work-item, a fix-up of --work-item, or a job mode: KEY=value vars, comma-separated, written into the handoff (a fix-up copies it from the handoff it repairs when omitted). Refused together with --mode code_review
+    --resume                 With --work-item alone or with --fixup-context: turns the chain end's delivery back
+                             into kept work (one unfinished: commit carrying its own tree and parent), then
+                             resumes it through the existing kept-work path -- no fix-up counted, no planning
+                             step. Refuses SLICE_NOT_READY (nothing_to_resume) when there is nothing to reopen.
+                             Refused together with --mode code_review or a job mode
 
   wait-for-run
     --dir <path>             Repository root directory (required)
@@ -449,6 +454,7 @@ async function cmdDispatch(args: string[]): Promise<number> {
   const verbose = getFlag(args, '--verbose');
   const json = getFlag(args, '--json');
   const wait = getFlag(args, '--wait');
+  const resume = getFlag(args, '--resume');
   const workerTimeoutSeconds = getFlagValue(args, '--worker-timeout-seconds');
 
   if (!dir) {
@@ -480,6 +486,7 @@ async function cmdDispatch(args: string[]): Promise<number> {
     export_mounts: parseCsvFlag(args, '--export-mounts'),
     worker_timeout_seconds: workerTimeoutSeconds === undefined ? undefined : Number(workerTimeoutSeconds),
     vars: job.vars,
+    resume,
   });
   if (!result.ok) {
     if (json) {

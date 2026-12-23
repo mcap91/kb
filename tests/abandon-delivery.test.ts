@@ -230,7 +230,7 @@ describe('abandonDelivery', () => {
     const before = await findWorkItemChainHead(repo, WK);
     expect(before.ok).toBe(true);
     if (!before.ok) return;
-    expect(before.data).toEqual({ hoId: 'HO-0001', branch: head.branch, sha: head.sha });
+    expect(before.data).toEqual({ hoId: 'HO-0001', branch: head.branch, sha: head.sha, deliverySha: head.sha });
 
     const abandoned = await abandonDelivery({ dir: repo, work_item: WK, whole_branch: true });
     expect(abandoned.ok).toBe(true);

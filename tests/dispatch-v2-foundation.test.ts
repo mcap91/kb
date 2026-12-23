@@ -498,7 +498,7 @@ describe('assemble.ts — mechanical prompt assembly', () => {
     expect(text).toContain('- README.md');
     expect(text).not.toContain('<file path=');
     expect(text).not.toContain('test_kb is a minimal knowledge-base repo.');
-    expect(text).toContain('If you cannot finish, end your final message stating exactly what you needed and why you stopped.');
+    expect(text).toContain('If you stop unfinished, end your final message naming the missing or contradictory fact of the assignment that stopped you.');
     expect(result.data.tokenEstimate).toBeGreaterThan(0);
   });
 

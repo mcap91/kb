@@ -298,6 +298,9 @@ export async function latestDeliveredRun(targetDir: string, handoffId: string): 
 export interface WorkItemChainHead {
   /** The newest delivery's handoff id, or undefined when the branch holds only `unfinished:` commits. */
   hoId?: string;
+  /** The commit of the newest delivery (`hoId`'s own `dispatch:` commit): equal to `sha` when the tip
+   * itself is a delivery, and absent when `hoId` is -- never a kept tip's own sha. */
+  deliverySha?: string;
   branch: string;
   sha: string;
 }
@@ -352,7 +355,7 @@ export async function findWorkItemChainHead(
 
   const deliveryMatch = DISPATCH_COMMIT_SUBJECT.exec(subject);
   if (deliveryMatch) {
-    return ok({ hoId: deliveryMatch[1]!, branch, sha });
+    return ok({ hoId: deliveryMatch[1]!, deliverySha: sha, branch, sha });
   }
 
   const unfinishedMatch = UNFINISHED_COMMIT_SUBJECT.exec(subject);
@@ -368,21 +371,27 @@ export async function findWorkItemChainHead(
   // whose subject is a delivery — the branch holds only this work item's own unmerged commits.
   let subjectsOut: string;
   try {
-    const { stdout } = await execFile('git', ['log', '--topo-order', '--format=%s', `HEAD..${branch}`], { cwd: dir });
+    const { stdout } = await execFile('git', ['log', '--topo-order', '--format=%H %s', `HEAD..${branch}`], { cwd: dir });
     subjectsOut = stdout;
   } catch (err) {
     return fail('LOOKUP_FAILED', `Failed to list commits HEAD..${branch} in ${dir}.`, err);
   }
   let newestDelivery: string | undefined;
+  let newestDeliverySha: string | undefined;
   for (const line of subjectsOut.split('\n')) {
-    const match = DISPATCH_COMMIT_SUBJECT.exec(line.trim());
+    const trimmed = line.trim();
+    if (trimmed === '') continue;
+    const spaceIdx = trimmed.indexOf(' ');
+    if (spaceIdx === -1) continue;
+    const match = DISPATCH_COMMIT_SUBJECT.exec(trimmed.slice(spaceIdx + 1));
     if (match) {
       newestDelivery = match[1]!;
+      newestDeliverySha = trimmed.slice(0, spaceIdx);
       break;
     }
   }
 
-  return ok({ hoId: newestDelivery, branch, sha });
+  return ok({ hoId: newestDelivery, deliverySha: newestDeliverySha, branch, sha });
 }
 
 /**
@@ -439,6 +448,16 @@ export async function findActiveWorkItemRun(
 
 // Default fix-up limit per work item's unmerged chain, used when wiki/.dispatch/limits.json sets no max_fixups_per_chain key (repo-config.ts).
 export const MAX_FIXUPS_PER_CHAIN = 3;
+
+/**
+ * The one function that resolves a work item's fix-up limit — called both by
+ * the `FIXUP_LIMIT` check (the handoff-authoring module) and by the pipeline's `### This
+ * run` statement (assemble.ts's `RunStatementInfo.fixupLimit`), so the two
+ * can never drift against each other.
+ */
+export function resolveFixupLimit(limits: { maxFixupsPerChain?: number }): number {
+  return limits.maxFixupsPerChain ?? MAX_FIXUPS_PER_CHAIN;
+}
 
 /** The chain-member fields `sliceChainState` needs: a work-item id, a slice row id, and whether it is a fix-up. */
 export interface SliceDeliveryMember {

@@ -433,7 +433,7 @@ describe('findWorkItemChainHead', () => {
       const result = await findWorkItemChainHead(repo, WK);
       expect(result.ok).toBe(true);
       if (!result.ok) return;
-      expect(result.data).toEqual({ hoId: 'HO-0002', branch: `dispatch/${WK}`, sha: sha2 });
+      expect(result.data).toEqual({ hoId: 'HO-0002', branch: `dispatch/${WK}`, sha: sha2, deliverySha: sha2 });
     } finally {
       await teardown();
     }
@@ -447,7 +447,7 @@ describe('findWorkItemChainHead', () => {
       const result = await findWorkItemChainHead(repo, WK);
       expect(result.ok).toBe(true);
       if (!result.ok) return;
-      expect(result.data).toEqual({ hoId: 'HO-10006', branch: `dispatch/${WK}`, sha });
+      expect(result.data).toEqual({ hoId: 'HO-10006', branch: `dispatch/${WK}`, sha, deliverySha: sha });
     } finally {
       await teardown();
     }
@@ -673,7 +673,7 @@ describe('findWorkItemChainHead with a kept-work tip', () => {
     await writeHandoff(repo, 'HO-9002', { workItem: WK, slice: 's1' });
     git(repo, 'add', '-A');
     git(repo, 'commit', '-q', '-m', 'author HO-9002');
-    cutOntoWorkItemBranch(repo, WK, 'HO-9002', 'HEAD');
+    const deliverySha = cutOntoWorkItemBranch(repo, WK, 'HO-9002', 'HEAD');
 
     await writeHandoff(repo, 'HO-9003', { workItem: WK, slice: 's2' });
     git(repo, 'add', '-A');
@@ -683,7 +683,7 @@ describe('findWorkItemChainHead with a kept-work tip', () => {
     const result = await findWorkItemChainHead(repo, WK);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.data).toEqual({ hoId: 'HO-9002', branch: `dispatch/${WK}`, sha });
+    expect(result.data).toEqual({ hoId: 'HO-9002', branch: `dispatch/${WK}`, sha, deliverySha });
   });
 
   it('a tip commit whose subject is neither dispatch: nor unfinished: still fails BAD_RECORD', async () => {

@@ -95,7 +95,10 @@ async function loadModeParts(handoff: Handoff, opts: AssembleOpts, read: ReadAge
   if (handoff.mode === 'code_review') framing = framing.replaceAll('{{base_ref}}', () => `${handoff.base_ref}`);
 
   // The line that closes the framing of a mode: the stop line, or for the redteam the bwrap refusal.
-  const closing = await read('_shared', handoff.mode === 'redteam' ? 'bwrap-refusal.md' : 'stop-line.md');
+  const closing =
+    handoff.mode === 'implement'
+      ? await read('implement', 'stop-line.md')
+      : await read('_shared', handoff.mode === 'redteam' ? 'bwrap-refusal.md' : 'stop-line.md');
   if (!closing.ok) return closing;
   if (handoff.mode !== 'implement') framing = `${framing}\n\n${closing.data}`;
 
@@ -152,6 +155,85 @@ export interface AssembleOpts {
    * Context.
    */
   resumedFrom?: ResumedWork;
+  /**
+   * The `### This run` section's values (implement only) — every one of them
+   * resolved or enforced by the pipeline itself; no handoff field, seat, or
+   * prose supplies one. Absent for every other mode.
+   */
+  runStatement?: RunStatementInfo;
+}
+
+/** One command `wiki/.dispatch/validation.json` registers, as `loadValidationRegistry` loads it. */
+export interface RunStatementValidationCommand {
+  name: string;
+  argv: string[];
+}
+
+/**
+ * The host-validation case the `### This run` section states — the same three
+ * outcomes `loadValidationRegistry`/`validateDelivery` themselves produce, carried
+ * as its own discriminated value rather than overloading `null`: commands actually
+ * registered, a registry that registers nothing, or a registry that failed to load
+ * (in which case the run's own post-delivery host validation records `not_run` too —
+ * see `host-validation.ts`'s `validateDelivery`).
+ */
+export type RunStatementValidation =
+  | { kind: 'registered'; commands: RunStatementValidationCommand[] }
+  | { kind: 'none' }
+  | { kind: 'load_error'; message: string };
+
+/**
+ * The facts `assemblePrompt`'s `### This run` section states, each resolved
+ * by the pipeline the same way it is enforced or recorded elsewhere: the
+ * watchdog bound (`pipeline.ts` step 2b), the model it resolved (step 3), the
+ * backend family (step 3/getModeParts), the effort it was given (`DispatchOpts.effort`),
+ * the commands `wiki/.dispatch/validation.json` registers (`loadValidationRegistry`),
+ * and the work item's fix-up limit (`work-item-chain.ts`'s `resolveFixupLimit`).
+ */
+export interface RunStatementInfo {
+  timeoutSeconds: number;
+  /** The same source phrase a watchdog kill message names for this run's limit. */
+  timeoutSourcePhrase: string;
+  /** `<backend>/<model id>` — the value the run records as its model. */
+  model: string;
+  harness: BackendFamily;
+  /** Absent when no effort was passed to this run. */
+  effort?: string;
+  validation: RunStatementValidation;
+  /** `max_fixups_per_chain`, resolved against the built-in default. */
+  fixupLimit: number;
+}
+
+/**
+ * Renders `AssembleOpts.runStatement` into the `### This run` section body
+ * (implement only, right after `### Validation`). The deadline is computed at
+ * assembly time (`Date.now()` plus the resolved limit) — assembly runs after
+ * the run's `started_at` and before the worker's own watchdog is armed, so
+ * this clock time always lands inside that window.
+ */
+function runStatementText(info: RunStatementInfo): string {
+  const deadline = new Date(Date.now() + info.timeoutSeconds * 1000).toISOString();
+  const effortLine = info.effort
+    ? `Effort: \`${info.effort}\`.`
+    : "Effort: none is set; the model's default applies.";
+  const validationLine =
+    info.validation.kind === 'registered'
+      ? 'Host validation: after delivery the host runs these registered commands:\n' +
+        bulletList(info.validation.commands.map((c) => `${c.name}: \`${c.argv.join(' ')}\``))
+      : info.validation.kind === 'load_error'
+        ? 'Host validation: `wiki/.dispatch/validation.json` could not be read: ' +
+          `${info.validation.message} The host therefore records host validation as not run for this delivery.`
+        : 'Host validation: none is registered in `wiki/.dispatch/validation.json`; the merge then needs ' +
+          "an operator's override.";
+  return [
+    `Worker timeout: ${info.timeoutSeconds}s, from ${info.timeoutSourcePhrase}. The watchdog will not ` +
+      `stop this worker before ${deadline} — run \`date -u\` to see the current time.`,
+    `Model: \`${info.model}\`.`,
+    `Harness: \`${info.harness}\`.`,
+    effortLine,
+    validationLine,
+    `Fix-up limit: this work item's chain may hold ${info.fixupLimit} fix-up(s).`,
+  ].join('\n\n');
 }
 
 /**
@@ -164,15 +246,27 @@ export interface AssembleOpts {
 export interface ResumedWork {
   commits: string[];
   diffBase: string;
+  /**
+   * The earlier run's own report for each distinct handoff id of the tail's kept commits, staged
+   * into the run dir by the pipeline (step 6c) as `resumed/<handoff id>.response.md`; `path` is
+   * that copy's absolute path, or `null` when the handoff left no response doc to copy.
+   */
+  reports: { handoff: string; path: string | null }[];
 }
 
 function resumedWorkText(resumed: ResumedWork): string {
+  const reportLines = resumed.reports.map((report) =>
+    report.path !== null
+      ? `${report.path}: the report of the run that left this work (${report.handoff}), its diagnosis of what is done and what remains. Read it; it is not a verdict.`
+      : `${report.handoff} left no report.`,
+  );
   return (
     `This handoff's branch ends in unfinished work of this slice from a run that stopped: ${resumed.commits.join(', ')}. ` +
     'It is already in your working tree. See it with `git diff ' +
     resumed.diffBase +
     '` (the newest delivery below it, or the branch\'s base when there is none). ' +
-    'Check it against the task, keep what is right, fix what is not, and finish the task.'
+    'Check it against the task, keep what is right, fix what is not, and finish the task.\n\n' +
+    reportLines.join('\n')
   );
 }
 
@@ -272,6 +366,10 @@ export async function assemblePrompt(
 
   if (modeParts.includeValidation) {
     sections.push(`### Validation\nRun these commands to verify your work:\n${bulletList(handoff.validation)}`);
+  }
+
+  if (opts.runStatement) {
+    sections.push(`### This run\n${runStatementText(opts.runStatement)}`);
   }
 
   if (opts.reviewEvidence) {
