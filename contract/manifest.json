@@ -33,7 +33,9 @@
   "agentLayers": {
     "orchestrator": "dispatch",
     "overseer": "dispatch",
-    "planner": "planning",
+    "planner": "planning"
+  },
+  "skillLayers": {
     "resolve": "planning",
     "spec-check": "planning"
   },

@@ -276,6 +276,7 @@ describe('kb-dispatch MCP instructions', () => {
   // Why: an interactive session must never be told to run `watch` in the foreground; only a headless seat gets that form.
   it('tells no interactive session to run watch in the foreground', () => {
     const agentsRoot = path.join(repoRoot, 'agents');
+    const skillsRoot = path.join(repoRoot, 'skills');
     const agentInstructionsDir = path.join(repoRoot, 'install', 'agents-md');
     const docsDir = path.join(repoRoot, 'docs');
 
@@ -295,6 +296,7 @@ describe('kb-dispatch MCP instructions', () => {
     const files: string[] = [
       // A headless seat's rules are the one place that gets the foreground form.
       ...listMarkdown(agentsRoot, true).filter((file) => path.basename(file) !== 'headless.md'),
+      ...listMarkdown(skillsRoot, true),
       ...listMarkdown(agentInstructionsDir, false),
       path.join(repoRoot, 'AGENTS.md'),
       path.join(repoRoot, 'CLAUDE.md'),

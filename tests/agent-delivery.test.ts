@@ -75,17 +75,18 @@ describe('retired seat commands', () => {
 });
 
 describe('one rendering path', () => {
-  it('the manifest has agentLayers and neither roleLayers nor skillLayers, and no source names them', () => {
+  it('the manifest has agentLayers and skillLayers and no roleLayers, and no source names roleLayers', () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(KB_ROOT, 'contract/manifest.json'), 'utf8')) as Record<string, unknown>;
     expect(manifest.agentLayers).toEqual({
       orchestrator: 'dispatch',
       overseer: 'dispatch',
       planner: 'planning',
+    });
+    expect(manifest.skillLayers).toEqual({
       resolve: 'planning',
       'spec-check': 'planning',
     });
     expect(manifest).not.toHaveProperty('roleLayers');
-    expect(manifest).not.toHaveProperty('skillLayers');
 
     const srcRoot = path.join(KB_ROOT, 'packages');
     const hits: string[] = [];
@@ -97,7 +98,7 @@ describe('one rendering path', () => {
           walk(abs);
         } else if (/\.(ts|mjs|js)$/.test(entry.name)) {
           const text = fs.readFileSync(abs, 'utf8');
-          if (/\b(roleLayers|skillLayers)\b/.test(text)) hits.push(path.relative(KB_ROOT, abs));
+          if (/\broleLayers\b/.test(text)) hits.push(path.relative(KB_ROOT, abs));
         }
       }
     };
@@ -105,11 +106,14 @@ describe('one rendering path', () => {
     expect(hits).toEqual([]);
   });
 
-  it('a dispatch repository gets each seat, resolve and the spec check as a skill folder in both harnesses, byte-identical to its prompt.md', async () => {
+  it('a dispatch repository gets each seat, resolve and the spec check as a skill folder in both harnesses, byte-identical to its source file', async () => {
     const dir = await repoWith(true);
     await syncOk(dir);
     for (const name of ['planner', 'orchestrator', 'overseer', 'resolve', 'spec-check']) {
-      const src = fs.readFileSync(path.join(KB_ROOT, 'agents', name, 'prompt.md'));
+      const isSkill = name === 'resolve' || name === 'spec-check';
+      const src = fs.readFileSync(
+        isSkill ? path.join(KB_ROOT, 'skills', name, 'SKILL.md') : path.join(KB_ROOT, 'agents', name, 'prompt.md'),
+      );
       for (const base of ['.claude/skills', '.agents/skills']) {
         expect(fs.readFileSync(path.join(dir, base, name, 'SKILL.md')).equals(src), `${base}/${name}`).toBe(true);
       }

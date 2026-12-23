@@ -229,7 +229,8 @@ kb/
     dispatch-cli/    CLI entry point for dispatch commands
     dispatch-mcp/    MCP server exposing dispatch operations as tools
     graph-explore/   Deterministic code-first graph extraction
-  agents/            Every agent kb defines, one folder each, named by its header name (<name>/prompt.md); workers are read at run time from kb's checkout; seats and resolve are copied into a repository by sync-contract
+  agents/            Every role that runs as its own session or worker, one folder each, named by its header name (<name>/prompt.md); workers are read at run time from kb's checkout; seats are copied into a repository by sync-contract
+  skills/            Every skill, text loaded into the caller's own session and never run as its own session or worker, one folder each, named by its header name (<name>/SKILL.md): resolve and spec-check; copied into a repository by sync-contract
   install/           Every text kb writes into a repository that uses it, by the path it lands under
     wiki/templates/  Record templates (issue, initiative, decision, source, area, handoff)
     wiki/            Bootstrap surface docs (schema.md, conventions.md, index.md)

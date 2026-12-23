@@ -185,6 +185,25 @@ export function agentsDir(): string {
   return path.join(findKbRoot(), 'agents');
 }
 
+/** Path to the skills directory: one folder per skill, each with a `SKILL.md`. */
+export function skillsDir(): string {
+  return path.join(findKbRoot(), 'skills');
+}
+
+/** The two source roots a shipped skill folder is built from. */
+export type SourceRoot = 'agents' | 'skills';
+
+/** For each root: its directory, the file that holds the text, and the manifest map of its install layers. */
+const SOURCE_ROOTS: ReadonlyArray<{
+  root: SourceRoot;
+  dir: () => string;
+  file: string;
+  layers: 'agentLayers' | 'skillLayers';
+}> = [
+  { root: 'agents', dir: agentsDir, file: 'prompt.md', layers: 'agentLayers' },
+  { root: 'skills', dir: skillsDir, file: 'SKILL.md', layers: 'skillLayers' },
+];
+
 /** Runtime directories that receive a rendered skill folder for each shipped agent. */
 export const AGENT_RUNTIME_DIRS = ['.claude/skills', '.agents/skills'] as const;
 
@@ -201,49 +220,49 @@ export const RETIRED_SEAT_COMMANDS = ['planner', 'orchestrator', 'overseer'] as 
 /** One file to deliver for one agent: its name, absolute source path, and path relative to its rendered skill folder. */
 export interface AgentFile {
   agent: string;
+  root: SourceRoot;
   srcPath: string;
   relPath: string;
 }
 
 /**
- * List the files of every shipped agent (a key of manifest `agentLayers`) that are delivered:
- * `agents/<name>/prompt.md`, rendered as `SKILL.md`, and every file under
- * `agents/<name>/references/`, at its own relative path. A missing `agents/` directory, or a
- * shipped name with no folder, gives no files and no error.
+ * List the files of every shipped agent and skill that are delivered: a key of manifest
+ * `agentLayers` read from `agents/<name>/prompt.md`, a key of `skillLayers` read from
+ * `skills/<name>/SKILL.md`, each rendered as `SKILL.md`, and every file under the folder's
+ * `references/`, at its own relative path. A missing root directory, or a shipped name with no
+ * folder, gives no files and no error.
  */
 export function getAgentSources(): Result<AgentFile[]> {
-  const dir = agentsDir();
-
-  if (!fs.existsSync(dir)) {
-    return ok([]);
-  }
-
   const manifestResult = loadManifest();
   if (!manifestResult.ok) return manifestResult;
 
   try {
     const files: AgentFile[] = [];
-    for (const agent of Object.keys(manifestResult.data.agentLayers)) {
-      const agentPath = path.join(dir, agent);
-      const promptPath = path.join(agentPath, 'prompt.md');
-      if (!fs.existsSync(promptPath)) continue;
-      files.push({ agent, srcPath: promptPath, relPath: 'SKILL.md' });
+    for (const { root, dir: dirOf, file, layers } of SOURCE_ROOTS) {
+      const dir = dirOf();
+      if (!fs.existsSync(dir)) continue;
+      for (const agent of Object.keys(manifestResult.data[layers])) {
+        const agentPath = path.join(dir, agent);
+        const promptPath = path.join(agentPath, file);
+        if (!fs.existsSync(promptPath)) continue;
+        files.push({ agent, root, srcPath: promptPath, relPath: 'SKILL.md' });
 
-      const refsPath = path.join(agentPath, 'references');
-      if (!fs.existsSync(refsPath)) continue;
-      for (const entry of fs.readdirSync(refsPath, { recursive: true }) as string[]) {
-        const abs = path.join(refsPath, entry);
-        if (fs.statSync(abs).isFile()) {
-          files.push({ agent, srcPath: abs, relPath: `references/${entry.replace(/\\/g, '/')}` });
+        const refsPath = path.join(agentPath, 'references');
+        if (!fs.existsSync(refsPath)) continue;
+        for (const entry of fs.readdirSync(refsPath, { recursive: true }) as string[]) {
+          const abs = path.join(refsPath, entry);
+          if (fs.statSync(abs).isFile()) {
+            files.push({ agent, root, srcPath: abs, relPath: `references/${entry.replace(/\\/g, '/')}` });
+          }
         }
       }
     }
 
     files.sort((a, b) => (a.agent + '/' + a.relPath).localeCompare(b.agent + '/' + b.relPath));
-    debug(`agent sources: ${files.map(f => `${f.agent}/${f.relPath}`).join(', ')}`);
+    debug(`agent sources: ${files.map(f => `${f.root}:${f.agent}/${f.relPath}`).join(', ')}`);
     return ok(files);
   } catch (err) {
-    return fail('CONTRACT_NOT_FOUND', `Failed to read agents directory: ${String(err)}`, err);
+    return fail('CONTRACT_NOT_FOUND', `Failed to read agents or skills directory: ${String(err)}`, err);
   }
 }
 
@@ -255,11 +274,13 @@ export function getAgentSources(): Result<AgentFile[]> {
  * One kb-owned file copied byte-identical into a consuming repo, except a copy
  * with `managedBlock` set (see below), where kb owns only the marked block
  * inside the file. `kind` + `name` key the install layer (manifest
- * `agentLayers` / `docLayers`). `folder` is the repo-relative folder the copy
+ * `agentLayers` / `skillLayers` / `docLayers`). `folder` is the repo-relative folder the copy
  * owns, pruned when empty after the delete pass.
  */
 export interface ManagedCopy {
   kind: 'agent' | 'doc';
+  /** The source root an `agent` copy comes from; absent on a `doc` copy. */
+  root?: SourceRoot;
   name: string;
   srcPath: string;
   dest: string;
@@ -275,7 +296,8 @@ export interface ManagedCopy {
 /** The install layer that ships a managed copy; undefined means no layer ships it. */
 export function managedCopyLayer(manifest: WikiManifest, copy: ManagedCopy): ContractLayer | undefined {
   if (copy.kind === 'doc') return manifest.docLayers[copy.name];
-  return manifest.agentLayers[copy.name];
+  const entry = SOURCE_ROOTS.find(r => r.root === copy.root) ?? SOURCE_ROOTS[0];
+  return manifest[entry.layers][copy.name];
 }
 
 /**
@@ -299,6 +321,7 @@ export function getManagedCopies(): Result<ManagedCopy[]> {
     for (const runtimeDir of AGENT_RUNTIME_DIRS) {
       copies.push({
         kind: 'agent',
+        root: file.root,
         name: file.agent,
         srcPath: file.srcPath,
         dest: `${runtimeDir}/${file.agent}/${file.relPath}`,

@@ -77,6 +77,7 @@ async function listScannedFiles(root: string): Promise<string[]> {
 
   await collectFiles(path.join(root, 'contract'), files);
   await collectFiles(path.join(root, 'agents'), files);
+  await collectFiles(path.join(root, 'skills'), files);
   await collectFiles(path.join(root, 'install'), files);
 
   const docsDir = path.join(root, 'docs');

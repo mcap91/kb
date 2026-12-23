@@ -89,8 +89,8 @@ the repo's own `AGENTS.md`/`CLAUDE.md` content. kb never reads or writes that te
 - creates missing wiki directories of the active layers (`wiki/handoffs/` only with dispatch)
 - syncs the record templates of the active layers, and removes unedited kb templates of inactive
   layers (see "Migrating to install layers" above)
-- with the planning layer active, renders every shipped agent `agents/<name>/` (`prompt.md` as `SKILL.md`, with its
-  `references/`) into `.claude/skills/<name>/` and `.agents/skills/<name>/`, whole-file overwrite (same pattern as record
+- with the planning layer active, renders every shipped agent `agents/<name>/` (`prompt.md` as `SKILL.md`) and
+  every shipped skill `skills/<name>/` (`SKILL.md`), each with its `references/`, into `.claude/skills/<name>/` and `.agents/skills/<name>/`, whole-file overwrite (same pattern as record
   templates — see "Agent Delivery" below)
 - with the planning layer active, writes kb's block of `docs/engineering_guidelines.md` and leaves the
   rest of the file alone; an unmarked copy that differs from kb's text, or a file with unmatched markers,
@@ -154,12 +154,15 @@ file and the field.
 ## Agent Delivery (`.claude/skills/`, `.agents/skills/`)
 
 Every agent kb ships is one folder under `agents/` in the kb checkout: `agents/<name>/prompt.md`, and any
-files under `agents/<name>/references/`. `sync-contract` renders each shipped agent into two skill folders
+files under `agents/<name>/references/`. Every skill kb ships is one folder under `skills/`:
+`skills/<name>/SKILL.md`, and any files under `skills/<name>/references/`. A skill is text loaded into the
+caller's own session; an agent runs as its own session or worker. `sync-contract` renders each shipped agent
+and skill into two skill folders
 of the consuming repo, byte-identical to the source: `prompt.md` as `SKILL.md`, and each reference at its
 own relative path. Claude Code reads `.claude/skills/<name>/` (`/<name>`) and Codex reads
 `.agents/skills/<name>/` (`$<name>`). The planning layer ships `planner` and `resolve`; the dispatch layer
 adds `orchestrator` and `overseer`. Which agents ship, and with which layer, is `agentLayers` in
-`contract/manifest.json`. The workers (implement, code review, redteam, research, explore-code) never
+`contract/manifest.json`; which skills ship is `skillLayers`. The workers (implement, code review, redteam, research, explore-code) never
 ship: dispatch reads them from kb's own checkout.
 
 `bootstrap` writes the folders once (write-if-absent, like record templates on first-time adoption);

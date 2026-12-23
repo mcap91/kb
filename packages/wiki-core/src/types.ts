@@ -817,6 +817,8 @@ export interface WikiManifest {
   templateLayers: Record<string, ContractLayer>;
   /** agents/<name>/ -> the install layer that ships it, keyed by the agent's header name (= its folder name). An agent not named here is not shipped (the workers). */
   agentLayers: Record<string, ContractLayer>;
+  /** skills/<name>/ -> the install layer that ships it, keyed by the skill's header name (= its folder name). */
+  skillLayers: Record<string, ContractLayer>;
   /** install/docs/<name>.md -> the install layer that ships its docs/ copy. */
   docLayers: Record<string, ContractLayer>;
   types: Record<string, ManifestRecordType>;

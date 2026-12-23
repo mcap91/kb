@@ -172,7 +172,7 @@ describe('finding-judgment rule texts', () => {
     expect(orchestratorText).toContain(
       'a headless orchestrator, which that skill excludes, ends its run with the scope question as an escalation',
     );
-    expect(orchestratorText).not.toContain('agents/resolve');
+    expect(orchestratorText).not.toContain('skills/resolve');
   });
 
   // Why: the scope step runs before the general "a design decision is open" stop, so a fix outside

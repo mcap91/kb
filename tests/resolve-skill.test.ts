@@ -9,7 +9,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 const repoRoot = path.resolve(__dirname, '..');
-const skillPath = path.join(repoRoot, 'agents/resolve/prompt.md');
+const skillPath = path.join(repoRoot, 'skills/resolve/SKILL.md');
 const plannerPath = path.join(repoRoot, 'agents/planner/prompt.md');
 const escalationPath = path.join(repoRoot, 'install/wiki/templates/escalation.md');
 
@@ -19,7 +19,7 @@ const escalationText = fs.readFileSync(escalationPath, 'utf-8');
 
 const ledgerCodePattern = /\b(RD|F|DEC|WK|SRC)-?\d+\b/;
 
-describe('agents/resolve/prompt.md', () => {
+describe('skills/resolve/SKILL.md', () => {
   it('exists, declares name: resolve, and carries no disable-model-invocation flag (WK-0240 ruling 4 reversed: model-invocable)', () => {
     expect(fs.existsSync(skillPath)).toBe(true);
     const frontmatterMatch = skillText.match(/^---\n([\s\S]*?)\n---/);
@@ -28,9 +28,9 @@ describe('agents/resolve/prompt.md', () => {
     expect(skillText).not.toContain('disable-model-invocation');
   });
 
-  it('agents/resolve/ holds exactly one file, prompt.md (no agents/openai.yaml: shape unverified)', () => {
-    const resolveEntries = fs.readdirSync(path.join(repoRoot, 'agents/resolve'));
-    expect(resolveEntries).toEqual(['prompt.md']);
+  it('skills/resolve/ holds exactly one file, SKILL.md (no openai.yaml: shape unverified)', () => {
+    const resolveEntries = fs.readdirSync(path.join(repoRoot, 'skills/resolve'));
+    expect(resolveEntries).toEqual(['SKILL.md']);
   });
 
   it('opens as a pre-escalation gate, not a correction of the operator', () => {
@@ -80,7 +80,7 @@ describe('agents/resolve/prompt.md', () => {
   });
 });
 
-describe('agents/resolve/prompt.md - limit case', () => {
+describe('skills/resolve/SKILL.md - limit case', () => {
   it('lists a limit case under "What still goes to the operator", and the count in the description and step 2 is five', () => {
     const operatorSection = skillText.split('## What still goes to the operator')[1] ?? '';
     const listBlock = operatorSection.split('For each, write the statement')[0];
@@ -96,7 +96,7 @@ describe('agents/resolve/prompt.md - limit case', () => {
   });
 });
 
-describe('agents/resolve/prompt.md - step 2 search line', () => {
+describe('skills/resolve/SKILL.md - step 2 search line', () => {
   it('quotes the template\'s third line as it now reads, and drops the old quote', () => {
     expect(skillText).toContain('what was searched or tried, and what was found');
     expect(skillText).not.toContain('what was searched, and what was found');
@@ -113,7 +113,7 @@ describe('install/wiki/templates/escalation.md', () => {
   });
 });
 
-describe('agents/resolve/prompt.md — no repo-without-kb-dispatch fallback; a headless seat\'s cold check is pending', () => {
+describe('skills/resolve/SKILL.md — no repo-without-kb-dispatch fallback; a headless seat\'s cold check is pending', () => {
   const normalized = skillText.replace(/\s+/g, ' ');
 
   const sentence1 = 'Never start an in-session subagent for them.';

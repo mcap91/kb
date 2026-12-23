@@ -1,5 +1,5 @@
 /**
- * Bootstrap and sync-contract deliver the shipped skill folders of agents/ into
+ * Bootstrap and sync-contract deliver the shipped skill folders of agents/ and skills/ into
  * .claude/skills/ and .agents/skills/ (templates pattern, byte-identical);
  * sync-contract's warn-only user-global role/skill checks; the CLI and MCP
  * surfaces that carry the new `warnings` field.
@@ -20,7 +20,7 @@ import type { SyncResult } from '../packages/wiki-core/src/types.js';
 import { createTmpDir, createPlanningRepo, type TmpRepo } from './helpers/tmp-repo.js';
 
 const KB_ROOT = path.resolve(__dirname, '..');
-const RESOLVE_SKILL_SRC = path.join(KB_ROOT, 'agents/resolve/prompt.md');
+const RESOLVE_SKILL_SRC = path.join(KB_ROOT, 'skills/resolve/SKILL.md');
 const TSX = process.platform === 'win32'
   ? path.resolve(KB_ROOT, 'node_modules/.bin/tsx.cmd')
   : path.resolve(KB_ROOT, 'node_modules/.bin/tsx');
@@ -169,7 +169,7 @@ describe('sync-contract: skill delivery', () => {
     const claudeDest = path.join(tmp.dir, '.claude/skills/resolve/SKILL.md');
     fs.writeFileSync(claudeDest, 'HAND EDITED\n', 'utf-8');
 
-    // A repo file with no agents/resolve/ counterpart (templates pattern: overwrite, never delete).
+    // A repo file with no skills/resolve/ counterpart (templates pattern: overwrite, never delete).
     const strayPath = path.join(tmp.dir, '.claude/skills/resolve/NOTES.md');
     fs.writeFileSync(strayPath, 'operator notes\n', 'utf-8');
 

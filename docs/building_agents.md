@@ -81,6 +81,9 @@ One folder per step. A step reads its own folder and the shared folder, nothing 
 separate run folder, never into the step folders. This layout follows the Interpretable Context
 Methodology (ICM) and its working form, icm-architect.
 
+In kb, a role that runs as its own session or worker lives in `agents/<name>/prompt.md`, and a skill, text
+loaded into the caller's own session, lives in `skills/<name>/SKILL.md`.
+
 ```text
 agents/
   AGENTS.md            entry file: routes to the steps, holds no content
