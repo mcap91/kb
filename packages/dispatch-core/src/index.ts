@@ -63,7 +63,7 @@ export {
   getKbRoot,
 } from './paths.js';
 
-// Agent framing files (contract/agents/<name>/prompt.md)
+// Agent framing files (agents/<name>/prompt.md)
 export type { AgentFile } from './agent-files.js';
 export { loadAgentFile } from './agent-files.js';
 

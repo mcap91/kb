@@ -3491,7 +3491,7 @@ describe('pipeline.ts — response doc records the implement agent file + hash (
     testHome = undefined;
   });
 
-  it('an implement run\'s response doc carries agent_file and agent_file_sha256, the latter equal to the SHA-256 of contract/agents/implement/prompt.md', async () => {
+  it('an implement run\'s response doc carries agent_file and agent_file_sha256, the latter equal to the SHA-256 of agents/implement/prompt.md', async () => {
     const repoRoot = await setupTimeoutRepo();
     stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
     vi.spyOn(spawnIsolatedModule, 'spawnIsolated').mockImplementation(async (plan, spawnOpts) => {
@@ -3526,11 +3526,11 @@ describe('pipeline.ts — response doc records the implement agent file + hash (
       if (!result.ok) return;
       expect(result.data.delivery.status).toBe('delivered');
 
-      const promptBytes = await readFile(join(getKbRoot(), 'contract', 'agents', 'implement', 'prompt.md'));
+      const promptBytes = await readFile(join(getKbRoot(), 'agents', 'implement', 'prompt.md'));
       const expectedSha = createHash('sha256').update(promptBytes).digest('hex');
 
       const responseContent = await readFile(result.data.responsePath, 'utf8');
-      expect(responseContent).toContain('agent_file: contract/agents/implement/prompt.md');
+      expect(responseContent).toContain('agent_file: agents/implement/prompt.md');
       expect(responseContent).toContain(`agent_file_sha256: ${expectedSha}`);
     } finally {
       await rm(repoRoot, { recursive: true, force: true });

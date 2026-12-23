@@ -4,8 +4,8 @@ import * as path from 'node:path';
 
 const repoRoot = path.resolve(__dirname, '..');
 const templateText = fs.readFileSync(path.join(repoRoot, 'contract/templates/issue.md'), 'utf-8');
-const plannerText = fs.readFileSync(path.join(repoRoot, 'contract/roles/planner.md'), 'utf-8');
-const orchestratorText = fs.readFileSync(path.join(repoRoot, 'contract/roles/orchestrator.md'), 'utf-8');
+const plannerText = fs.readFileSync(path.join(repoRoot, 'agents/planner/prompt.md'), 'utf-8');
+const orchestratorText = fs.readFileSync(path.join(repoRoot, 'agents/orchestrator/prompt.md'), 'utf-8');
 
 const SLICES_RULE_PHRASE =
   'in a repo where dispatch is set up, every work item that will be built declares it, one row included; in a wiki-only repo it is optional';

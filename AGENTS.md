@@ -229,9 +229,9 @@ kb/
     dispatch-cli/    CLI entry point for dispatch commands
     dispatch-mcp/    MCP server exposing dispatch operations as tools
     graph-explore/   Deterministic code-first graph extraction
+  agents/            Every agent kb defines, one folder each, named by its header name (<name>/prompt.md); workers are read at run time from kb's checkout; seats and resolve are copied into a repository by sync-contract
   contract/
     manifest.json    Record type definitions, field schemas, enum values
-    agents/          Per-agent-role worker framing files (contract/agents/<name>/prompt.md)
     templates/       Record templates (issue, initiative, decision, source, area, handoff)
     bootstrap/       Bootstrap surface docs (schema.md, conventions.md, index.md)
     schema.md        Contract schema reference
@@ -507,7 +507,7 @@ All three must pass. The gate must be green on Linux (WSL2 ext4). A dispatch wor
 
 These rules bind kb's own planning sessions on design items under IN-0011 (kb-autoshop and the planning contract).
 They are the kb-specific forms of generic rules the planner role ships to every consuming repo; the generic forms
-live in `contract/roles/planner.md`.
+live in `agents/planner/prompt.md`.
 
 - **Reference systems.** Every design item for kb-autoshop cites each of the three standing references below, or
   states "none found" for it, and says whether the item mirrors or diverges from it, and why (see IN-0011

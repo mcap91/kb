@@ -560,9 +560,9 @@ describe('the reading-list MCP tool and CLI command', () => {
 });
 
 describe('the role texts name the reading-list call and the menu', () => {
-  const plannerText = fs.readFileSync(path.join(repoRoot, 'contract/roles/planner.md'), 'utf-8');
-  const orchestratorText = fs.readFileSync(path.join(repoRoot, 'contract/roles/orchestrator.md'), 'utf-8');
-  const overseerText = fs.readFileSync(path.join(repoRoot, 'contract/roles/overseer.md'), 'utf-8');
+  const plannerText = fs.readFileSync(path.join(repoRoot, 'agents/planner/prompt.md'), 'utf-8');
+  const orchestratorText = fs.readFileSync(path.join(repoRoot, 'agents/orchestrator/prompt.md'), 'utf-8');
+  const overseerText = fs.readFileSync(path.join(repoRoot, 'agents/overseer/prompt.md'), 'utf-8');
 
   it('the orchestrator and overseer texts name the call and their own kind', () => {
     expect(orchestratorText).toContain('reading-list');
@@ -587,7 +587,7 @@ describe('the role texts name the reading-list call and the menu', () => {
     }
   });
 
-  it('contract/roles/orchestrator.md no longer names docs/engineering_guidelines.md', () => {
+  it('agents/orchestrator/prompt.md no longer names docs/engineering_guidelines.md', () => {
     expect(orchestratorText).not.toContain('docs/engineering_guidelines.md');
   });
 });

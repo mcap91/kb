@@ -89,7 +89,7 @@ the repo's own `AGENTS.md`/`CLAUDE.md` content. kb never reads or writes that te
 - creates missing wiki directories of the active layers (`wiki/handoffs/` only with dispatch)
 - syncs the record templates of the active layers, and removes unedited kb templates of inactive
   layers (see "Migrating to install layers" above)
-- with the planning layer active, copies every `contract/skills/<name>/` folder into
+- with the planning layer active, copies every shipped skill folder `agents/<name>/` (`prompt.md` as `SKILL.md`) into
   `.claude/skills/<name>/` and `.agents/skills/<name>/`, whole-file overwrite (same pattern as record
   templates — see "Skill Delivery" below)
 - with the planning layer active, writes kb's block of `docs/engineering_guidelines.md` and leaves the
@@ -153,7 +153,7 @@ file and the field.
 
 ## Role Delivery (`.claude/commands/`, `.agents/skills/`)
 
-`contract/roles/*.md` are the canonical planner, orchestrator, and overseer roles. `sync-contract`
+`agents/<role>/prompt.md` is the canonical text of the planner, orchestrator, and overseer roles. `sync-contract`
 copies each role the repo's layers ship into two repo paths, byte-identical to the source:
 `.claude/commands/<role>.md` (Claude Code runs it as `/<role>`) and `.agents/skills/<role>/SKILL.md`
 (Codex runs it as `$<role>`). The planning layer ships `planner`; the dispatch layer adds
@@ -172,11 +172,11 @@ Codex no longer reads `~/.codex/prompts/` at all, so those copies are dead files
 
 ## Skill Delivery (`.claude/skills/`, `.agents/skills/`)
 
-Every folder under `contract/skills/<name>/` (e.g. `resolve`) ships into the consuming repo at two
+Every shipped skill folder `agents/<name>/` (e.g. `resolve`; its `prompt.md` lands as `SKILL.md`) ships into the consuming repo at two
 target paths — Claude Code reads `.claude/skills/<name>/` and Codex reads `.agents/skills/<name>/`.
 Skills ship with the planning layer only ([install-planning.md](./install-planning.md)).
 `bootstrap` writes them once (write-if-absent, like record templates on first-time adoption);
-`sync-contract` overwrites them on drift on every run, byte-identical to the `contract/skills/`
+`sync-contract` overwrites them on drift on every run, byte-identical to the `agents/<name>/`
 source, and removes them when the planning layer is off. Both repo copies are managed by kb and should
 be committed, the same as `wiki/templates/` — commit them so your team gets them too. Delivery never
 depends on `--no-agent-instructions`.

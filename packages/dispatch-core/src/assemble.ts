@@ -230,7 +230,7 @@ const CODE_REVIEW_RESPONSE_FORMAT = reviewerRecoveryFormat('reviewer');
 /**
  * Mode framings are subagent profiles (posture), never guardrails — s6-rulings.md ruling 2.
  * `implementFraming` is the implement worker's framing body, pre-loaded by `assemblePrompt`
- * from `contract/agents/implement/prompt.md` (loadAgentFile) — defined whenever
+ * from `agents/implement/prompt.md` (loadAgentFile) — defined whenever
  * `handoff.mode === 'implement'`, and unused otherwise.
  */
 function getModeParts(handoff: Handoff, opts: AssembleOpts, implementFraming?: string): ModeParts {

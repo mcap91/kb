@@ -754,7 +754,7 @@ describe('the removed script and its npm alias are gone', () => {
   function listScannedFiles(): string[] {
     const out = execFileSync(
       'git',
-      ['ls-files', '--', 'packages', 'tests', 'scripts', 'docs', 'contract', 'README.md', 'package.json'],
+      ['ls-files', '--', 'packages', 'tests', 'scripts', 'docs', 'agents', 'contract', 'README.md', 'package.json'],
       { cwd: repoRoot, encoding: 'utf-8' },
     );
     return out

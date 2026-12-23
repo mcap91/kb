@@ -2,7 +2,7 @@
  * Sync contract templates into an already-bootstrapped consuming repo.
  *
  * - Syncs record templates from contract/templates/ into the target repo
- * - Syncs skill files from contract/skills/<name>/ into .claude/skills/<name>/ and
+ * - Syncs skill files from agents/<name>/ into .claude/skills/<name>/ and
  *   .agents/skills/<name>/, overwritten on drift (byte-identical)
  * - Syncs the managed-block doc (docs/engineering_guidelines.md): kb owns only
  *   the marked block inside the file, the repo owns the rest

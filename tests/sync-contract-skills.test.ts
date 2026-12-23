@@ -1,5 +1,5 @@
 /**
- * WK-0240 stage 2: bootstrap and sync-contract deliver contract/skills/ into
+ * WK-0240 stage 2: bootstrap and sync-contract deliver the shipped skill folders of agents/ into
  * .claude/skills/ and .agents/skills/ (templates pattern, byte-identical);
  * sync-contract's warn-only user-global role/skill checks; the CLI and MCP
  * surfaces that carry the new `warnings` field.
@@ -20,7 +20,7 @@ import type { SyncResult } from '../packages/wiki-core/src/types.js';
 import { createTmpDir, createPlanningRepo, type TmpRepo } from './helpers/tmp-repo.js';
 
 const KB_ROOT = path.resolve(__dirname, '..');
-const RESOLVE_SKILL_SRC = path.join(KB_ROOT, 'contract/skills/resolve/SKILL.md');
+const RESOLVE_SKILL_SRC = path.join(KB_ROOT, 'agents/resolve/prompt.md');
 const TSX = process.platform === 'win32'
   ? path.resolve(KB_ROOT, 'node_modules/.bin/tsx.cmd')
   : path.resolve(KB_ROOT, 'node_modules/.bin/tsx');
@@ -85,7 +85,7 @@ afterEach(() => {
 });
 
 describe('getSkillSources (contract.ts)', () => {
-  it('lists every file under contract/skills/<name>/, recursively, including resolve/SKILL.md', () => {
+  it('lists every file under each shipped agents/<name>/ skill folder, recursively, with prompt.md as SKILL.md', () => {
     const result = getSkillSources();
     expect(result.ok).toBe(true);
     if (!result.ok) return;
@@ -169,7 +169,7 @@ describe('sync-contract: skill delivery', () => {
     const claudeDest = path.join(tmp.dir, '.claude/skills/resolve/SKILL.md');
     fs.writeFileSync(claudeDest, 'HAND EDITED\n', 'utf-8');
 
-    // A repo file with no contract/skills/resolve/ counterpart (templates pattern: overwrite, never delete).
+    // A repo file with no agents/resolve/ counterpart (templates pattern: overwrite, never delete).
     const strayPath = path.join(tmp.dir, '.claude/skills/resolve/NOTES.md');
     fs.writeFileSync(strayPath, 'operator notes\n', 'utf-8');
 
@@ -247,7 +247,7 @@ describe('sync-contract: warn-only user-global checks', () => {
 
     const codexPrompt = path.join(home, '.codex', 'prompts', 'planner.md');
     fs.mkdirSync(path.dirname(codexPrompt), { recursive: true });
-    fs.copyFileSync(path.join(KB_ROOT, 'contract/roles/planner.md'), codexPrompt);
+    fs.copyFileSync(path.join(KB_ROOT, 'agents/planner/prompt.md'), codexPrompt);
     // orchestrator ships with the dispatch layer only; this repo has planning only.
     const orchestrator = path.join(home, '.claude', 'commands', 'orchestrator.md');
     fs.mkdirSync(path.dirname(orchestrator), { recursive: true });

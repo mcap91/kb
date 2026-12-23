@@ -172,15 +172,15 @@ export function getRecordTemplates(): Result<string[]> {
 }
 
 // ---------------------------------------------------------------------------
-// Skill helpers (WK-0240 stage 2)
+// Agent helpers
 // ---------------------------------------------------------------------------
 
-/** Path to the skills directory. */
-export function skillsDir(): string {
-  return contractPath('skills');
+/** Path to the agents directory: one folder per agent, each with a `prompt.md`. */
+export function agentsDir(): string {
+  return path.join(findKbRoot(), 'agents');
 }
 
-/** Runtime directories that receive a managed copy of each contract/skills/<name>/ folder. */
+/** Runtime directories that receive a managed copy of each shipped skill folder. */
 export const SKILL_RUNTIME_DIRS = ['.claude/skills', '.agents/skills'] as const;
 
 /** One file to deliver for one skill: its name, absolute source path, and path relative to the skill folder. */
@@ -191,21 +191,26 @@ export interface SkillFile {
 }
 
 /**
- * List every file under every `contract/skills/<name>/` folder, recursively.
- * A missing `contract/skills/` directory is an empty list, not an error — stage 2
- * ships ahead of any guaranteed skill folder.
+ * List every file of every agent folder `agents/<name>/` whose name is a key of
+ * manifest `skillLayers`, recursively. `prompt.md` is delivered as `SKILL.md`; any
+ * other file keeps its own relative path. A missing `agents/` directory is an empty
+ * list, not an error.
  */
 export function getSkillSources(): Result<SkillFile[]> {
-  const dir = skillsDir();
+  const dir = agentsDir();
 
   if (!fs.existsSync(dir)) {
     return ok([]);
   }
 
+  const manifestResult = loadManifest();
+  if (!manifestResult.ok) return manifestResult;
+  const shipped = new Set(Object.keys(manifestResult.data.skillLayers));
+
   try {
     const skillNames = fs
       .readdirSync(dir)
-      .filter(name => fs.statSync(path.join(dir, name)).isDirectory());
+      .filter(name => shipped.has(name) && fs.statSync(path.join(dir, name)).isDirectory());
 
     const files: SkillFile[] = [];
     for (const skill of skillNames) {
@@ -214,7 +219,8 @@ export function getSkillSources(): Result<SkillFile[]> {
       for (const entry of entries) {
         const abs = path.join(skillPath, entry);
         if (fs.statSync(abs).isFile()) {
-          files.push({ skill, srcPath: abs, relPath: entry.replace(/\\/g, '/') });
+          const rel = entry.replace(/\\/g, '/');
+          files.push({ skill, srcPath: abs, relPath: rel === 'prompt.md' ? 'SKILL.md' : rel });
         }
       }
     }
@@ -223,18 +229,13 @@ export function getSkillSources(): Result<SkillFile[]> {
     debug(`skill sources: ${files.map(f => `${f.skill}/${f.relPath}`).join(', ')}`);
     return ok(files);
   } catch (err) {
-    return fail('CONTRACT_NOT_FOUND', `Failed to read skills directory: ${String(err)}`, err);
+    return fail('CONTRACT_NOT_FOUND', `Failed to read agents directory: ${String(err)}`, err);
   }
 }
 
 // ---------------------------------------------------------------------------
-// Managed repo copies: skills and roles (WK-0240 stage 2, WK-0261 s6)
+// Managed repo copies: skills and roles
 // ---------------------------------------------------------------------------
-
-/** Path to the role sources directory. */
-export function rolesDir(): string {
-  return contractPath('roles');
-}
 
 /**
  * One kb-owned file copied byte-identical into a consuming repo, except a copy
@@ -265,9 +266,9 @@ export function managedCopyLayer(manifest: WikiManifest, copy: ManagedCopy): Con
 }
 
 /**
- * Every managed copy kb can write: each `contract/skills/<name>/` file into
- * `.claude/skills/<name>/` and `.agents/skills/<name>/`, each
- * `contract/roles/<role>.md` into `.claude/commands/<role>.md` (Claude) and
+ * Every managed copy kb can write: each shipped skill folder `agents/<name>/`
+ * into `.claude/skills/<name>/` and `.agents/skills/<name>/`, each shipped seat
+ * `agents/<role>/prompt.md` into `.claude/commands/<role>.md` (Claude) and
  * `.agents/skills/<role>/SKILL.md` (Codex) — one source per role. It also
  * writes each `contract/<name>.md` named in manifest `docLayers` into
  * `docs/<name>.md`.
@@ -295,25 +296,17 @@ export function getManagedCopies(): Result<ManagedCopy[]> {
     }
   }
 
-  const dir = rolesDir();
-  if (fs.existsSync(dir)) {
-    try {
-      const roleFiles = fs.readdirSync(dir).filter(f => f.endsWith('.md')).sort();
-      for (const file of roleFiles) {
-        const role = path.basename(file, '.md');
-        const srcPath = path.join(dir, file);
-        copies.push({ kind: 'role', name: role, srcPath, dest: `.claude/commands/${file}` });
-        copies.push({
-          kind: 'role',
-          name: role,
-          srcPath,
-          dest: `.agents/skills/${role}/SKILL.md`,
-          folder: `.agents/skills/${role}`,
-        });
-      }
-    } catch (err) {
-      return fail('CONTRACT_NOT_FOUND', `Failed to read roles directory: ${String(err)}`, err);
-    }
+  for (const role of Object.keys(manifestResult.data.roleLayers).sort()) {
+    const srcPath = path.join(agentsDir(), role, 'prompt.md');
+    if (!fs.existsSync(srcPath)) continue;
+    copies.push({ kind: 'role', name: role, srcPath, dest: `.claude/commands/${role}.md` });
+    copies.push({
+      kind: 'role',
+      name: role,
+      srcPath,
+      dest: `.agents/skills/${role}/SKILL.md`,
+      folder: `.agents/skills/${role}`,
+    });
   }
 
   for (const name of Object.keys(manifestResult.data.docLayers).sort()) {

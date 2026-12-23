@@ -106,8 +106,8 @@ describe('the direct build in the texts agents and people read', () => {
 
   // Why: a planner must know one row with no slice section is the normal shape, so it is not split by habit.
   it('says one row is the normal shape in planner.md and orchestrator.md; planner.md also names the planner\'s choice, orchestrator.md no longer does', () => {
-    const plannerText = fs.readFileSync(path.join(repoRoot, 'contract/roles/planner.md'), 'utf-8');
-    const orchestratorText = fs.readFileSync(path.join(repoRoot, 'contract/roles/orchestrator.md'), 'utf-8');
+    const plannerText = fs.readFileSync(path.join(repoRoot, 'agents/planner/prompt.md'), 'utf-8');
+    const orchestratorText = fs.readFileSync(path.join(repoRoot, 'agents/orchestrator/prompt.md'), 'utf-8');
     expect(plannerText).toContain('One row with no `### Slice` section is the normal shape for work that one worker builds');
     expect(plannerText).toContain("Several rows are the planner's choice, made only when the work needs more than one chained step.");
     expect(orchestratorText).toContain('One row with no slice section is the normal shape for work one worker builds');

@@ -1078,10 +1078,10 @@ A response doc written before this change carries none of these three fields —
 loudly on that absence rather than falling back to parsing the markdown body.
 
 An `implement` run's response doc frontmatter also stamps which agent framing file the run used
-(`assemble.ts`'s `assemblePrompt`, loading `contract/agents/implement/prompt.md` via
+(`assemble.ts`'s `assemblePrompt`, loading `agents/implement/prompt.md` via
 `agent-files.ts`'s `loadAgentFile`) — absent for every other mode:
 
-- `agent_file` — the framing file's path, relative to kb's own root (`contract/agents/implement/prompt.md`).
+- `agent_file` — the framing file's path, relative to kb's own root (`agents/implement/prompt.md`).
 - `agent_file_sha256` — the hex SHA-256 of that file's raw bytes at run time.
 
 A run's `worker-output.log` is its transcript: Codex (`--json`) and Pi (`--mode json`) write their event

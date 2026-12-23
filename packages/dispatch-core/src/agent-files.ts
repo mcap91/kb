@@ -1,5 +1,5 @@
 /**
- * Loads a worker's framing from its one-file home, `contract/agents/<name>/prompt.md`
+ * Loads a worker's framing from its one-file home, `agents/<name>/prompt.md`
  * (kb's own root, never `repoRoot` — the file ships with kb, not with a consuming repo).
  * A plain-text edit to the file is then the whole change to what a worker is told, and
  * the loaded `sha256` lets a run record which version of the text it used.
@@ -13,7 +13,7 @@ import { ok } from './errors.js';
 import { getKbRoot } from './paths.js';
 
 export interface AgentFile {
-  /** Relative to kb's root: `contract/agents/<name>/prompt.md`. */
+  /** Relative to kb's root: `agents/<name>/prompt.md`. */
   path: string;
   /** Hex SHA-256 of the file's raw bytes. */
   sha256: string;
@@ -34,10 +34,10 @@ const OPENING_MARKER = '---\n';
 const CLOSING_MARKER = '\n---\n';
 
 /**
- * Load and validate `contract/agents/<name>/prompt.md`. Never throws.
+ * Load and validate `agents/<name>/prompt.md`. Never throws.
  */
 export async function loadAgentFile(name: string): Promise<DispatchResult<AgentFile>> {
-  const path = join('contract', 'agents', name, 'prompt.md');
+  const path = join('agents', name, 'prompt.md');
   const absPath = join(getKbRoot(), path);
 
   let raw: Buffer;

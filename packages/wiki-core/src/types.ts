@@ -815,9 +815,9 @@ export interface WikiManifest {
   /** contract/templates/ filename -> the install layer that ships it (WK-0261). A
    *  filename present on disk but absent here ships in no layer. */
   templateLayers: Record<string, ContractLayer>;
-  /** contract/skills/<name>/ -> the install layer that ships it (WK-0261). */
+  /** agents/<name>/ -> the install layer that ships it (WK-0261). */
   skillLayers: Record<string, ContractLayer>;
-  /** contract/roles/<role>.md -> the install layer that ships its repo copies (WK-0261 s6). */
+  /** agents/<role>/prompt.md -> the install layer that ships its repo copies (WK-0261 s6). */
   roleLayers: Record<string, ContractLayer>;
   /** contract/<name>.md -> the install layer that ships its docs/ copy. */
   docLayers: Record<string, ContractLayer>;

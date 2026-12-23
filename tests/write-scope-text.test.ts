@@ -7,8 +7,8 @@ import { REFERENCE } from '../packages/dispatch-mcp/src/create-server.js';
 const repoRoot = path.resolve(__dirname, '..');
 const dispatchBlockPath = path.join(repoRoot, 'contract/agent-instructions/dispatch.md');
 const protocolPath = path.join(repoRoot, 'docs/dispatch-protocol.md');
-const plannerPath = path.join(repoRoot, 'contract/roles/planner.md');
-const orchestratorPath = path.join(repoRoot, 'contract/roles/orchestrator.md');
+const plannerPath = path.join(repoRoot, 'agents/planner/prompt.md');
+const orchestratorPath = path.join(repoRoot, 'agents/orchestrator/prompt.md');
 const issueTemplatePath = path.join(repoRoot, 'contract/templates/issue.md');
 
 const REFERENCE_PARAGRAPH =
@@ -49,7 +49,7 @@ const ORCHESTRATOR_PARALLEL_SENTENCE =
   'Two work items build at once only when `parallel-check` passes for them; the slices of one work ' +
   'item are always sequential.';
 
-const overseerPath = path.join(repoRoot, 'contract/roles/overseer.md');
+const overseerPath = path.join(repoRoot, 'agents/overseer/prompt.md');
 
 const OVERSEER_PARALLEL_SENTENCE =
   'Before you recommend that two work items build at once, run `parallel-check` for them, and ' +

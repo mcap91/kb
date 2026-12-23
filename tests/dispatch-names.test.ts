@@ -220,7 +220,7 @@ function listShippedTextFiles(): string[] {
     .map((line) => line.trim())
     .filter((line) => line.length > 0)
     .filter((line) => line !== CONTRACT_MANIFEST_RELPATH)
-    .filter((line) => line.startsWith('contract/') || line.startsWith('docs/'));
+    .filter((line) => line.startsWith('contract/') || line.startsWith('agents/') || line.startsWith('docs/'));
 }
 
 /** Slices the renamed-inputs migration section out of docs/upgrade-consuming-repo.md: from its own heading up to the next `## ` heading (or EOF). */

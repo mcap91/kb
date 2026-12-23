@@ -14,7 +14,7 @@ import { HEADLESS_WATCH, tools } from '../packages/dispatch-mcp/src/tools.js';
 import { V2_REFUSAL_CODES } from '@kb/dispatch-core';
 
 const repoRoot = path.resolve(__dirname, '..');
-const orchestratorPath = path.join(repoRoot, 'contract/roles/orchestrator.md');
+const orchestratorPath = path.join(repoRoot, 'agents/orchestrator/prompt.md');
 const dispatchBlockPath = path.join(repoRoot, 'contract/agent-instructions/dispatch.md');
 
 // The MCP client delivers only the first 2,048 characters of the server instructions.
@@ -276,8 +276,7 @@ describe('kb-dispatch MCP instructions', () => {
   // Why: an interactive session must never be told to run `watch` in the foreground; only a headless seat gets that form.
   it('tells no interactive session to run watch in the foreground', () => {
     const contractRoot = path.join(repoRoot, 'contract');
-    const rolesDir = path.join(contractRoot, 'roles');
-    const skillsDir = path.join(contractRoot, 'skills');
+    const agentsRoot = path.join(repoRoot, 'agents');
     const agentInstructionsDir = path.join(contractRoot, 'agent-instructions');
     const docsDir = path.join(repoRoot, 'docs');
 
@@ -295,15 +294,14 @@ describe('kb-dispatch MCP instructions', () => {
     }
 
     const files: string[] = [
-      ...listMarkdown(rolesDir, false),
-      ...listMarkdown(skillsDir, true),
+      ...listMarkdown(agentsRoot, true),
       ...listMarkdown(agentInstructionsDir, false),
       path.join(repoRoot, 'AGENTS.md'),
       path.join(repoRoot, 'CLAUDE.md'),
       ...listMarkdown(docsDir, false),
     ];
 
-    expect(files).toContain(path.join(repoRoot, 'contract/roles/orchestrator.md'));
+    expect(files).toContain(path.join(repoRoot, 'agents/orchestrator/prompt.md'));
     expect(files).toContain(path.join(repoRoot, 'contract/agent-instructions/dispatch.md'));
     expect(files).toContain(path.join(repoRoot, 'docs/mcp-tools.md'));
 

@@ -271,7 +271,7 @@ function listDocCheckedFiles(): string[] {
   return tracked
     .split('\n')
     .map((line) => line.trim())
-    .filter((line) => line.startsWith('contract/') || line.startsWith('docs/'));
+    .filter((line) => line.startsWith('contract/') || line.startsWith('agents/') || line.startsWith('docs/'));
 }
 
 // ---------------------------------------------------------------------------
@@ -332,8 +332,8 @@ describe('re-running a run: docs/dispatch-protocol.md does not tell a caller to 
   });
 });
 
-describe('the fix-up form in contract/roles/orchestrator.md and docs/dispatch-protocol.md names work_item, slice and fixup_context', () => {
-  const ORCHESTRATOR_RELPATH = 'contract/roles/orchestrator.md';
+describe('the fix-up form in agents/orchestrator/prompt.md and docs/dispatch-protocol.md names work_item, slice and fixup_context', () => {
+  const ORCHESTRATOR_RELPATH = 'agents/orchestrator/prompt.md';
 
   function readOrchestrator(): string {
     return fs.readFileSync(path.join(repoRoot, ORCHESTRATOR_RELPATH), 'utf-8');

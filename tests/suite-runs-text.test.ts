@@ -26,10 +26,10 @@ function collapsed(relPath: string): string {
 }
 
 const parallelTestsCollapsed = collapsed('contract/parallel_tests.md');
-const plannerCollapsed = collapsed('contract/roles/planner.md');
+const plannerCollapsed = collapsed('agents/planner/prompt.md');
 const issueTemplateCollapsed = collapsed('contract/templates/issue.md');
 const handoffTemplateCollapsed = collapsed('contract/templates/handoff.md');
-const implementPromptCollapsed = collapsed('contract/agents/implement/prompt.md');
+const implementPromptCollapsed = collapsed('agents/implement/prompt.md');
 const dispatchBlockCollapsed = collapsed('contract/agent-instructions/dispatch.md');
 const agentsCollapsed = collapsed('AGENTS.md');
 const claudeCollapsed = collapsed('CLAUDE.md');
@@ -153,7 +153,7 @@ describe("contract/parallel_tests.md and its docs/ copy: the worker's full-suite
   });
 });
 
-describe("contract/roles/planner.md states what a slice's validation cell holds", () => {
+describe("agents/planner/prompt.md states what a slice's validation cell holds", () => {
   // Why: the planner must say a slice's validation cell names focused tests, then the full test
   // command the worker runs once on its final diff, and a typecheck only where it can run.
   it('says a slice\'s validation cell names focused tests, then the full test command the worker runs once on its final diff, and a typecheck only where it can run', () => {

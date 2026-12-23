@@ -9,9 +9,8 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 const repoRoot = path.resolve(__dirname, '..');
-const skillPath = path.join(repoRoot, 'contract/skills/resolve/SKILL.md');
-const skillDir = path.join(repoRoot, 'contract/skills');
-const plannerPath = path.join(repoRoot, 'contract/roles/planner.md');
+const skillPath = path.join(repoRoot, 'agents/resolve/prompt.md');
+const plannerPath = path.join(repoRoot, 'agents/planner/prompt.md');
 const escalationPath = path.join(repoRoot, 'contract/templates/escalation.md');
 
 const skillText = fs.readFileSync(skillPath, 'utf-8');
@@ -20,7 +19,7 @@ const escalationText = fs.readFileSync(escalationPath, 'utf-8');
 
 const ledgerCodePattern = /\b(RD|F|DEC|WK|SRC)-?\d+\b/;
 
-describe('contract/skills/resolve/SKILL.md', () => {
+describe('agents/resolve/prompt.md', () => {
   it('exists, declares name: resolve, and carries no disable-model-invocation flag (WK-0240 ruling 4 reversed: model-invocable)', () => {
     expect(fs.existsSync(skillPath)).toBe(true);
     const frontmatterMatch = skillText.match(/^---\n([\s\S]*?)\n---/);
@@ -29,12 +28,9 @@ describe('contract/skills/resolve/SKILL.md', () => {
     expect(skillText).not.toContain('disable-model-invocation');
   });
 
-  it('contract/skills/ contains exactly one entry, resolve/, with exactly one file, SKILL.md (no agents/openai.yaml: shape unverified)', () => {
-    const skillsEntries = fs.readdirSync(skillDir);
-    expect(skillsEntries).toEqual(['resolve']);
-
-    const resolveEntries = fs.readdirSync(path.join(skillDir, 'resolve'));
-    expect(resolveEntries).toEqual(['SKILL.md']);
+  it('agents/resolve/ holds exactly one file, prompt.md (no agents/openai.yaml: shape unverified)', () => {
+    const resolveEntries = fs.readdirSync(path.join(repoRoot, 'agents/resolve'));
+    expect(resolveEntries).toEqual(['prompt.md']);
   });
 
   it('opens as a pre-escalation gate, not a correction of the operator', () => {
@@ -84,7 +80,7 @@ describe('contract/skills/resolve/SKILL.md', () => {
   });
 });
 
-describe('contract/skills/resolve/SKILL.md - limit case', () => {
+describe('agents/resolve/prompt.md - limit case', () => {
   it('lists a limit case under "What still goes to the operator", and the count in the description and step 2 is five', () => {
     const operatorSection = skillText.split('## What still goes to the operator')[1] ?? '';
     const listBlock = operatorSection.split('For each, write the statement')[0];
@@ -100,7 +96,7 @@ describe('contract/skills/resolve/SKILL.md - limit case', () => {
   });
 });
 
-describe('contract/skills/resolve/SKILL.md - step 2 search line', () => {
+describe('agents/resolve/prompt.md - step 2 search line', () => {
   it('quotes the template\'s third line as it now reads, and drops the old quote', () => {
     expect(skillText).toContain('what was searched or tried, and what was found');
     expect(skillText).not.toContain('what was searched, and what was found');
@@ -117,7 +113,7 @@ describe('contract/templates/escalation.md', () => {
   });
 });
 
-describe('contract/skills/resolve/SKILL.md — no repo-without-kb-dispatch fallback; a headless seat\'s cold check is pending', () => {
+describe('agents/resolve/prompt.md — no repo-without-kb-dispatch fallback; a headless seat\'s cold check is pending', () => {
   const normalized = skillText.replace(/\s+/g, ' ');
 
   const sentence1 = 'Never start an in-session subagent for them.';
@@ -156,7 +152,7 @@ describe('contract/skills/resolve/SKILL.md — no repo-without-kb-dispatch fallb
   });
 });
 
-describe('contract/roles/planner.md', () => {
+describe('agents/planner/prompt.md', () => {
   it('directs a stuck planner to run /resolve before escalating, and no longer says it cannot call it itself', () => {
     expect(plannerText).toContain(
       'When you are stuck on a question, run `/resolve` before you escalate it.',

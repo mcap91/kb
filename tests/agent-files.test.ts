@@ -1,13 +1,13 @@
 /**
- * The implement worker's framing lives in one file, `contract/agents/implement/prompt.md`,
+ * The implement worker's framing lives in one file, `agents/implement/prompt.md`,
  * loaded by `loadAgentFile` (packages/dispatch-core/src/agent-files.ts) and used by
  * `assemblePrompt` in the implement mode only.
  *
  * Covers: the two golden implement prompts (pi, no fix-up; claude, with fix-up) built with
  * today's code; `loadAgentFile`'s success path and every failure case; that a changed file
  * changes both `body` and `sha256`; that the framing text lives in exactly one file under
- * `packages/*\/src/` (and nowhere else); that `AGENTS.md` lists `contract/agents/`; and that
- * `sync-contract` does not ship `contract/agents/` into a consuming repo.
+ * `packages/*\/src/` (and nowhere else); that `AGENTS.md` lists `agents/`; and that
+ * `sync-contract` does not ship `agents/` into a consuming repo.
  */
 import { describe, expect, it, afterEach } from 'vitest';
 import { createHash } from 'node:crypto';
@@ -20,7 +20,7 @@ import { bootstrap, initPlanning, sync } from '../packages/wiki-core/src/index.j
 import { createTmpDir, type TmpRepo } from './helpers/tmp-repo.js';
 
 const KB_ROOT = path.resolve(__dirname, '..');
-const PROMPT_MD_REL = path.join('contract', 'agents', 'implement', 'prompt.md');
+const PROMPT_MD_REL = path.join('agents', 'implement', 'prompt.md');
 const PROMPT_MD_ABS = path.join(KB_ROOT, PROMPT_MD_REL);
 const GOLDEN_DIR = path.join(__dirname, 'fixtures', 'agent-prompt-golden');
 
@@ -149,7 +149,7 @@ async function freshAgentFilesModule(kbRoot: string): Promise<typeof import('../
 async function loadFromFixture(prompt: string | undefined): Promise<ReturnType<typeof loadAgentFile>> {
   const kbRoot = await trackedTempDir('kb-agent-file-');
   if (prompt !== undefined) {
-    const contractDir = path.join(kbRoot, 'contract', 'agents', 'implement');
+    const contractDir = path.join(kbRoot, 'agents', 'implement');
     await mkdir(contractDir, { recursive: true });
     await writeFile(path.join(contractDir, 'prompt.md'), prompt, 'utf8');
   }
@@ -158,7 +158,7 @@ async function loadFromFixture(prompt: string | undefined): Promise<ReturnType<t
 }
 
 describe('loadAgentFile', () => {
-  it("loads contract/agents/implement/prompt.md's own path, sha256, and body", async () => {
+  it("loads agents/implement/prompt.md's own path, sha256, and body", async () => {
     const raw = await readFile(PROMPT_MD_ABS);
     const expectedSha = createHash('sha256').update(raw).digest('hex');
     const text = raw.toString('utf8');
@@ -263,7 +263,7 @@ describe('loadAgentFile', () => {
 
 // ---------------------------------------------------------------------------
 // One-home test (guideline 28): the framing's text lives only in
-// contract/agents/implement/prompt.md — never inside packages/*/src/.
+// agents/implement/prompt.md — never inside packages/*/src/.
 // ---------------------------------------------------------------------------
 
 const FRAGMENTS = ['pre-existing bug inside write_scope', 'conda, mamba, venv, virtualenv', 'dispatch captures and commits'];
@@ -315,7 +315,7 @@ describe("prompt.md's framing text lives in exactly one home (guideline 28)", ()
     });
   }
 
-  it('each fragment appears in contract/agents/implement/prompt.md', async () => {
+  it('each fragment appears in agents/implement/prompt.md', async () => {
     const promptText = await readFile(PROMPT_MD_ABS, 'utf8');
     for (const fragment of FRAGMENTS) {
       expect(promptText).toContain(fragment);
@@ -341,18 +341,18 @@ describe("prompt.md's framing text lives in exactly one home (guideline 28)", ()
 });
 
 // ---------------------------------------------------------------------------
-// AGENTS.md lists contract/agents/
+// AGENTS.md lists agents/
 // ---------------------------------------------------------------------------
 
 describe('AGENTS.md', () => {
-  it('lists contract/agents/ in the monorepo layout', async () => {
+  it('lists agents/ in the monorepo layout', async () => {
     const text = await readFile(path.join(KB_ROOT, 'AGENTS.md'), 'utf8');
-    expect(text).toContain('contract/agents/');
+    expect(text).toMatch(/^ {2}agents\/ /m);
   });
 });
 
 // ---------------------------------------------------------------------------
-// sync-contract does not ship contract/agents/ into a consuming repo
+// sync-contract does not ship agents/ into a consuming repo
 // ---------------------------------------------------------------------------
 
 async function planningRepo(repo: string): Promise<TmpRepo> {
@@ -390,7 +390,7 @@ async function listAllFiles(root: string): Promise<string[]> {
   return files;
 }
 
-describe('sync-contract does not ship contract/agents/', () => {
+describe('sync-contract does not ship the implement agent folder', () => {
   it('leaves the target with no "agents" folder and no file matching prompt.md\'s sha256', async () => {
     const tmp = await planningRepo('test/agent-files-sync');
     try {

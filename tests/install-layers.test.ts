@@ -68,7 +68,7 @@ const DISPATCH_FILES = [
   'docs/parallel_tests.md',
   'wiki/templates/handoff.md',
 ];
-/** Each role's repo copies, both byte-identical to contract/roles/<role>.md (row 14). */
+/** Each role's repo copies, both byte-identical to agents/<role>/prompt.md (row 14). */
 const ROLE_COPIES: Record<string, string[]> = {
   planner: ['.claude/commands/planner.md', '.agents/skills/planner/SKILL.md'],
   orchestrator: ['.claude/commands/orchestrator.md', '.agents/skills/orchestrator/SKILL.md'],
@@ -311,14 +311,14 @@ describe('install layers over the whole repo tree (WK-0261)', () => {
     expect(snapshot(path.join(tmp.dir, 'dispatch-config-aside'))).toEqual(asideBefore);
   });
 
-  it('AC 2-3 + row 14: role copies are byte-identical to contract/roles/, carry name + description, and a hand edit is restored', async () => {
+  it('AC 2-3 + row 14: role copies are byte-identical to agents/<role>/prompt.md, carry name + description, and a hand edit is restored', async () => {
     tmp = createTmpDir();
     expect((await bootstrap({ dir: tmp.dir, repo: 'test/roles' })).ok).toBe(true);
     expect((await initDispatch({ dir: tmp.dir })).ok).toBe(true);
     await syncOk(tmp.dir);
 
     for (const [role, copies] of Object.entries(ROLE_COPIES)) {
-      const src = fs.readFileSync(path.join(KB_ROOT, 'contract', 'roles', `${role}.md`));
+      const src = fs.readFileSync(path.join(KB_ROOT, 'agents', role, 'prompt.md'));
       for (const rel of copies) {
         expect(fs.readFileSync(path.join(tmp.dir, rel)).equals(src), rel).toBe(true);
       }
@@ -333,7 +333,7 @@ describe('install layers over the whole repo tree (WK-0261)', () => {
     fs.appendFileSync(planner, '\nLocal edit.\n');
     const result = await syncOk(tmp.dir);
     expect(result.synced).toContain('.claude/commands/planner.md');
-    expect(fs.readFileSync(planner).equals(fs.readFileSync(path.join(KB_ROOT, 'contract/roles/planner.md')))).toBe(true);
+    expect(fs.readFileSync(planner).equals(fs.readFileSync(path.join(KB_ROOT, 'agents/planner/prompt.md')))).toBe(true);
   });
 
   it('AC 4: on an already-synced repo, sync removes only unedited kb-owned copies of templates outside its layers', async () => {

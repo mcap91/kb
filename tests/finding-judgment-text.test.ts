@@ -15,7 +15,7 @@ import { parseHandoffContent } from '../packages/dispatch-core/src/ho.js';
 import { assemblePrompt } from '../packages/dispatch-core/src/assemble.js';
 
 const repoRoot = path.resolve(__dirname, '..');
-const orchestratorPath = path.join(repoRoot, 'contract/roles/orchestrator.md');
+const orchestratorPath = path.join(repoRoot, 'agents/orchestrator/prompt.md');
 const guidelinesPath = path.join(repoRoot, 'contract/engineering_guidelines.md');
 const orchestratorText = fs.readFileSync(orchestratorPath, 'utf-8');
 const guidelinesText = fs.readFileSync(guidelinesPath, 'utf-8');
@@ -172,7 +172,7 @@ describe('finding-judgment rule texts', () => {
     expect(orchestratorText).toContain(
       'a headless orchestrator, which that skill excludes, ends its run with the scope question as an escalation',
     );
-    expect(orchestratorText).not.toContain('contract/skills/resolve');
+    expect(orchestratorText).not.toContain('agents/resolve');
   });
 
   // Why: the scope step runs before the general "a design decision is open" stop, so a fix outside
