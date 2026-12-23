@@ -495,9 +495,18 @@ async function resolveSliceOpts(
     const chainDelivery = chainState.deliveredBy.get(slice);
     const mergedDelivery = merged.data.get(slice);
     if (chainDelivery !== undefined) {
+      // No unfinished tail can reach this point (one of a different slice/kind already refused
+      // above with reason unfinished_work; one of this same slice would mean it is not yet a
+      // chain member at all, contradicting chainDelivery being set) -- head.data.hoId is always
+      // this chain's own last delivery here, so this is "the chain end delivered this slice" iff
+      // the two ids match.
+      const isChainEnd = head.data !== null && head.data.hoId === chainDelivery;
       return fail(
         'SLICE_NOT_READY',
-        `Slice ${slice} of ${workItem} is already delivered by ${chainDelivery} in the work item's unmerged chain. A delivered row is not built again. Next step: a change to it is a fix-up (dispatch with work_item, slice and fixup_context).`,
+        `Slice ${slice} of ${workItem} is already delivered by ${chainDelivery} in the work item's unmerged chain. A delivered row is not built again. Next step: ` +
+          (isChainEnd
+            ? 'dispatch it again with resume: true when the slice is unfinished; a change to finished work is a fix-up (fixup_context).'
+            : 'a change to it is a fix-up (dispatch with work_item, slice and fixup_context).'),
         { reason: 'already_delivered', handoff: chainDelivery },
       );
     }
@@ -531,6 +540,7 @@ async function resolveSliceOpts(
       // check, the same as a work item with no branch at all.
       if (head.data.hoId !== undefined) {
         const headHoId = head.data.hoId;
+        const headDeliverySha = head.data.deliverySha!;
 
         const runId = await latestDeliveredRun(targetDir, headHoId);
         if (runId === undefined) {
@@ -546,7 +556,7 @@ async function resolveSliceOpts(
         // A stored red for the head is read and never run again,
         // except when every one of its failed steps only timed out — a timeout claims nothing
         // about the code, so it is run again once, the same way as when nothing is stored.
-        const storedForHead = stored.ok && stored.data !== null && stored.data.delivery_sha === headSha ? stored.data : null;
+        const storedForHead = stored.ok && stored.data !== null && stored.data.delivery_sha === headDeliverySha ? stored.data : null;
         const rerunNeeded = storedForHead === null || (storedForHead.outcome === 'fail' && allFailedStepsTimedOut(storedForHead));
         let evidence: ValidationEvidence;
         if (!rerunNeeded) {
@@ -559,7 +569,7 @@ async function resolveSliceOpts(
             handoffId: headHoId,
             runId,
             deliveryBranch: headBranch,
-            deliverySha: headSha,
+            deliverySha: headDeliverySha,
             registry: registry.data,
           });
           if (!produced.ok) {

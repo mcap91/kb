@@ -37,6 +37,7 @@ import { acquireLock, releaseLockIfOwned } from './file-lock.js';
 import { getClonePathForRun, removeClone } from './clone.js';
 import { buildRecoveryScanList, computeKeptWorkSkeletonPaths, landKeptWork } from './pipeline.js';
 import { findActiveWorkItemRun, findWorkItemChainHead } from './work-item-chain.js';
+import { attachReopenOutcome, reopenChainEnd, reopenOutcomeSentence, undoReopen, type ReopenedDelivery } from './reopen-delivery.js';
 import type { SecretValue } from './secret-scrub.js';
 
 const execFile = promisify(execFileCb);
@@ -468,7 +469,7 @@ const JOB_ONLY_FIELDS = [
  */
 const REVIEW_FORM_FORBIDDEN_FIELDS = [
   'slice', 'fixup_context', 'vars', 'credentials', 'web',
-  'runtime_envs', 'data_mounts', 'export_mounts', 'worker_timeout_seconds',
+  'runtime_envs', 'data_mounts', 'export_mounts', 'worker_timeout_seconds', 'resume',
   ...JOB_ONLY_FIELDS,
 ] as const;
 
@@ -481,7 +482,7 @@ function isJobMode(mode: unknown): mode is JobMode {
 }
 
 /** Inputs that name a slice row or a fix-up — refused together with a job `mode`, which names its own task text instead. */
-const JOB_FORM_MIX_FIELDS = ['slice', 'fixup_context'] as const;
+const JOB_FORM_MIX_FIELDS = ['slice', 'fixup_context', 'resume'] as const;
 
 export interface DispatchCallOpts {
   dir: string;
@@ -496,6 +497,13 @@ export interface DispatchCallOpts {
   slice?: string;
   /** The findings (or red-test failure) a fix-up of work_item's last unmerged delivery repairs. With work_item and no fixup_context, work_item builds the slice form instead. Refused together with `mode: code_review` or a job mode. */
   fixup_context?: string;
+  /**
+   * Turns the chain end's delivery back into kept work (one `unfinished:` commit carrying its own
+   * tree and parent), then goes on as a plain dispatch of that slice and kind, which resumes it
+   * through the existing kept-work path. `false` is the same as omitting it. Refused together with
+   * `mode: code_review` or a job mode.
+   */
+  resume?: boolean;
   /** With work_item: `code_review` starts a review of the work item's chain end instead of a slice or fix-up build. `redteam`, `research` and `explore_code` start a job with no work item of its own instead, from `title`, `acceptance` and `validation`. */
   mode?: 'code_review' | JobMode;
   /** Required with a job mode: the handoff's title. Refused on every other form. */
@@ -565,6 +573,12 @@ export interface DispatchOutcome extends DispatchBackgroundResult {
    * work_item slice or fix-up form; the run's response doc names them again as `resumed_from`.
    */
   resumedFrom?: string[];
+  /**
+   * Present only when this call reopened the chain end's delivery (`resume: true`): the delivery
+   * `reopenChainEnd` turned back into kept work -- its handoff id and its own sha, before the
+   * reopen replaced it on the branch with a kept commit of the same tree and parent.
+   */
+  reopened?: { handoff: string; sha: string };
 }
 
 /**
@@ -1121,62 +1135,103 @@ export async function dispatch(opts: DispatchCallOpts): Promise<DispatchResult<D
     return fail('MISSING_FIELD', 'fixup_context must not be blank.');
   }
 
-  // Kept-clone recovery: land an earlier run's own kept clone of this exact slice and kind
-  // onto the work item's branch — before createHandoff (so before resolveSliceOpts and
-  // admission); see recoverKeptClonesBeforeDispatch's own doc. Needs the row's own
-  // write_scope; a row that cannot be read (a bad work item or slice) is left to createHandoff's
-  // own refusal, with no recovery attempted.
-  let unlandedKeptClones: string[] = [];
-  const rowForRecovery = await readWorkItemSliceRow(targetDir, opts.work_item, sliceId.data);
-  if (rowForRecovery !== null) {
-    const recovered = await recoverKeptClonesBeforeDispatch({
-      repoRoot: targetDir,
-      workItem: opts.work_item,
-      sliceId: sliceId.data,
-      writeScope: rowForRecovery.write_scope,
-      wantFixupBlank: !fixupGiven,
-      staleMs: opts.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS,
+  const staleMs = opts.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS;
+
+  // resume: true turns the chain end's delivery back into kept work before anything else runs
+  // (reopenChainEnd's own refusals -- ACTIVE_RUN_EXISTS, nothing_to_resume -- change nothing and
+  // are returned as-is). Every step from here on runs inside one try: a refusal that comes back
+  // before a controller is spawned undoes the reopen and decorates its own message/detail
+  // (attachReopenOutcome); one that comes back after a controller was spawned, or a thrown error,
+  // never undoes it, only decorates it with the "stays" sentence.
+  let reopened: ReopenedDelivery | undefined;
+  if (opts.resume === true) {
+    const reopenedResult = await reopenChainEnd({
+      dir: targetDir,
+      work_item: opts.work_item,
+      slice: sliceId.data,
+      fixupGiven,
+      staleMs,
     });
-    if (!recovered.ok) return recovered;
-    unlandedKeptClones = recovered.data.unlanded;
+    if (!reopenedResult.ok) return reopenedResult;
+    reopened = reopenedResult.data;
   }
 
-  const created = await createHandoff({
-    dir: opts.dir,
-    work_item: opts.work_item,
-    slice: sliceId.data,
-    fixup_context: opts.fixup_context,
-    credentials: opts.credentials,
-    web: opts.web,
-    runtime_envs: opts.runtime_envs,
-    data_mounts: opts.data_mounts,
-    export_mounts: opts.export_mounts,
-    worker_timeout_seconds: opts.worker_timeout_seconds,
-    vars: opts.vars,
-  });
-  if (!created.ok) return created;
+  const withUndo = async <T>(result: DispatchResult<T>): Promise<DispatchResult<T>> => {
+    if (result.ok || reopened === undefined) return result;
+    const spawned = controllerWasSpawned(result);
+    const undone = spawned ? false : await undoReopen({ dir: targetDir, work_item: opts.work_item!, reopenedSha: reopened.sha, keptSha: reopened.kept, staleMs });
+    return attachReopenOutcome(result, { workItem: opts.work_item!, slice: sliceId.data, reopened, undone });
+  };
 
-  const launch = opts.launch ?? launchDispatchBackground;
-  const launched = await launch({
-    dir: opts.dir,
-    handoff: created.data.handoffRelativePath,
-    model: opts.model,
-    backend: opts.backend,
-    effort: opts.effort,
-    preflight: opts.preflight,
-    verbose: opts.verbose,
-    startupTimeoutMs: opts.startupTimeoutMs,
-  });
+  try {
+    // Kept-clone recovery: land an earlier run's own kept clone of this exact slice and kind
+    // onto the work item's branch — before createHandoff (so before resolveSliceOpts and
+    // admission); see recoverKeptClonesBeforeDispatch's own doc. Needs the row's own
+    // write_scope; a row that cannot be read (a bad work item or slice) is left to createHandoff's
+    // own refusal, with no recovery attempted.
+    let unlandedKeptClones: string[] = [];
+    const rowForRecovery = await readWorkItemSliceRow(targetDir, opts.work_item, sliceId.data);
+    if (rowForRecovery !== null) {
+      const recovered = await recoverKeptClonesBeforeDispatch({
+        repoRoot: targetDir,
+        workItem: opts.work_item,
+        sliceId: sliceId.data,
+        writeScope: rowForRecovery.write_scope,
+        wantFixupBlank: !fixupGiven,
+        staleMs,
+      });
+      if (!recovered.ok) return await withUndo(recovered);
+      unlandedKeptClones = recovered.data.unlanded;
+    }
 
-  if (!launched.ok) {
-    return handleLaunchFailure(launched, created.data.handoffPath, created.data.handoffId);
+    const created = await createHandoff({
+      dir: opts.dir,
+      work_item: opts.work_item,
+      slice: sliceId.data,
+      fixup_context: opts.fixup_context,
+      credentials: opts.credentials,
+      web: opts.web,
+      runtime_envs: opts.runtime_envs,
+      data_mounts: opts.data_mounts,
+      export_mounts: opts.export_mounts,
+      worker_timeout_seconds: opts.worker_timeout_seconds,
+      vars: opts.vars,
+    });
+    if (!created.ok) return await withUndo(created);
+
+    const launch = opts.launch ?? launchDispatchBackground;
+    const launched = await launch({
+      dir: opts.dir,
+      handoff: created.data.handoffRelativePath,
+      model: opts.model,
+      backend: opts.backend,
+      effort: opts.effort,
+      preflight: opts.preflight,
+      verbose: opts.verbose,
+      startupTimeoutMs: opts.startupTimeoutMs,
+    });
+
+    if (!launched.ok) {
+      const handled = await handleLaunchFailure(launched, created.data.handoffPath, created.data.handoffId);
+      return await withUndo(handled);
+    }
+
+    return ok({
+      ...launched.data,
+      handoffRelativePath: created.data.handoffRelativePath,
+      writeScope: created.data.writeScope,
+      ...(unlandedKeptClones.length > 0 ? { unlandedKeptClones } : {}),
+      ...(created.data.resumedFrom !== undefined ? { resumedFrom: created.data.resumedFrom } : {}),
+      ...(reopened !== undefined ? { reopened: { handoff: reopened.handoff, sha: reopened.sha } } : {}),
+    });
+  } catch (err) {
+    if (reopened === undefined) throw err;
+    const message = err instanceof Error ? err.message : String(err);
+    const sentence = reopenOutcomeSentence({ workItem: opts.work_item, slice: sliceId.data, reopened, undone: false });
+    return fail(
+      'BACKGROUND_LAUNCH_FAILED',
+      `dispatch stopped on an unexpected error after the reopen: ${message}.${sentence}`,
+      { cause: message, reopen: { handoff: reopened.handoff, sha: reopened.sha, kept: reopened.kept, undone: false } },
+    );
   }
-
-  return ok({
-    ...launched.data,
-    handoffRelativePath: created.data.handoffRelativePath,
-    writeScope: created.data.writeScope,
-    ...(unlandedKeptClones.length > 0 ? { unlandedKeptClones } : {}),
-    ...(created.data.resumedFrom !== undefined ? { resumedFrom: created.data.resumedFrom } : {}),
-  });
 }

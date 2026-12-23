@@ -21,6 +21,8 @@ import { parseHandoff } from '../packages/dispatch-core/src/ho.js';
 import { mergeDelivery } from '../packages/dispatch-core/src/merge-delivery.js';
 import { runDispatch } from '../packages/dispatch-core/src/pipeline.js';
 import { dispatch, type DispatchCallOpts } from '../packages/dispatch-core/src/dispatch-background.js';
+import { reopenChainEnd } from '../packages/dispatch-core/src/reopen-delivery.js';
+import { acquireLock, releaseLockIfOwned } from '../packages/dispatch-core/src/file-lock.js';
 import { ok as dispatchOk } from '../packages/dispatch-core/src/errors.js';
 import { getClonePathForRun } from '../packages/dispatch-core/src/clone.js';
 import { abandonDelivery } from '../packages/dispatch-core/src/abandon-delivery.js';
@@ -167,6 +169,52 @@ function commitOnWorkItemBranch(
   return sha;
 }
 
+/**
+ * Lands a plumbing commit directly on `dispatch/<workItem>`'s current tip, carrying EXACTLY the
+ * tip's own tree (an empty commit, content-wise) under `subject` -- the pinned delivery identity,
+ * same four values `delivery.ts`'s `DELIVERY_IDENTITY_ENV` carries. Used to hand-build a round's
+ * "dispatch:" delivery on top of a reopen's own kept commit, or a kept commit that itself changes
+ * nothing, without needing a real worker.
+ */
+function landPlumbingCommit(dir: string, workItem: string, subject: string): string {
+  const branch = `dispatch/${workItem}`;
+  const tip = git(dir, 'rev-parse', branch);
+  const tree = git(dir, 'rev-parse', `${tip}^{tree}`);
+  const newSha = execFileSync('git', ['commit-tree', tree, '-p', tip, '-m', subject], {
+    cwd: dir,
+    env: {
+      ...process.env,
+      GIT_COMMITTER_NAME: 'kb-dispatch',
+      GIT_COMMITTER_EMAIL: 'dispatch@kb.local',
+      GIT_AUTHOR_NAME: 'kb-dispatch',
+      GIT_AUTHOR_EMAIL: 'dispatch@kb.local',
+    },
+  }).toString().trim();
+  execFileSync('git', ['update-ref', `refs/heads/${branch}`, newSha], { cwd: dir });
+  return newSha;
+}
+
+/** A stub `dispatch()` launch that starts nothing and reports success, recording every call. */
+function makeMockLaunch(): { launch: DispatchCallOpts['launch']; calls: unknown[] } {
+  const calls: unknown[] = [];
+  const launch = (async (opts: unknown) => {
+    calls.push(opts);
+    return dispatchOk({
+      runId: 'RUN-mock',
+      handoffId: 'HO-mock',
+      model: 'claude-sonnet-5',
+      status: 'running' as const,
+      runDir: '/mock/run-dir',
+      statePath: '/mock/run-dir/state.json',
+      logPath: '/mock/run-dir/worker-output.log',
+      responsePath: '/mock/HO-mock.response.md',
+      pid: 4242,
+      watch: 'npx tsx mock-watch --run-id RUN-mock',
+    });
+  }) as DispatchCallOpts['launch'];
+  return { launch, calls };
+}
+
 describe('createHandoff resumes or waits on kept work', () => {
   let repo: string;
 
@@ -298,6 +346,31 @@ describe('createHandoff resumes or waits on kept work', () => {
     expect((result.detail as { reason: string }).reason).toBe('unfinished_out_of_scope');
     expect((result.detail as { paths: string[] }).paths).toContain('src/s1.ts');
   });
+
+  it('already_delivered at the chain end names resume: true; an earlier member\'s own delivery keeps the fix-up-only text', async () => {
+    await authorHandoff(repo, 'HO-9108', { slice: 's1' });
+    commitOnWorkItemBranch(repo, 'dispatch: HO-9108', { write: { 'src/s1.ts': 'export const s1 = 2;\n' } });
+    await authorHandoff(repo, 'HO-9109', { slice: 's2' });
+    commitOnWorkItemBranch(repo, 'dispatch: HO-9109', { write: { 'src/s2.ts': 'export const s2 = 2;\n' } });
+
+    // s2 (HO-9109) is the chain end's own delivery.
+    const chainEnd = await createHandoff(input({ slice: 's2' }));
+    expect(chainEnd.ok).toBe(false);
+    if (chainEnd.ok) return;
+    expect(chainEnd.error).toBe('SLICE_NOT_READY');
+    expect((chainEnd.detail as { reason: string }).reason).toBe('already_delivered');
+    expect(chainEnd.message).toContain('resume: true');
+    expect(chainEnd.message).toContain('fix-up');
+
+    // s1 (HO-9108) was delivered by an earlier member, not the chain end.
+    const earlier = await createHandoff(input({ slice: 's1' }));
+    expect(earlier.ok).toBe(false);
+    if (earlier.ok) return;
+    expect(earlier.error).toBe('SLICE_NOT_READY');
+    expect((earlier.detail as { reason: string }).reason).toBe('already_delivered');
+    expect(earlier.message).not.toContain('resume: true');
+    expect(earlier.message).toContain('fix-up');
+  });
 });
 
 describe('createHandoff enforces the resume limit (max_resumes_per_slice)', () => {
@@ -365,6 +438,312 @@ describe('createHandoff enforces the resume limit (max_resumes_per_slice)', () =
     expect(second.error).toBe('SLICE_NOT_READY');
     expect((second.detail as { reason: string }).reason).toBe('resume_limit');
     expect((second.detail as { limit: number }).limit).toBe(1);
+  });
+});
+
+describe('dispatch resume: true reopens the chain end', () => {
+  let repo: string;
+
+  beforeEach(async () => {
+    repo = await mkdtemp(join(tmpdir(), 'kb-kept-work-reopen-'));
+    await setupWkRepo(repo);
+  });
+
+  afterEach(async () => {
+    await rm(repo, { recursive: true, force: true });
+  });
+
+  it('leaves one unfinished: commit carrying T\'s tree and parent, pinned identity; writes a handoff with base_ref, and returns reopened + resumedFrom', async () => {
+    await authorHandoff(repo, 'HO-9801', { slice: 's1' });
+    commitOnWorkItemBranch(repo, 'dispatch: HO-9801', { write: { 'src/s1.ts': 'export const s1 = 2;\n' } });
+    await writeDeliveredRun(repo, 'HO-9801');
+    await writeEvidence(repo, 'HO-9801');
+    await authorHandoff(repo, 'HO-9802', { slice: 's2' });
+    const tSha = commitOnWorkItemBranch(repo, 'dispatch: HO-9802', { write: { 'src/s2.ts': 'export const s2 = 2;\n' } });
+
+    const { launch, calls } = makeMockLaunch();
+    const result = await dispatch({ dir: repo, work_item: WK_ID, slice: 's2', resume: true, launch });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(calls).toHaveLength(1);
+    expect(result.data.reopened).toEqual({ handoff: 'HO-9802', sha: tSha });
+    expect(result.data.resumedFrom).toHaveLength(1);
+    const keptSha = result.data.resumedFrom![0]!;
+
+    expect(git(repo, 'rev-parse', `dispatch/${WK_ID}`)).toBe(keptSha);
+    expect(git(repo, 'log', '-1', '--format=%s', keptSha)).toBe('unfinished: HO-9802');
+    expect(git(repo, 'rev-parse', `${keptSha}^{tree}`)).toBe(git(repo, 'rev-parse', `${tSha}^{tree}`));
+    expect(git(repo, 'rev-parse', `${keptSha}^`)).toBe(git(repo, 'rev-parse', `${tSha}^`));
+    expect(git(repo, 'log', '-1', '--format=%an <%ae>|%cn <%ce>', keptSha)).toBe(
+      'kb-dispatch <dispatch@kb.local>|kb-dispatch <dispatch@kb.local>',
+    );
+
+    const launchedOpts = calls[0] as { handoff: string };
+    const parsed = await parseHandoff(join(repo, launchedOpts.handoff));
+    if (!parsed.ok) throw new Error(parsed.message);
+    expect(parsed.data.base_ref).toBe(`dispatch/${WK_ID}`);
+  });
+
+  it('refuses nothing_to_resume with no unmerged branch, and calls no launch', async () => {
+    const { launch, calls } = makeMockLaunch();
+    const result = await dispatch({ dir: repo, work_item: WK_ID, slice: 's1', resume: true, launch });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('SLICE_NOT_READY');
+    expect((result.detail as { reason: string }).reason).toBe('nothing_to_resume');
+    expect(calls).toHaveLength(0);
+    expect(() => git(repo, 'rev-parse', `refs/heads/dispatch/${WK_ID}`)).toThrow();
+  });
+
+  it('refuses nothing_to_resume when the branch already ends in unfinished work, branch unchanged', async () => {
+    await authorHandoff(repo, 'HO-9803', { slice: 's1' });
+    const kept = commitOnWorkItemBranch(repo, 'unfinished: HO-9803', { write: { 'src/s1.ts': 'export const s1 = 2;\n' } });
+
+    const { launch, calls } = makeMockLaunch();
+    const result = await dispatch({ dir: repo, work_item: WK_ID, slice: 's1', resume: true, launch });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('SLICE_NOT_READY');
+    expect((result.detail as { reason: string }).reason).toBe('nothing_to_resume');
+    expect(calls).toHaveLength(0);
+    expect(git(repo, 'rev-parse', `dispatch/${WK_ID}`)).toBe(kept);
+  });
+
+  it('refuses nothing_to_resume when the chain end delivers another slice, naming it; branch unchanged', async () => {
+    await authorHandoff(repo, 'HO-9804', { slice: 's1' });
+    const tSha = commitOnWorkItemBranch(repo, 'dispatch: HO-9804', { write: { 'src/s1.ts': 'export const s1 = 2;\n' } });
+
+    const { launch, calls } = makeMockLaunch();
+    const result = await dispatch({ dir: repo, work_item: WK_ID, slice: 's2', resume: true, launch });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('SLICE_NOT_READY');
+    expect((result.detail as { reason: string }).reason).toBe('nothing_to_resume');
+    expect((result.detail as { handoff: string }).handoff).toBe('HO-9804');
+    expect((result.detail as { slice: string }).slice).toBe('s1');
+    expect(calls).toHaveLength(0);
+    expect(git(repo, 'rev-parse', `dispatch/${WK_ID}`)).toBe(tSha);
+  });
+
+  it('refuses ACTIVE_RUN_EXISTS while the start lock is held; branch unchanged', async () => {
+    await authorHandoff(repo, 'HO-9805', { slice: 's2' });
+    const tSha = commitOnWorkItemBranch(repo, 'dispatch: HO-9805', { write: { 'src/s2.ts': 'export const s2 = 2;\n' } });
+
+    await mkdir(join(repo, '.agent-runs', 'locks'), { recursive: true });
+    const lockPath = join(repo, '.agent-runs', 'locks', `start-${WK_ID}.lock`);
+    const held = await acquireLock(lockPath, 30_000, 'another-handoff');
+    expect(held.acquired).toBe(true);
+    try {
+      const { launch, calls } = makeMockLaunch();
+      const result = await dispatch({ dir: repo, work_item: WK_ID, slice: 's2', resume: true, launch });
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('ACTIVE_RUN_EXISTS');
+      expect(calls).toHaveLength(0);
+      expect(git(repo, 'rev-parse', `dispatch/${WK_ID}`)).toBe(tSha);
+    } finally {
+      if (held.acquired) await releaseLockIfOwned(lockPath, held.token);
+    }
+  });
+
+  it('refuses ACTIVE_RUN_EXISTS while an implement run of the work item is active; branch unchanged', async () => {
+    await authorHandoff(repo, 'HO-9806', { slice: 's2' });
+    const tSha = commitOnWorkItemBranch(repo, 'dispatch: HO-9806', { write: { 'src/s2.ts': 'export const s2 = 2;\n' } });
+
+    const activeRunDir = join(repo, '.agent-runs', 'runs', 'HO-9850', 'RUN-00000000-0000-4000-8000-00000000a901');
+    await mkdir(activeRunDir, { recursive: true });
+    await writeFile(
+      join(activeRunDir, 'state.json'),
+      JSON.stringify({
+        schema_version: 2, work_item: WK_ID, mode: 'implement', status: 'running',
+        pid: process.pid, heartbeat_at: new Date().toISOString(),
+      }),
+      'utf8',
+    );
+
+    const { launch, calls } = makeMockLaunch();
+    const result = await dispatch({ dir: repo, work_item: WK_ID, slice: 's2', resume: true, launch });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('ACTIVE_RUN_EXISTS');
+    expect((result.detail as { handoffId: string }).handoffId).toBe('HO-9850');
+    expect(calls).toHaveLength(0);
+    expect(git(repo, 'rev-parse', `dispatch/${WK_ID}`)).toBe(tSha);
+  });
+});
+
+describe('dispatch resume: true undoes the reopen on a refusal before launch, and stays after', () => {
+  let repo: string;
+
+  beforeEach(async () => {
+    repo = await mkdtemp(join(tmpdir(), 'kb-kept-work-reopen-undo-'));
+    await setupWkRepo(repo);
+  });
+
+  afterEach(async () => {
+    await rm(repo, { recursive: true, force: true });
+  });
+
+  it('a resume_limit refusal from createHandoff undoes the reopen: "was undone", detail.reopen.undone true, branch back at T', async () => {
+    await mkdir(join(repo, 'wiki', '.dispatch'), { recursive: true });
+    await writeFile(
+      join(repo, 'wiki', '.dispatch', 'limits.json'),
+      JSON.stringify({ schema_version: 1, max_worker_timeout_seconds: 3600, max_resumes_per_slice: 1 }),
+    );
+    // A stopped run's own kept commit of s2, then a delivery directly on top of it: walkChain
+    // absorbs the kept commit into the delivery, so T is the chain end with an empty tail today.
+    // Reopening T exposes that absorbed kept commit again (U's parent is T's own parent), so the
+    // tail becomes two commits long against a limit of one.
+    await authorHandoff(repo, 'HO-9809', { slice: 's2' });
+    commitOnWorkItemBranch(repo, 'unfinished: HO-9809', { write: { 'src/s2.ts': 'export const s2 = 2;\n' } });
+    await authorHandoff(repo, 'HO-9810', { slice: 's2' });
+    const tSha = commitOnWorkItemBranch(repo, 'dispatch: HO-9810', { write: { 'src/s2.ts': 'export const s2 = 3;\n' } });
+
+    const { launch, calls } = makeMockLaunch();
+    const result = await dispatch({ dir: repo, work_item: WK_ID, slice: 's2', resume: true, launch });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('SLICE_NOT_READY');
+    expect((result.detail as { reason: string }).reason).toBe('resume_limit');
+    expect(result.message).toContain('was undone');
+    const reopenDetail = (result.detail as { reopen: { handoff: string; sha: string; kept: string; undone: boolean } }).reopen;
+    expect(reopenDetail.handoff).toBe('HO-9810');
+    expect(reopenDetail.sha).toBe(tSha);
+    expect(reopenDetail.undone).toBe(true);
+    expect(calls).toHaveLength(0);
+    expect(git(repo, 'rev-parse', `dispatch/${WK_ID}`)).toBe(tSha);
+  });
+
+  it('a launch refusal before a controller is spawned undoes the reopen: "was undone", branch back at T', async () => {
+    await authorHandoff(repo, 'HO-9811', { slice: 's2' });
+    const tSha = commitOnWorkItemBranch(repo, 'dispatch: HO-9811', { write: { 'src/s2.ts': 'export const s2 = 2;\n' } });
+
+    const calls: unknown[] = [];
+    const launch = (async (opts: unknown) => {
+      calls.push(opts);
+      return { ok: false as const, error: 'MODEL_NOT_FOUND' as const, message: 'no such model', detail: {} };
+    }) as DispatchCallOpts['launch'];
+
+    const result = await dispatch({ dir: repo, work_item: WK_ID, slice: 's2', resume: true, launch });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('MODEL_NOT_FOUND');
+    expect(result.message).toContain('no such model');
+    expect(result.message).toContain('was undone');
+    expect((result.detail as { reopen: { undone: boolean } }).reopen.undone).toBe(true);
+    expect(calls).toHaveLength(1);
+    expect(git(repo, 'rev-parse', `dispatch/${WK_ID}`)).toBe(tSha);
+  });
+
+  it('a launch refusal after a controller was spawned does not undo the reopen: "stays", detail.reopen.undone false, branch stays at U', async () => {
+    await authorHandoff(repo, 'HO-9812', { slice: 's2' });
+    const tSha = commitOnWorkItemBranch(repo, 'dispatch: HO-9812', { write: { 'src/s2.ts': 'export const s2 = 2;\n' } });
+
+    const launch = (async () => ({
+      ok: false as const,
+      error: 'BACKGROUND_LAUNCH_FAILED' as const,
+      message: 'Controller process exited before start gate was satisfied.',
+      detail: { runId: 'RUN-spawned-0001', controllerPid: 54321, controllerSpawned: true },
+    })) as DispatchCallOpts['launch'];
+
+    const result = await dispatch({ dir: repo, work_item: WK_ID, slice: 's2', resume: true, launch });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('BACKGROUND_LAUNCH_FAILED');
+    expect(result.message).toContain('stays');
+    expect((result.detail as { reopen: { undone: boolean } }).reopen.undone).toBe(false);
+
+    const afterSha = git(repo, 'rev-parse', `dispatch/${WK_ID}`);
+    expect(afterSha).not.toBe(tSha);
+    expect(git(repo, 'log', '-1', '--format=%s', afterSha)).toBe('unfinished: HO-9812');
+  });
+
+  it('a held lock at the undo leaves the reopen in place: "stays", detail.reopen.undone false', async () => {
+    await authorHandoff(repo, 'HO-9813', { slice: 's2' });
+    const tSha = commitOnWorkItemBranch(repo, 'dispatch: HO-9813', { write: { 'src/s2.ts': 'export const s2 = 2;\n' } });
+
+    const lockPath = join(repo, '.agent-runs', 'locks', `start-${WK_ID}.lock`);
+    const launch = (async () => {
+      await mkdir(join(repo, '.agent-runs', 'locks'), { recursive: true });
+      const held = await acquireLock(lockPath, 30_000, 'external-holder');
+      if (!held.acquired) throw new Error('test setup: could not hold the lock');
+      return { ok: false as const, error: 'MODEL_NOT_FOUND' as const, message: 'no such model', detail: {} };
+    }) as DispatchCallOpts['launch'];
+
+    try {
+      const result = await dispatch({ dir: repo, work_item: WK_ID, slice: 's2', resume: true, launch });
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.message).toContain('stays');
+      expect((result.detail as { reopen: { undone: boolean } }).reopen.undone).toBe(false);
+
+      const afterSha = git(repo, 'rev-parse', `dispatch/${WK_ID}`);
+      expect(afterSha).not.toBe(tSha);
+      expect(git(repo, 'log', '-1', '--format=%s', afterSha)).toBe('unfinished: HO-9813');
+    } finally {
+      await rm(lockPath, { force: true });
+    }
+  });
+
+  it('a thrown error after the reopen returns BACKGROUND_LAUNCH_FAILED with the "stays" sentence, undone false, branch stays at U', async () => {
+    await authorHandoff(repo, 'HO-9814', { slice: 's2' });
+    const tSha = commitOnWorkItemBranch(repo, 'dispatch: HO-9814', { write: { 'src/s2.ts': 'export const s2 = 2;\n' } });
+
+    const launch = (async () => {
+      throw new Error('boom');
+    }) as DispatchCallOpts['launch'];
+
+    const result = await dispatch({ dir: repo, work_item: WK_ID, slice: 's2', resume: true, launch });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('BACKGROUND_LAUNCH_FAILED');
+    expect(result.message).toContain('unexpected error');
+    expect(result.message).toContain('boom');
+    expect(result.message).toContain('stays');
+    expect((result.detail as { cause: string }).cause).toBe('boom');
+    expect((result.detail as { reopen: { undone: boolean } }).reopen.undone).toBe(false);
+
+    const afterSha = git(repo, 'rev-parse', `dispatch/${WK_ID}`);
+    expect(afterSha).not.toBe(tSha);
+    expect(git(repo, 'log', '-1', '--format=%s', afterSha)).toBe('unfinished: HO-9814');
+  });
+});
+
+describe('the resume limit counts reopens (max_resumes_per_slice)', () => {
+  let repo: string;
+
+  beforeEach(async () => {
+    repo = await mkdtemp(join(tmpdir(), 'kb-kept-work-reopen-limit-'));
+    await setupWkRepo(repo);
+  });
+
+  afterEach(async () => {
+    await rm(repo, { recursive: true, force: true });
+  });
+
+  it('with no max_resumes_per_slice key, three reopen-and-deliver rounds pass and the fourth refuses resume_limit, branch back at the last delivery, undone true', async () => {
+    await authorHandoff(repo, 'HO-9900', { slice: 's2' });
+    commitOnWorkItemBranch(repo, 'dispatch: HO-9900', { write: { 'src/s2.ts': 'export const s2 = 2;\n' } });
+    let lastDeliverySha = git(repo, 'rev-parse', `dispatch/${WK_ID}`);
+
+    for (let round = 1; round <= 3; round += 1) {
+      const { launch } = makeMockLaunch();
+      const result = await dispatch({ dir: repo, work_item: WK_ID, slice: 's2', resume: true, launch });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      const writtenHandoff = await parseHandoff(join(repo, result.data.handoffRelativePath));
+      if (!writtenHandoff.ok) throw new Error(writtenHandoff.message);
+      lastDeliverySha = landPlumbingCommit(repo, WK_ID, `dispatch: ${writtenHandoff.data.id}`);
+    }
+
+    const { launch: launch4 } = makeMockLaunch();
+    const fourth = await dispatch({ dir: repo, work_item: WK_ID, slice: 's2', resume: true, launch: launch4 });
+    expect(fourth.ok).toBe(false);
+    if (fourth.ok) return;
+    expect(fourth.error).toBe('SLICE_NOT_READY');
+    expect((fourth.detail as { reason: string }).reason).toBe('resume_limit');
+    expect((fourth.detail as { reopen: { undone: boolean } }).reopen.undone).toBe(true);
+    expect(git(repo, 'rev-parse', `dispatch/${WK_ID}`)).toBe(lastDeliverySha);
   });
 });
 
@@ -899,6 +1278,330 @@ describe('a stopped run resumes on the work item branch (real pipeline)', () => 
   });
 });
 
+
+// ---------------------------------------------------------------------------
+// A reopened delivery's resumed run, through the real pipeline: the staged
+// report, the Claude Read rule, and the three endings of a resumed run whose
+// stage has no delta. mockLaunch/mocked spawnIsolated throughout.
+// ---------------------------------------------------------------------------
+
+describe('a reopened delivery resumes through the real pipeline', () => {
+  let repo: string;
+  let savedHome: string | undefined;
+  let testHome: string | undefined;
+
+  beforeEach(async () => {
+    repo = await mkdtemp(join(tmpdir(), 'kb-kept-work-reopen-pipeline-'));
+    await setupWkRepo(repo);
+    await addPipelineConfig(repo);
+    savedHome = process.env.HOME;
+    testHome = await mkdtemp(join(tmpdir(), 'kb-kept-work-reopen-home-'));
+    await mkdir(join(testHome, '.claude'), { recursive: true });
+    await writeFile(
+      join(testHome, '.claude', '.credentials.json'),
+      JSON.stringify({ claudeAiOauth: { accessToken: 'planted-claude-access-0123456789' } }),
+      'utf8',
+    );
+    process.env.HOME = testHome;
+    stubToolchainProbes({ name: 'claude', path: '/usr/bin/claude' });
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    if (savedHome === undefined) delete process.env.HOME;
+    else process.env.HOME = savedHome;
+    if (testHome) await rm(testHome, { recursive: true, force: true });
+    await rm(repo, { recursive: true, force: true });
+  });
+
+  const T_RESPONSE_CONTENT = '# Response: HO-9701\n\nThe earlier run\'s own diagnosis.\n';
+
+  it('a resumed worker that changes nothing and completes delivers; its prompt names the staged report by absolute path, never wiki/handoffs/, and a Claude worker gets an exact Read rule for it', async () => {
+    await authorHandoff(repo, 'HO-9701', { slice: 's2' });
+    const tSha = commitOnWorkItemBranch(repo, 'dispatch: HO-9701', { write: { 'src/s2.ts': 'export const s2 = 2;\n' } });
+    await writeFile(join(repo, 'wiki', 'handoffs', 'HO-9701.response.md'), T_RESPONSE_CONTENT, 'utf8');
+
+    const reopened = await reopenChainEnd({ dir: repo, work_item: WK_ID, slice: 's2', fixupGiven: false, staleMs: 30_000 });
+    expect(reopened.ok).toBe(true);
+    if (!reopened.ok) return;
+    expect(reopened.data.sha).toBe(tSha);
+
+    const created = await createHandoff({ dir: repo, work_item: WK_ID, slice: 's2' });
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+
+    let capturedPlan: { injectedFiles?: ReadonlyArray<{ dest: string; content: string }> } | undefined;
+    vi.spyOn(spawnIsolatedModule, 'spawnIsolated').mockImplementation(async (plan, spawnOpts) => {
+      capturedPlan = plan;
+      if (spawnOpts?.stdoutLogPath) await writeFile(spawnOpts.stdoutLogPath, FAKE_CLAUDE_JSON, 'utf8');
+      return dispatchOk({ stdout: '', stderr: '', exitCode: 0, signal: null, truncated: false, timedOut: false, streamDrainTimedOut: false });
+    });
+
+    const runId = 'RUN-00000000-0000-4000-8000-00000000f101';
+    const run = await runDispatch({
+      dir: repo,
+      handoff: created.data.handoffRelativePath,
+      model: 'claude-sonnet-5',
+      backend: 'claude-saas',
+      preflight: false,
+      runId,
+    });
+    expect(run.ok).toBe(true);
+    if (!run.ok) return;
+    expect(run.data.delivery.status).toBe('delivered');
+    if (run.data.delivery.status === 'delivered') {
+      expect(run.data.delivery.changedFiles).toContain('src/s2.ts');
+    }
+
+    const runDir = join(repo, '.agent-runs', 'runs', created.data.handoffId, runId);
+    const resumedCopyPath = join(runDir, 'resumed', 'HO-9701.response.md');
+    expect(await readFile(resumedCopyPath, 'utf8')).toBe(T_RESPONSE_CONTENT);
+
+    const promptText = await readFile(join(runDir, 'prompt.txt'), 'utf8');
+    expect(promptText).toContain(resumedCopyPath);
+    expect(promptText).not.toContain('wiki/handoffs/HO-9701.response.md');
+
+    const settingsInjection = capturedPlan?.injectedFiles?.find((f) => f.dest === '/tmp/.claude-settings/settings.json');
+    expect(settingsInjection).toBeDefined();
+    const allow: string[] = JSON.parse(settingsInjection?.content ?? '{}').permissions.allow;
+    expect(allow).toContain(`Read(//${resumedCopyPath.replace(/^\/+/, '')})`);
+  });
+
+  it('a harness outcome of error ends no_deliverable with one more unfinished: commit (the tail is two commits long)', async () => {
+    await authorHandoff(repo, 'HO-9702', { slice: 's2' });
+    const tSha = commitOnWorkItemBranch(repo, 'dispatch: HO-9702', { write: { 'src/s2.ts': 'export const s2 = 2;\n' } });
+    await writeFile(join(repo, 'wiki', 'handoffs', 'HO-9702.response.md'), T_RESPONSE_CONTENT, 'utf8');
+
+    const reopened = await reopenChainEnd({ dir: repo, work_item: WK_ID, slice: 's2', fixupGiven: false, staleMs: 30_000 });
+    expect(reopened.ok).toBe(true);
+    if (!reopened.ok) return;
+    const keptSha = reopened.data.kept;
+
+    const created = await createHandoff({ dir: repo, work_item: WK_ID, slice: 's2' });
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+
+    const erroredClaudeJson = JSON.stringify({ type: 'result', result: 'boom', is_error: true, num_turns: 1 });
+    vi.spyOn(spawnIsolatedModule, 'spawnIsolated').mockImplementation(async (plan, spawnOpts) => {
+      if (spawnOpts?.stdoutLogPath) await writeFile(spawnOpts.stdoutLogPath, erroredClaudeJson, 'utf8');
+      return dispatchOk({ stdout: '', stderr: '', exitCode: 0, signal: null, truncated: false, timedOut: false, streamDrainTimedOut: false });
+    });
+
+    const run = await runDispatch({
+      dir: repo,
+      handoff: created.data.handoffRelativePath,
+      model: 'claude-sonnet-5',
+      backend: 'claude-saas',
+      preflight: false,
+      runId: 'RUN-00000000-0000-4000-8000-00000000f102',
+    });
+    expect(run.ok).toBe(true);
+    if (!run.ok) return;
+    expect(run.data.outcome).toBe('failed');
+    expect(run.data.reason).toBe('no_deliverable');
+    expect(run.data.salvage?.status).toBe('no_delta');
+
+    const tipSha = git(repo, 'rev-parse', `dispatch/${WK_ID}`);
+    expect(tipSha).not.toBe(tSha);
+    expect(tipSha).not.toBe(keptSha);
+    expect(git(repo, 'log', '-1', '--format=%s', tipSha)).toBe(`unfinished: ${created.data.handoffId}`);
+    const tail = git(repo, 'rev-list', '--count', `HEAD..dispatch/${WK_ID}`);
+    expect(tail).toBe('2');
+  });
+
+  it('a stopped run\'s own kept commit that changes nothing, resumed by a worker that also changes nothing and completes, ends no_deliverable with one more unfinished: commit', async () => {
+    await authorHandoff(repo, 'HO-9704', { slice: 's2' });
+    // An empty kept commit, straight off the branch's own base -- the stopped run's tree equals
+    // its parent's: it is the first (and only) commit of s2 so far, and it changed nothing.
+    const branchName = `dispatch/${WK_ID}`;
+    const baseSha = git(repo, 'rev-parse', 'HEAD');
+    const baseTree = git(repo, 'rev-parse', `${baseSha}^{tree}`);
+    const keptSha = execFileSync(
+      'git',
+      ['commit-tree', baseTree, '-p', baseSha, '-m', 'unfinished: HO-9704'],
+      { cwd: repo, env: { ...process.env, GIT_COMMITTER_NAME: 'kb-dispatch', GIT_COMMITTER_EMAIL: 'dispatch@kb.local', GIT_AUTHOR_NAME: 'kb-dispatch', GIT_AUTHOR_EMAIL: 'dispatch@kb.local' } },
+    ).toString().trim();
+    execFileSync('git', ['update-ref', `refs/heads/${branchName}`, keptSha], { cwd: repo });
+    await writeFile(join(repo, 'wiki', 'handoffs', 'HO-9704.response.md'), T_RESPONSE_CONTENT, 'utf8');
+
+    const created = await createHandoff({ dir: repo, work_item: WK_ID, slice: 's2' });
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    expect(created.data.resumedFrom).toEqual([keptSha]);
+
+    vi.spyOn(spawnIsolatedModule, 'spawnIsolated').mockImplementation(async (plan, spawnOpts) => {
+      if (spawnOpts?.stdoutLogPath) await writeFile(spawnOpts.stdoutLogPath, FAKE_CLAUDE_JSON, 'utf8');
+      return dispatchOk({ stdout: '', stderr: '', exitCode: 0, signal: null, truncated: false, timedOut: false, streamDrainTimedOut: false });
+    });
+
+    const run = await runDispatch({
+      dir: repo,
+      handoff: created.data.handoffRelativePath,
+      model: 'claude-sonnet-5',
+      backend: 'claude-saas',
+      preflight: false,
+      runId: 'RUN-00000000-0000-4000-8000-00000000f103',
+    });
+    expect(run.ok).toBe(true);
+    if (!run.ok) return;
+    expect(run.data.outcome).toBe('failed');
+    expect(run.data.reason).toBe('no_deliverable');
+
+    const tipSha = git(repo, 'rev-parse', `dispatch/${WK_ID}`);
+    expect(tipSha).not.toBe(keptSha);
+    expect(git(repo, 'log', '-1', '--format=%s', tipSha)).toBe(`unfinished: ${created.data.handoffId}`);
+    const tail = git(repo, 'rev-list', '--count', `HEAD..dispatch/${WK_ID}`);
+    expect(tail).toBe('2');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The head-evidence check reads the newest delivery's own commit, never a
+// kept tip above it.
+// ---------------------------------------------------------------------------
+
+/**
+ * A minimal "## Slices" table for a work item whose fixtures otherwise use `initMergeRepo`
+ * (which creates none) -- `createHandoff`'s own slice path needs one. `rows` map each slice id to
+ * the exact-file write_scope entry its fixture's own commits write.
+ */
+function sliceTableText(workItem: string, rows: { id: string; writeScope: string }[]): string {
+  return [
+    '---',
+    `id: "${workItem}"`,
+    'title: "Fixture work item"',
+    'type: feature',
+    'status: todo',
+    '---',
+    '',
+    `# ${workItem}: Fixture work item`,
+    '',
+    '## Objective',
+    '',
+    'Make the fixture do the thing.',
+    '',
+    '## Slices',
+    '',
+    '| id | title | write_scope | depends_on | validation | status |',
+    '|----|-------|-------------|------------|------------|--------|',
+    ...rows.map((r) => `| ${r.id} | Slice ${r.id} | ${r.writeScope} | | npm test | todo |`),
+    '',
+    ...rows.flatMap((r) => ['### Slice ' + r.id, '', `Build the ${r.id} part.`, '', '#### Acceptance', '', `- [ ] ${r.id} works`, '']),
+  ].join('\n');
+}
+
+describe('the head-evidence check reads the delivery, not a kept tip', () => {
+  let repoDir: string;
+
+  beforeEach(async () => {
+    repoDir = await mkdtemp(join(tmpdir(), 'kb-kept-work-head-evidence-'));
+    await initMergeRepo(repoDir);
+  });
+
+  afterEach(async () => {
+    await rm(repoDir, { recursive: true, force: true });
+  });
+
+  it('a dispatch of s2, resuming a kept commit above a delivered s1, writes its handoff, runs no host validation, and leaves s1\'s evidence file byte for byte unchanged', async () => {
+    const workItem = 'WK-9305';
+    await mkdir(join(repoDir, 'wiki', 'issues'), { recursive: true });
+    await writeFile(join(repoDir, 'wiki', '.id-state.json'), JSON.stringify({ HO: { next: 1, allocated: [] } }));
+    await writeAndCommit(
+      repoDir,
+      { [`wiki/issues/${workItem}.md`]: sliceTableText(workItem, [{ id: 's1', writeScope: 's1.ts' }, { id: 's2', writeScope: 's2-kept.ts' }]) },
+      'add slices table',
+    );
+    await writeAndCommit(repoDir, { 'wiki/handoffs/HO-0001.md': makeImplementHO('HO-0001', 'Slice one', workItem, undefined, 's1') }, 'add implement HO');
+    await deliverChainCommit(repoDir, 'HO-0001', { 's1.ts': 'export const s1 = 1;\n' });
+    const evidencePath = join(repoDir, '.agent-runs', 'runs', 'HO-0001', REVIEWED_RUN, 'validation-evidence.json');
+    const evidenceBefore = await readFile(evidencePath, 'utf8');
+
+    await writeAndCommit(repoDir, { 'wiki/handoffs/HO-0002.md': makeImplementHO('HO-0002', 'Slice two', workItem, undefined, 's2') }, 'add implement HO');
+    await keepChainCommit(repoDir, 'HO-0002', { 's2-kept.ts': 'export const kept = 1;\n' });
+
+    const before = await readdir(join(repoDir, 'wiki', 'handoffs'));
+    const created = await createHandoff({ dir: repoDir, work_item: workItem, slice: 's2' });
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+
+    const evidenceAfter = await readFile(evidencePath, 'utf8');
+    expect(evidenceAfter).toBe(evidenceBefore);
+
+    // No NEW evidence file was written anywhere else in HO-0001's run dir, and no other run
+    // directory was created for HO-0002 by this call (createHandoff never runs a pipeline).
+    const ho0001RunFiles = await readdir(join(repoDir, '.agent-runs', 'runs', 'HO-0001', REVIEWED_RUN));
+    expect(ho0001RunFiles.sort()).toEqual(['state.json', 'validation-evidence.json'].sort());
+
+    const after = await readdir(join(repoDir, 'wiki', 'handoffs'));
+    expect(after.sort()).toEqual([...before, created.data.handoffId.concat('.md')].sort());
+  });
+});
+
+// ---------------------------------------------------------------------------
+// A review pinned to a delivery that resume: true later replaces no longer
+// governs the chain -- no review/merge code changes; this test
+// pins the property.
+// ---------------------------------------------------------------------------
+
+describe('a finished review no longer governs the chain once its reviewed delivery is resumed', () => {
+  let repoDir: string;
+
+  beforeEach(async () => {
+    repoDir = await mkdtemp(join(tmpdir(), 'kb-kept-work-review-resumed-'));
+    await initMergeRepo(repoDir);
+  });
+
+  afterEach(async () => {
+    await rm(repoDir, { recursive: true, force: true });
+  });
+
+  it('merge-delivery refuses for want of a finished review, and mode: code_review covers the whole chain again', async () => {
+    const workItem = 'WK-9306';
+    await mkdir(join(repoDir, 'wiki', 'issues'), { recursive: true });
+    await writeFile(join(repoDir, 'wiki', '.id-state.json'), JSON.stringify({ HO: { next: 1, allocated: [] } }));
+    await writeAndCommit(
+      repoDir,
+      { [`wiki/issues/${workItem}.md`]: sliceTableText(workItem, [{ id: 's1', writeScope: 's1.ts' }]) },
+      'add slices table',
+    );
+    await writeAndCommit(
+      repoDir,
+      {
+        'wiki/handoffs/HO-0001.md': makeImplementHO('HO-0001', 'Slice one', workItem, undefined, 's1'),
+        'wiki/handoffs/HO-0002.md': makeReviewHO('HO-0002', 'Code review', 'dispatch/HO-0001', workItem),
+        'wiki/handoffs/HO-0002.response.md': makeReviewResponse('HO-0001'),
+      },
+      'add handoffs',
+    );
+    const tSha = await (async () => {
+      await deliverChainCommit(repoDir, 'HO-0001', { 's1.ts': 'export const s1 = 1;\n' });
+      return git(repoDir, 'rev-parse', `dispatch/${workItem}`);
+    })();
+
+    const reopened = await reopenChainEnd({ dir: repoDir, work_item: workItem, slice: 's1', fixupGiven: false, staleMs: 30_000 });
+    expect(reopened.ok).toBe(true);
+    if (!reopened.ok) return;
+    expect(reopened.data.sha).toBe(tSha);
+
+    const created = await createHandoff({ dir: repoDir, work_item: workItem, slice: 's1' });
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    landPlumbingCommit(repoDir, workItem, `dispatch: ${created.data.handoffId}`);
+    await writeFile(join(repoDir, 'wiki', 'handoffs', `${created.data.handoffId}.response.md`), '# response\n');
+    await writeDeliveredRun(repoDir, created.data.handoffId);
+
+    const mergeAfter = await mergeDelivery({ dir: repoDir, work_item: workItem });
+    expect(mergeAfter.ok).toBe(false);
+    if (mergeAfter.ok) return;
+    expect(mergeAfter.error).toBe('ADMISSION_FAILED');
+    expect(mergeAfter.message).toContain('No code_review HO found');
+
+    const derived = await deriveReview({ dir: repoDir, work_item: workItem });
+    expect(derived.ok).toBe(true);
+    if (!derived.ok) return;
+    expect(derived.data.kind).toBe('whole_chain');
+  });
+});
 
 // ---------------------------------------------------------------------------
 // Kept-clone recovery, no branch yet: landable only when the clone's own

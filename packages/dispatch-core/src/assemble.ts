@@ -413,15 +413,27 @@ function runStatementText(info: RunStatementInfo): string {
 export interface ResumedWork {
   commits: string[];
   diffBase: string;
+  /**
+   * The earlier run's own report for each distinct handoff id of the tail's kept commits, staged
+   * into the run dir by the pipeline (step 6c) as `resumed/<handoff id>.response.md`; `path` is
+   * that copy's absolute path, or `null` when the handoff left no response doc to copy.
+   */
+  reports: { handoff: string; path: string | null }[];
 }
 
 function resumedWorkText(resumed: ResumedWork): string {
+  const reportLines = resumed.reports.map((report) =>
+    report.path !== null
+      ? `${report.path}: the report of the run that left this work (${report.handoff}), its diagnosis of what is done and what remains. Read it; it is not a verdict.`
+      : `${report.handoff} left no report.`,
+  );
   return (
     `This handoff's branch ends in unfinished work of this slice from a run that stopped: ${resumed.commits.join(', ')}. ` +
     'It is already in your working tree. See it with `git diff ' +
     resumed.diffBase +
     '` (the newest delivery below it, or the branch\'s base when there is none). ' +
-    'Check it against the task, keep what is right, fix what is not, and finish the task.'
+    'Check it against the task, keep what is right, fix what is not, and finish the task.\n\n' +
+    reportLines.join('\n')
   );
 }
 

@@ -46,7 +46,7 @@ import {
   type ModelEntry,
 } from './model-registry.js';
 import { assemblePrompt, type ResumedWork, type RunStatementInfo } from './assemble.js';
-import { findWorkItemChainHead, peekUnfinishedTail, resolveFixupLimit } from './work-item-chain.js';
+import { changedPathsWithStatus, findWorkItemChainHead, peekUnfinishedTail, resolveFixupLimit } from './work-item-chain.js';
 import { buildInvocation, buildModelsJson, parsePiOutput } from './adapters/pi.js';
 import { buildInvocation as buildCodexInvocation, parseCodexOutput, mapCodexUsageToWorkerUsageDetail, CODEX_LOGIN_RULE } from './adapters/codex.js';
 import { buildInvocation as buildClaudeInvocation, parseClaudeOutput, CLAUDE_LOGIN_RULE } from './adapters/claude.js';
@@ -284,11 +284,12 @@ export interface DispatchResult2 {
   /** Host validation of an implement delivery (absent for every other mode and outcome); `not_run` carries the cause. */
   hostValidation?: HostValidationSummary;
   /**
-   * The kept-work land attempted when the delivery outcome is `conflict` — a
-   * conflict's own commit never reaches the work item's branch, so the
-   * clone's tree is landed as a kept commit the same way a watchdog kill
-   * does. Set only on that outcome; `kept_clone` is set only when `status`
-   * is `failed`.
+   * The kept-work land attempted on either of two endings: the delivery outcome is `conflict`
+   * (a conflict's own commit never reaches the work item's branch, so the clone's tree is landed
+   * as a kept commit the same way a watchdog kill does); or this run resumed kept work and its
+   * stage had no delta against its base, the worker having failed/errored or resumed a kept tree
+   * that was itself empty (step 17, below) — one more `unfinished:` commit, carrying the base's
+   * own tree. Set only on those two endings; `kept_clone` is set only when `status` is `failed`.
    */
   salvage?: { status: SalvageStatus; keptCommit: string | null; kept_clone?: string };
   /**
@@ -2030,9 +2031,36 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       const tailPeek = await peekUnfinishedTail(dir, chainHeadPeek.data.branch);
       if (!tailPeek.ok) return tailPeek;
       if (tailPeek.data.tail.length > 0) {
+        // One copy per DISTINCT handoff id of the tail's kept commits (newest first, so the
+        // newest run's own report wins the de-dup): the worker's `wiki/` may be an older clone
+        // of the mother's wiki (tracked shape), cut from this run's own base, which predates the
+        // response doc a stopped run just wrote — the run-dir copy is always current because it
+        // is read straight from the mother repository, never through the clone.
+        const resumedHoIds = [...new Set(tailPeek.data.tail.map((entry) => entry.hoId))];
+        const resumedDir = join(runDir, 'resumed');
+        const reports: { handoff: string; path: string | null }[] = [];
+        for (const resumedHoId of resumedHoIds) {
+          const sourcePath = join(dir, 'wiki', 'handoffs', `${resumedHoId}.response.md`);
+          let responseText: string;
+          try {
+            responseText = await readFile(sourcePath, 'utf8');
+          } catch {
+            reports.push({ handoff: resumedHoId, path: null });
+            continue;
+          }
+          const destPath = join(resumedDir, `${resumedHoId}.response.md`);
+          try {
+            await mkdir(resumedDir, { recursive: true });
+            await writeFile(destPath, responseText, 'utf8');
+          } catch (err) {
+            return fail('PIPELINE_FAILED', `Failed to stage the resumed report ${resumedHoId}.response.md into ${resumedDir}.`, err);
+          }
+          reports.push({ handoff: resumedHoId, path: destPath });
+        }
         resumedFrom = {
           commits: tailPeek.data.tail.map((entry) => entry.commitSha),
           diffBase: tailPeek.data.keptWorkBaseSha!,
+          reports,
         };
       }
     }
@@ -2529,10 +2557,14 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       // promptPath at container runtime).
       const claudeSettingsPath = '/tmp/.claude-settings/settings.json';
       // A derived review stages its evidence copies into the run dir (bound
-      // read-only into the jail, outside the clone); grant `Read` on exactly
-      // those two files so a reviewer can open them with its own tool. Every
-      // other run passes an empty list.
-      const readFiles = stagedEvidence.data === null ? [] : [stagedEvidence.data.evidencePath, stagedEvidence.data.responsePath];
+      // read-only into the jail, outside the clone), and a resumed run's own
+      // earlier reports are staged there too (step 6c); grant `Read` on
+      // exactly those files so the worker can open them with its own tool.
+      // A run with neither passes an empty list.
+      const readFiles = [
+        ...(stagedEvidence.data === null ? [] : [stagedEvidence.data.evidencePath, stagedEvidence.data.responsePath]),
+        ...(resumedFrom === null ? [] : resumedFrom.reports.flatMap((report) => (report.path === null ? [] : [report.path]))),
+      ];
       const claudeSettingsContent = buildClaudeSettingsJson(handoff.write_scope, clonePath, handoff.mode, readFiles, handoff.web);
 
       buildClaudeInvocation(assembled.data.text, model, clonePath, claudeSettingsPath, opts.effort);
@@ -3015,8 +3047,8 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
     let inferenceProvider: string | undefined;
     let providerCostCoverage: ProviderCostCoverage | undefined;
     let delivery!: DeliveryOutcome;
-    // Set only when `delivery` ends up `conflict` — the
-    // conflict outcome stays `ok`, so this rides on `DispatchResult2.salvage`
+    // Set when `delivery` ends up `conflict`, or when a resumed run's stage has no delta against
+    // its base (see step 17 below) — both endings stay `ok`, so this rides on `DispatchResult2.salvage`
     // rather than a `fail()` detail.
     let conflictSalvage: DispatchResult2['salvage'];
 
@@ -3356,7 +3388,94 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
       // names no content.
       const verdict = classifyStage(stage, handoff.write_scope);
       if (verdict.kind === 'no_delta') {
-        delivery = ignoredFiles ? { status: 'no_delta', ignoredFiles } : { status: 'no_delta' };
+        // Only when this run resumed kept work (step 6c found a tail) does an empty stage do
+        // anything beyond today's plain no_delta end. Decided by process facts only
+        // (workerOutcome, the two trees), never by the worker's own words.
+        if (resumedFrom !== null) {
+          let landAsDelivery = false;
+          if (workerOutcome === 'completed') {
+            const baseTreeOut = await spawnAndWait(
+              'git',
+              [...frozenGitArgs(), 'rev-parse', `${admission.data.baseSha}^{tree}`],
+              { cwd: clonePath },
+            );
+            const diffBaseTreeOut = await spawnAndWait(
+              'git',
+              [...frozenGitArgs(), 'rev-parse', `${resumedFrom.diffBase}^{tree}`],
+              { cwd: clonePath },
+            );
+            if (baseTreeOut.code === 0 && diffBaseTreeOut.code === 0 && baseTreeOut.stdout.trim() !== diffBaseTreeOut.stdout.trim()) {
+              landAsDelivery = true;
+            }
+          }
+          if (landAsDelivery) {
+            // The worker completed and the kept tree it resumed is not itself empty: land it —
+            // exactly the stage's (unchanged) tree — as this run's own delivery, on the base it
+            // was cut from, the same way a clean stage lands.
+            logVerbose(verbose, 'landing the resumed kept tree as this run\'s delivery');
+            const workItemBranch = `dispatch/${handoff.work_item}`;
+            const landScript = buildLandScript({
+              clonePath,
+              motherRepoWsl: dir,
+              handoffId: handoff.id,
+              baseSha: admission.data.baseSha,
+              attrSha: admission.data.attrSha,
+              tree: stage.tree,
+              branch: workItemBranch,
+            });
+            const landLimitMs = DELIVERY_STEP_TIMEOUT_SECONDS * 1000;
+            const landExec = await execBash({ scriptContent: landScript.scriptContent, timeoutMs: landLimitMs });
+            if (!landExec.ok) return await salvageFailedRunEnd(landExec, salvageEndCtx);
+            if (landExec.data.exitCode !== 0) {
+              return await salvageFailedRunEnd(
+                fail('DELIVERY_FAILED', describeExecStepFailure('Land', landLimitMs, landExec.data), landExec.data),
+                salvageEndCtx,
+              );
+            }
+            const land = parseLandOutput(landExec.data.stdout);
+            if (!land.ok) {
+              return await salvageFailedRunEnd(fail('DELIVERY_FAILED', land.message), salvageEndCtx);
+            }
+            if (land.outcome.status === 'delivered') {
+              const changed = await changedPathsWithStatus(dir, resumedFrom.diffBase, admission.data.baseSha);
+              delivery = {
+                status: 'delivered',
+                branch: workItemBranch,
+                commitSha: land.outcome.commitSha,
+                changedFiles: changed.ok ? changed.data.map((entry) => entry.path) : [],
+                ...(ignoredFiles ? { ignoredFiles } : {}),
+              };
+            } else if (land.outcome.status === 'idempotent') {
+              delivery = { status: 'no_changes' };
+            } else {
+              const conflictEndResult = await salvageAtRunEnd(salvageEndCtx);
+              if (conflictEndResult.status !== undefined) {
+                conflictSalvage = {
+                  status: conflictEndResult.status,
+                  keptCommit: conflictEndResult.commit ?? null,
+                  ...(conflictEndResult.keptClone !== undefined ? { kept_clone: conflictEndResult.keptClone } : {}),
+                };
+              }
+              delivery = { status: 'conflict', existingTree: land.outcome.existingTree, newTree: stage.tree };
+            }
+          } else {
+            // Otherwise (the harness outcome is failed/error, or the kept tree was itself empty):
+            // one more unfinished: commit, carrying the base's own tree -- the tail is one commit
+            // longer, so checkResumeLimit counts this run.
+            logVerbose(verbose, 'resumed kept work had no delta; landing one more unfinished commit');
+            const noDeltaEndResult = await salvageAtRunEnd(salvageEndCtx);
+            if (noDeltaEndResult.status !== undefined) {
+              conflictSalvage = {
+                status: noDeltaEndResult.status,
+                keptCommit: noDeltaEndResult.commit ?? null,
+                ...(noDeltaEndResult.keptClone !== undefined ? { kept_clone: noDeltaEndResult.keptClone } : {}),
+              };
+            }
+            delivery = ignoredFiles ? { status: 'no_delta', ignoredFiles } : { status: 'no_delta' };
+          }
+        } else {
+          delivery = ignoredFiles ? { status: 'no_delta', ignoredFiles } : { status: 'no_delta' };
+        }
       } else if (verdict.kind !== 'clean') {
         // Every refusal writes its quarantine diff before it names the
         // offending paths or values (the diff is the evidence a reviewer
