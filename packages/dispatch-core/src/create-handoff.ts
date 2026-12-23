@@ -602,7 +602,11 @@ async function resolveSliceOpts(
         if (unfinishedTail.length === 0) {
           const acceptanceGate = checkAcceptanceEvidenceGate(evidence, new Set([headHoId]));
           if (acceptanceGate !== null) {
-            const chainEndSlice = membersNewestFirst[0]?.handoff.slice ?? '';
+            const chainEndMember = membersNewestFirst[0];
+            // A resolution's own handoff carries no slice (it has none); naming it by its own id
+            // instead of an empty string keeps the refusal's "dispatch slice ... again" text
+            // pointing at something a reader can act on, rather than a blank.
+            const chainEndSlice = chainEndMember?.mergeHead !== undefined ? chainEndMember.hoId : chainEndMember?.handoff.slice ?? '';
             return fail(
               'SLICE_NOT_READY',
               `Slice ${slice} of ${workItem} chains on ${headHoId}: ${evidenceUnmetRefusal(acceptanceGate, { slice: chainEndSlice, workItem })}`,

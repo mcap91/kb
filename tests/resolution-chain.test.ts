@@ -713,3 +713,90 @@ describe('mergeDelivery over a chain carrying a resolution', () => {
     await execFile('git', ['merge-base', '--is-ancestor', sliceSha, 'dispatch/WK-0001'], { cwd: repoDir });
   });
 });
+
+// --- cold redteam amendment: the evidence_unmet message names the resolution, not a blank slice ---
+
+describe('createHandoff evidence_unmet naming when the chain end is a resolution', () => {
+  beforeEach(async () => {
+    await initRepo(repoDir);
+  });
+
+  /** A work item whose `## Slices` table carries two rows, `s1` (delivered) and `s2` (next). */
+  function makeTwoSliceWorkItemText(id: string): string {
+    return [
+      '---',
+      `id: "${id}"`,
+      'title: "Fixture work item"',
+      'type: feature',
+      'status: todo',
+      '---',
+      '',
+      `# ${id}: Fixture work item`,
+      '',
+      '## Objective',
+      '',
+      'Make the fixture do the thing.',
+      '',
+      '## Acceptance criteria',
+      '',
+      '- [ ] The thing is done',
+      '',
+      '## Slices',
+      '',
+      '| id | title | write_scope | depends_on | validation | status |',
+      '|----|-------|-------------|------------|------------|--------|',
+      '| s1 | First slice | src/a.ts | | npm test | done |',
+      '| s2 | Second slice | src/b.ts | | npm test | todo |',
+      '',
+      '### Slice s1',
+      '',
+      'Build the first slice.',
+      '',
+      '#### Acceptance',
+      '',
+      '- The thing is done',
+      '',
+      '### Slice s2',
+      '',
+      'Build the second slice.',
+      '',
+      '#### Acceptance',
+      '',
+      '- The other thing is done',
+      '',
+    ].join('\n');
+  }
+
+  it('names the resolution in place of an empty slice when the chain end is a resolution', async () => {
+    await writeAndCommit(
+      repoDir,
+      {
+        'wiki/issues/WK-0005.md': makeTwoSliceWorkItemText('WK-0005'),
+        'wiki/handoffs/HO-0001.md': makeImplementHO('HO-0001', 'Implement thing', 'WK-0005', undefined, 's1'),
+      },
+      'add work item + implement HO',
+    );
+    await createDeliveryBranch(repoDir, 'HO-0001', { 'src/a.ts': 'export const a = 1;\n' });
+    await writeAndCommit(repoDir, { 'main-only.txt': 'main only\n' }, 'main moves on');
+    await createResolutionDelivery(repoDir, 'WK-0005', 'HO-0002', 'Resolve conflict with main');
+
+    await writeDeliveredRun(repoDir, 'HO-0002');
+    await writeEvidence(repoDir, 'HO-0002', {
+      acceptance_evidence: {
+        report: 'read',
+        outcome: 'unmet',
+        entries: [{ path: 'tests/fixture.ts', name: 'thing works', handoffs: ['HO-0002'], in_tree: true, result: 'failing' }],
+      },
+    });
+
+    const result = await createHandoff({ dir: repoDir, work_item: 'WK-0005', slice: 's2' });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('SLICE_NOT_READY');
+    expect((result.detail as { reason: string }).reason).toBe('evidence_unmet');
+    // The chain end's own handoff carries no `slice` (a resolution has none); the refusal names
+    // the resolution itself in that slot rather than leaving it blank.
+    expect(result.message).toContain('dispatch slice HO-0002 of WK-0005 again with resume: true');
+    expect(result.message).not.toMatch(/dispatch slice\s+of WK-0005/);
+  });
+});
