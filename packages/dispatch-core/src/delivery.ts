@@ -568,7 +568,7 @@ export interface StageRunOpts {
   secretValues?: ReadonlyArray<SecretValue>;
   /** Override for the staged-tree scan cap, primarily for tests. */
   scanCapBytes?: number;
-  /** Override for the step's wall-clock limit (ms), primarily for tests; the pipeline never sets it. */
+  /** The step's wall-clock limit (ms). The pipeline passes the run's resolved delivery_step_timeout_seconds; absent, DELIVERY_STEP_TIMEOUT_SECONDS applies. */
   stepTimeoutMs?: number;
 }
 
