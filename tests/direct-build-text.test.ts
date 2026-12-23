@@ -73,7 +73,7 @@ describe('the direct build in the texts agents and people read', () => {
 
   // Why: the managed dispatch block is what a repo's own AGENTS.md/CLAUDE.md ships to every agent session.
   it('states the one call and its refusal in the managed dispatch block', () => {
-    expect(collapsed('contract/agent-instructions/dispatch.md')).toContain(DISPATCH_BLOCK_SENTENCE);
+    expect(collapsed('install/agents-md/dispatch.md')).toContain(DISPATCH_BLOCK_SENTENCE);
   });
 
   // Why: the protocol doc is the deep-dive a reader follows from the managed block.
@@ -116,7 +116,7 @@ describe('the direct build in the texts agents and people read', () => {
 
   // Why: the issue template is where a planner first meets the Slices section; it must carry the same fact.
   it('says one row is the normal shape in the issue template', () => {
-    const templateText = fs.readFileSync(path.join(repoRoot, 'contract/templates/issue.md'), 'utf-8');
+    const templateText = fs.readFileSync(path.join(repoRoot, 'install/wiki/templates/issue.md'), 'utf-8');
     expect(templateText).toContain('One row with no slice section is the normal shape for work one worker builds');
     expect(templateText).toContain("several rows are the planner's choice to split a work item that needs more than one chained step");
   });

@@ -641,7 +641,7 @@ describe('sync-contract WK-0037', () => {
   // WK-0037-a AC ("list ALL manifest record types").
   it('seed schema.md no longer lists PLN or VAL record type rows', () => {
     // Read the actual seed file from the contract directory (not a consumer copy).
-    const seedPath = path.resolve(process.cwd(), 'contract/bootstrap/schema.md');
+    const seedPath = path.resolve(process.cwd(), 'install/wiki/schema.md');
     const content = fs.readFileSync(seedPath, 'utf-8');
     expect(content).not.toMatch(/\|\s*`PLN`/);
     expect(content).not.toMatch(/\|\s*`VAL`/);
@@ -657,7 +657,7 @@ describe('sync-contract WK-0037', () => {
 
     // Read the real seed content, render it for this (wiki-only) repo's active
     // layers, and make a CRLF copy as the dest.
-    const seedPath = path.resolve(process.cwd(), 'contract/bootstrap/schema.md');
+    const seedPath = path.resolve(process.cwd(), 'install/wiki/schema.md');
     const seedContent = renderBootstrapSurface(fs.readFileSync(seedPath, 'utf-8'), { dispatch: false });
     const crlfContent = seedContent.replace(/\r?\n/g, '\r\n');
     fs.writeFileSync(path.join(tmp.dir, 'wiki/schema.md'), crlfContent, 'utf-8');
@@ -688,7 +688,7 @@ describe('sync-contract WK-0037', () => {
 
     // Dest must now match the emitted seed (modulo EOL) — this fixture has no
     // dispatch layer active, so the dispatch-conditional span stays stripped.
-    const seedPath = path.resolve(process.cwd(), 'contract/bootstrap/schema.md');
+    const seedPath = path.resolve(process.cwd(), 'install/wiki/schema.md');
     const seedContent = renderBootstrapSurface(fs.readFileSync(seedPath, 'utf-8'), { dispatch: false })
       .replace(/\r?\n/g, '\n');
     const destContent = fs.readFileSync(
@@ -734,7 +734,7 @@ describe('sync-contract WK-0037', () => {
 
     // schema.md must have been replaced by the emitted seed content (WK-0261:
     // dispatch-conditional span stripped for this wiki-only fixture); conventions.md untouched
-    const seedPath = path.resolve(process.cwd(), 'contract/bootstrap/schema.md');
+    const seedPath = path.resolve(process.cwd(), 'install/wiki/schema.md');
     const seedContent = renderBootstrapSurface(fs.readFileSync(seedPath, 'utf-8'), { dispatch: false })
       .replace(/\r?\n/g, '\n');
     const destSchema = fs.readFileSync(
@@ -2302,9 +2302,9 @@ describe('readSlices', () => {
     }
   });
 
-  it('returns ok([]) for the real contract/templates/issue.md, whose "## Slices" example is commented out (HO-0100 F1)', () => {
+  it('returns ok([]) for the real install/wiki/templates/issue.md, whose "## Slices" example is commented out (HO-0100 F1)', () => {
     const template = fs.readFileSync(
-      path.join(__dirname, '../contract/templates/issue.md'),
+      path.join(__dirname, '../install/wiki/templates/issue.md'),
       'utf-8',
     );
 
@@ -2505,7 +2505,7 @@ describe('lint "## Slices" rules (WK-0211)', () => {
     }
   });
 
-  it('a WK body produced from the real contract/templates/issue.md (commented "## Slices" example intact) lints with no SLICES_* diagnostics (HO-0100 F1)', async () => {
+  it('a WK body produced from the real install/wiki/templates/issue.md (commented "## Slices" example intact) lints with no SLICES_* diagnostics (HO-0100 F1)', async () => {
     tmp = await createBootstrappedRepo();
     writeRecord(tmp.dir, 'wiki/initiatives/IN-0001.md', {
       id: 'IN-0001',
@@ -2518,7 +2518,7 @@ describe('lint "## Slices" rules (WK-0211)', () => {
     });
 
     const template = fs.readFileSync(
-      path.join(__dirname, '../contract/templates/issue.md'),
+      path.join(__dirname, '../install/wiki/templates/issue.md'),
       'utf-8',
     );
     const templateBody = template.replace(/^---\n[\s\S]*?\n---\n/, '');
@@ -2834,9 +2834,9 @@ describe('readHardening', () => {
     }
   });
 
-  it('returns ok([]) for the real contract/templates/issue.md, whose "## Hardening" example is commented out', () => {
+  it('returns ok([]) for the real install/wiki/templates/issue.md, whose "## Hardening" example is commented out', () => {
     const template = fs.readFileSync(
-      path.join(__dirname, '../contract/templates/issue.md'),
+      path.join(__dirname, '../install/wiki/templates/issue.md'),
       'utf-8',
     );
     const result = readHardening(template);
@@ -2891,9 +2891,9 @@ describe('readResolutions', () => {
     }
   });
 
-  it('returns ok([]) for the real contract/templates/issue.md, whose "## Resolutions" example is commented out', () => {
+  it('returns ok([]) for the real install/wiki/templates/issue.md, whose "## Resolutions" example is commented out', () => {
     const template = fs.readFileSync(
-      path.join(__dirname, '../contract/templates/issue.md'),
+      path.join(__dirname, '../install/wiki/templates/issue.md'),
       'utf-8',
     );
     const result = readResolutions(template);
@@ -2951,10 +2951,10 @@ describe('lint "## Resolutions" / "## Hardening" rules (WK-0212)', () => {
     expect(appendDiags(result).length).toBe(0);
   });
 
-  it('a WK body produced from the real contract/templates/issue.md (commented examples intact) lints with no RESOLUTIONS_* / HARDENING_* diagnostics', async () => {
+  it('a WK body produced from the real install/wiki/templates/issue.md (commented examples intact) lints with no RESOLUTIONS_* / HARDENING_* diagnostics', async () => {
     tmp = await createBootstrappedRepo();
     const template = fs.readFileSync(
-      path.join(__dirname, '../contract/templates/issue.md'),
+      path.join(__dirname, '../install/wiki/templates/issue.md'),
       'utf-8',
     );
     const templateBody = template.replace(/^---\n[\s\S]*?\n---\n/, '');

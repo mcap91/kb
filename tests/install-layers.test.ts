@@ -173,7 +173,7 @@ function frontmatterKeys(file: string): string[] {
 }
 
 function contractTemplate(name: string): Buffer {
-  return fs.readFileSync(path.join(KB_ROOT, 'contract', 'templates', name));
+  return fs.readFileSync(path.join(KB_ROOT, 'install', 'wiki', 'templates', name));
 }
 
 async function syncOk(dir: string, check = false) {

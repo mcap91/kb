@@ -5,7 +5,7 @@
  * active when `"planning"` is in the committed `wiki/.wiki-contract.json` `layers`
  * array, or when `wiki/.dispatch/` exists (dispatch implies planning).
  *
- * Sections are identified by the full body read from contract/agent-instructions/*.md
+ * Sections are identified by the full body read from install/agents-md/*.md
  * at test time — never by a hardcoded copy of the contract text.
  */
 

@@ -146,7 +146,7 @@ npm run graph -- --dir ../my-project
 Consequences when committing:
 
 - Wiki content — records (`WK/IN/DEC/SRC/AREA/PLN/VAL`), templates, generated views, search index — is version-controlled in `kb-wiki` and committed from inside `wiki/` (`git -C wiki …`). It never appears in `kb`'s `git status`, and a `kb`-root `git add` cannot stage it.
-- `contract/templates/*.md` are the source of truth in `kb`; `sync-contract` / `bootstrap` copy them into `wiki/templates/`, which is a downstream artifact committed in `kb-wiki`.
+- `install/wiki/templates/*.md` are the source of truth in `kb`; `sync-contract` / `bootstrap` copy them into `wiki/templates/`, which is a downstream artifact committed in `kb-wiki`.
 - Work that touches both sides is two commits in two repos: the code/contract change in `kb`, the wiki record/template change in `kb-wiki`.
 
 ### Agent-Native MCP Setup
@@ -230,10 +230,13 @@ kb/
     dispatch-mcp/    MCP server exposing dispatch operations as tools
     graph-explore/   Deterministic code-first graph extraction
   agents/            Every agent kb defines, one folder each, named by its header name (<name>/prompt.md); workers are read at run time from kb's checkout; seats and resolve are copied into a repository by sync-contract
-  contract/
+  install/           Every text kb writes into a repository that uses it, by the path it lands under
+    wiki/templates/  Record templates (issue, initiative, decision, source, area, handoff)
+    wiki/            Bootstrap surface docs (schema.md, conventions.md, index.md)
+    docs/            Shipped docs (engineering_guidelines.md, run_metrics.md, parallel_tests.md)
+    agents-md/       Sections assembled into the managed block of AGENTS.md
+  contract/          What kb's code reads and never copies, and kb's reference docs on the wiki contract
     manifest.json    Record type definitions, field schemas, enum values
-    templates/       Record templates (issue, initiative, decision, source, area, handoff)
-    bootstrap/       Bootstrap surface docs (schema.md, conventions.md, index.md)
     schema.md        Contract schema reference
     conventions.md   Wiki conventions
     taxonomy.md      Record taxonomy
@@ -345,7 +348,7 @@ is a run that never happened, and a row that no record links to is one a future 
 
 Every run that calls a model or an agent, and every pipeline run, records what `docs/run_metrics.md`
 lists: metrics, logs, transcripts and traces. This covers dispatch runs, eval runs and the seat chain.
-Read it before you spec, build or run one. A generic metric goes into `contract/run_metrics.md`, the source
+Read it before you spec, build or run one. A generic metric goes into `install/docs/run_metrics.md`, the source
 kb ships; a kb-specific one goes into kb-eval's copy, outside the block. Never into a WK or a prompt.
 
 ### TypeScript Patterns
@@ -396,7 +399,7 @@ The six manifest-driven record types:
 
 - `HO` is listed in `manifest.json` under `excludedPrefixes`
 - `wiki create` rejects the `HO` prefix with `INVALID_PREFIX`
-- Handoff template (`contract/templates/handoff.md`) is synced as a shared template surface
+- Handoff template (`install/wiki/templates/handoff.md`) is synced as a shared template surface
 - HO-\* files are written by `dispatch`, one file per run
 
 ### Handoffs Exclusion Rules

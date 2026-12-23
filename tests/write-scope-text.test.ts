@@ -5,11 +5,11 @@ import * as path from 'node:path';
 import { REFERENCE } from '../packages/dispatch-mcp/src/create-server.js';
 
 const repoRoot = path.resolve(__dirname, '..');
-const dispatchBlockPath = path.join(repoRoot, 'contract/agent-instructions/dispatch.md');
+const dispatchBlockPath = path.join(repoRoot, 'install/agents-md/dispatch.md');
 const protocolPath = path.join(repoRoot, 'docs/dispatch-protocol.md');
 const plannerPath = path.join(repoRoot, 'agents/planner/prompt.md');
 const orchestratorPath = path.join(repoRoot, 'agents/orchestrator/prompt.md');
-const issueTemplatePath = path.join(repoRoot, 'contract/templates/issue.md');
+const issueTemplatePath = path.join(repoRoot, 'install/wiki/templates/issue.md');
 
 const REFERENCE_PARAGRAPH =
   'An entry that ends with `/` is a directory: the worker may create, edit, delete, rename and move ' +

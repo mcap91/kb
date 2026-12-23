@@ -812,14 +812,14 @@ export interface WikiManifest {
   runtimeFiles: string[];
   /** Required repo-local directory -> the install layer that ships it (WK-0261). */
   requiredSurfaces: Record<string, ContractLayer>;
-  /** contract/templates/ filename -> the install layer that ships it (WK-0261). A
+  /** install/wiki/templates/ filename -> the install layer that ships it (WK-0261). A
    *  filename present on disk but absent here ships in no layer. */
   templateLayers: Record<string, ContractLayer>;
   /** agents/<name>/ -> the install layer that ships it (WK-0261). */
   skillLayers: Record<string, ContractLayer>;
   /** agents/<role>/prompt.md -> the install layer that ships its repo copies (WK-0261 s6). */
   roleLayers: Record<string, ContractLayer>;
-  /** contract/<name>.md -> the install layer that ships its docs/ copy. */
+  /** install/docs/<name>.md -> the install layer that ships its docs/ copy. */
   docLayers: Record<string, ContractLayer>;
   types: Record<string, ManifestRecordType>;
   generatedViews: {

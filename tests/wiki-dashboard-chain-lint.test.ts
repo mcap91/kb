@@ -11,7 +11,7 @@ import {
 } from './helpers/tmp-repo.js';
 
 const ROOT = path.resolve(__dirname, '..');
-const TEMPLATE = path.join(ROOT, 'contract/templates/chain-doc.md');
+const TEMPLATE = path.join(ROOT, 'install/wiki/templates/chain-doc.md');
 
 const repos: TmpRepo[] = [];
 afterEach(() => {

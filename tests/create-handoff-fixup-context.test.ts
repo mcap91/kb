@@ -184,8 +184,8 @@ describe('fixup authoring rules have one source', () => {
   });
 
   // Why: the old "standing property of the tests" wording must not survive anywhere kb ships text from.
-  it('no file under packages/, contract/, agents/ or docs/, nor README.md, contains "standing property of the tests"', async () => {
-    const files = execFileSync('git', ['ls-files', 'packages', 'agents', 'contract', 'docs', 'README.md'], { cwd: ROOT })
+  it('no file under packages/, contract/, agents/, install/ or docs/, nor README.md, contains "standing property of the tests"', async () => {
+    const files = execFileSync('git', ['ls-files', 'packages', 'agents', 'install', 'contract', 'docs', 'README.md'], { cwd: ROOT })
       .toString()
       .split('\n')
       .filter(Boolean);

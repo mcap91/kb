@@ -142,7 +142,7 @@ Three distinct cases, three distinct messages:
    not checkboxes).
 3. **Placeholder only** — the section holds at least one checkbox item, but every
    checkbox item is the unfilled template placeholder `_criterion_` (see
-   `contract/templates/issue.md`), with no real criterion.
+   `install/wiki/templates/issue.md`), with no real criterion.
 
 A section that holds at least one real (non-placeholder) checkbox item is never
 `AC_MISSING`. This is a presence check only: did anyone write acceptance criteria at

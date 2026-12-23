@@ -20,9 +20,9 @@ import { initDispatch } from '../packages/dispatch-core/src/init-dispatch.js';
 import { createTmpDir, type TmpRepo } from './helpers/tmp-repo.js';
 
 const KB_ROOT = path.resolve(__dirname, '..');
-const DOC_SRC = path.join(KB_ROOT, 'contract/engineering_guidelines.md');
+const DOC_SRC = path.join(KB_ROOT, 'install/docs/engineering_guidelines.md');
 const DOC_DEST_REL = 'docs/engineering_guidelines.md';
-const PARALLEL_TESTS_SRC = path.join(KB_ROOT, 'contract/parallel_tests.md');
+const PARALLEL_TESTS_SRC = path.join(KB_ROOT, 'install/docs/parallel_tests.md');
 const PARALLEL_TESTS_DEST_REL = 'docs/parallel_tests.md';
 
 const BEGIN_MARKER = '<!-- BEGIN kb-managed -->';
@@ -478,7 +478,7 @@ describe('docs/parallel_tests.md sync', () => {
 });
 
 describe('docs/run_metrics.md sync', () => {
-  const METRICS_SRC = path.join(KB_ROOT, 'contract/run_metrics.md');
+  const METRICS_SRC = path.join(KB_ROOT, 'install/docs/run_metrics.md');
   const METRICS_DEST_REL = 'docs/run_metrics.md';
   let tmp: TmpRepo;
 

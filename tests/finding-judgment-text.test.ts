@@ -16,7 +16,7 @@ import { assemblePrompt } from '../packages/dispatch-core/src/assemble.js';
 
 const repoRoot = path.resolve(__dirname, '..');
 const orchestratorPath = path.join(repoRoot, 'agents/orchestrator/prompt.md');
-const guidelinesPath = path.join(repoRoot, 'contract/engineering_guidelines.md');
+const guidelinesPath = path.join(repoRoot, 'install/docs/engineering_guidelines.md');
 const orchestratorText = fs.readFileSync(orchestratorPath, 'utf-8');
 const guidelinesText = fs.readFileSync(guidelinesPath, 'utf-8');
 

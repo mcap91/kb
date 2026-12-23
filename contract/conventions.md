@@ -18,7 +18,7 @@ This document defines naming, ID format, file organization, and operational conv
 |--------|------|-----------|-------|
 | `HO` | Handoff | `wiki/handoffs/` | `dispatch-core` |
 
-> **Important:** `HO-*` records are **dispatch-owned**, not manifest-driven wiki record types. They are not valid targets for `wiki create`. The handoff template (`contract/templates/handoff.md`) is synced as a shared template surface. `dispatch` writes a handoff record for a slice, a fix-up, a review or a job, then starts the run in the same call, through `dispatch-core`.
+> **Important:** `HO-*` records are **dispatch-owned**, not manifest-driven wiki record types. They are not valid targets for `wiki create`. The handoff template (`install/wiki/templates/handoff.md`) is synced as a shared template surface. `dispatch` writes a handoff record for a slice, a fix-up, a review or a job, then starts the run in the same call, through `dispatch-core`.
 
 ## ID Format
 

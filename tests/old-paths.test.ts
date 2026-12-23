@@ -12,12 +12,22 @@ const ROOT = path.resolve(__dirname, '..');
 const SELF = path.relative(ROOT, __filename).split(path.sep).join('/');
 
 /** Names that used to sit directly under `contract/`. */
-const MOVED = ['agents', 'roles', 'skills'];
+const MOVED = [
+  'agents',
+  'roles',
+  'skills',
+  'templates',
+  'bootstrap',
+  'agent-instructions',
+  'engineering_guidelines.md',
+  'run_metrics.md',
+  'parallel_tests.md',
+];
 
 function patternsFor(names: string[]): Array<{ form: string; re: RegExp }> {
   const alt = names.map((n) => n.replace(/[.]/g, '\\.')).join('|');
   return [
-    { form: 'slash', re: new RegExp(`contract/(${alt})\\b`) },
+    { form: 'slash', re: new RegExp(`contract/(${alt})(?![\\w.])`) },
     { form: 'segments', re: new RegExp(`['"]contract['"],\\s*['"](${alt})['"]`) },
   ];
 }

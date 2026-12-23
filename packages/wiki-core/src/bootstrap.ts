@@ -43,7 +43,7 @@ import { debug, setVerbose } from './debug.js';
 
 /**
  * Bootstrap surface files — these are only written if absent.
- * Map of destination (relative to wiki/) to source filename in contract/bootstrap/.
+ * Map of destination (relative to wiki/) to source filename in install/wiki/.
  */
 const BOOTSTRAP_SURFACES: Record<string, string> = {
   'schema.md': 'schema.md',

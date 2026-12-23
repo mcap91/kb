@@ -53,6 +53,42 @@ describe('agents/ layout', () => {
   });
 });
 
+describe('contract/ and install/ layout', () => {
+  it('contract/ holds exactly the three files code reads and the reference docs', () => {
+    const expected = [
+      'conventions.md',
+      'kb-dispatch-recovery.v1.schema.json',
+      'lint.md',
+      'manifest.json',
+      'pln-authoring-guide.md',
+      'query.md',
+      'retrieval.md',
+      'schema.md',
+      'taxonomy.md',
+      'token-rates.json',
+    ];
+    expect(fs.readdirSync(path.join(ROOT, 'contract')).sort()).toEqual(expected);
+  });
+
+  it('install/ holds the shipped text, by the path it lands under', () => {
+    expect(fs.readdirSync(path.join(ROOT, 'install')).sort()).toEqual(['agents-md', 'docs', 'wiki']);
+    expect(fs.readdirSync(path.join(ROOT, 'install/docs')).sort()).toEqual([
+      'engineering_guidelines.md',
+      'parallel_tests.md',
+      'run_metrics.md',
+    ]);
+    expect(fs.existsSync(path.join(ROOT, 'install/wiki/templates/issue.md'))).toBe(true);
+    expect(fs.existsSync(path.join(ROOT, 'install/wiki/schema.md'))).toBe(true);
+    expect(fs.existsSync(path.join(ROOT, 'install/agents-md/dispatch.md'))).toBe(true);
+  });
+
+  it('AGENTS.md has install/ and contract/ lines outside the managed block', () => {
+    const text = outsideManagedBlock(fs.readFileSync(path.join(ROOT, 'AGENTS.md'), 'utf8'));
+    expect(text).toMatch(/^ {2}install\/ /m);
+    expect(text).toMatch(/^ {2}contract\/ /m);
+  });
+});
+
 describe('seat and skill delivery from agents/', () => {
   const tmps: string[] = [];
   afterEach(() => {

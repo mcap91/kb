@@ -55,19 +55,24 @@ export function contractPath(...segments: string[]): string {
   return path.join(findKbRoot(), 'contract', ...segments);
 }
 
+/** Resolve a path inside the install directory: every text kb writes into a repository, by the path it lands under. */
+export function installPath(...segments: string[]): string {
+  return path.join(findKbRoot(), 'install', ...segments);
+}
+
 /** Path to the manifest file. */
 export function manifestPath(): string {
   return contractPath('manifest.json');
 }
 
-/** Path to the bootstrap templates directory. */
+/** Path to the shipped wiki folder: the bootstrap docs, and `templates/` beside them. */
 export function bootstrapDir(): string {
-  return contractPath('bootstrap');
+  return installPath('wiki');
 }
 
 /** Path to the record templates directory. */
 export function templatesDir(): string {
-  return contractPath('templates');
+  return installPath('wiki', 'templates');
 }
 
 // ---------------------------------------------------------------------------
@@ -99,7 +104,7 @@ export function loadManifest(): Result<WikiManifest> {
 // ---------------------------------------------------------------------------
 
 /**
- * List bootstrap template file paths (files inside contract/bootstrap/).
+ * List bootstrap template file paths (the `.md` files directly inside install/wiki/).
  */
 export function getBootstrapTemplates(): Result<string[]> {
   const dir = bootstrapDir();
@@ -123,7 +128,7 @@ export function getBootstrapTemplates(): Result<string[]> {
 // ---------------------------------------------------------------------------
 
 /**
- * Marks a span in a `contract/bootstrap/*.md` source that is emitted to a
+ * Marks a span in an `install/wiki/*.md` source that is emitted to a
  * consuming repo only while the dispatch layer is active (`wiki/.dispatch/`
  * present). Spans occupy whole lines so stripping never leaves a partial line.
  */
@@ -152,7 +157,7 @@ export function renderBootstrapSurface(content: string, opts: { dispatch: boolea
 // ---------------------------------------------------------------------------
 
 /**
- * List record template file paths (files inside contract/templates/).
+ * List record template file paths (files inside install/wiki/templates/).
  */
 export function getRecordTemplates(): Result<string[]> {
   const dir = templatesDir();
@@ -270,7 +275,7 @@ export function managedCopyLayer(manifest: WikiManifest, copy: ManagedCopy): Con
  * into `.claude/skills/<name>/` and `.agents/skills/<name>/`, each shipped seat
  * `agents/<role>/prompt.md` into `.claude/commands/<role>.md` (Claude) and
  * `.agents/skills/<role>/SKILL.md` (Codex) — one source per role. It also
- * writes each `contract/<name>.md` named in manifest `docLayers` into
+ * writes each `install/docs/<name>.md` named in manifest `docLayers` into
  * `docs/<name>.md`.
  */
 /** Shipped docs where kb owns only the marked block and the repo owns the rest of the file. */
@@ -313,7 +318,7 @@ export function getManagedCopies(): Result<ManagedCopy[]> {
     copies.push({
       kind: 'doc',
       name,
-      srcPath: contractPath(`${name}.md`),
+      srcPath: installPath('docs', `${name}.md`),
       dest: `docs/${name}.md`,
       // No folder: docs/ belongs to the repo, so the delete pass removes only this file.
       ...(MANAGED_BLOCK_DOCS.has(name) ? { managedBlock: true as const } : {}),
@@ -344,10 +349,10 @@ const AGENT_INSTRUCTIONS_SECTION_ORDER: Array<Pick<AgentInstructionsSection, 'id
 ];
 
 /**
- * Read the per-tool agent-instructions sections from contract/agent-instructions/.
+ * Read the per-tool agent-instructions sections from install/agents-md/.
  */
 export function getAgentInstructionsSections(): Result<AgentInstructionsSection[]> {
-  const dir = path.join(findKbRoot(), 'contract', 'agent-instructions');
+  const dir = installPath('agents-md');
   const sections: AgentInstructionsSection[] = [];
 
   for (const { id, requires } of AGENT_INSTRUCTIONS_SECTION_ORDER) {

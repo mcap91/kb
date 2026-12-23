@@ -72,7 +72,7 @@ export async function createBootstrappedRepo(repo = 'test/repo'): Promise<TmpRep
   for (const name of OUTSIDE_WIKI_LAYER_TEMPLATES) {
     const dest = path.join(templateDir, name);
     if (!fs.existsSync(dest)) {
-      fs.copyFileSync(path.join(KB_ROOT, 'contract', 'templates', name), dest);
+      fs.copyFileSync(path.join(KB_ROOT, 'install', 'wiki', 'templates', name), dest);
     }
   }
 

@@ -63,7 +63,7 @@ Handoff records define work packages for multi-agent dispatch. They specify what
 - **Directory:** `wiki/handoffs/`
 - **Owner:** `dispatch-core`
 - **Not valid for:** `wiki create`, `wiki lint`, `wiki generate`, `wiki search` (in MVP)
-- **Template:** `contract/templates/handoff.md` (synced as shared template surface)
+- **Template:** `install/wiki/templates/handoff.md` (synced as shared template surface)
 
 ## Relationship Graph
 

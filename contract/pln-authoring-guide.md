@@ -110,7 +110,7 @@ The dispatch template must include:
 npm run wiki -- create --dir <path> --prefix PLN --title "My plan"
 ```
 
-This stamps the full execution tracker template from `contract/templates/plan-execution-tracker.md`.
+This stamps the full execution tracker template from `install/wiki/templates/plan-execution-tracker.md`.
 Fill in the placeholders before dispatching agents.
 
 ## Validation

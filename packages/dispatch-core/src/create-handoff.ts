@@ -75,7 +75,7 @@ async function loadHandoffTemplate(targetDir: string): Promise<DispatchResult<st
   try {
     return ok(await readFile(repoTemplatePath, 'utf-8'));
   } catch {
-    const fallback = join(getKbRoot(), 'contract', 'templates', 'handoff.md');
+    const fallback = join(getKbRoot(), 'install', 'wiki', 'templates', 'handoff.md');
     try {
       return ok(await readFile(fallback, 'utf-8'));
     } catch {

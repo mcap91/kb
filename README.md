@@ -614,10 +614,10 @@ Bootstrap also writes `.mcp.json` (for Claude, default) with resolved paths to t
 to `kb-dispatch` once the dispatch layer is installed. For Codex, pass `--mcp-client codex` to get
 `codex mcp add` commands instead.
 
-The block's sections are the files in `contract/agent-instructions/`; which ones a repo gets depends on its
+The block's sections are the files in `install/agents-md/`; which ones a repo gets depends on its
 install layers. Read them there, or in any bootstrapped repo's `AGENTS.md`. The `guidelines` section (planning
 layer) is a short pointer to `docs/engineering_guidelines.md`. There, `sync-contract`/`bootstrap` write only kb's
-marked block from `contract/engineering_guidelines.md`; the repo's own rules go after the end marker, and kb
+marked block from `install/docs/engineering_guidelines.md`; the repo's own rules go after the end marker, and kb
 never touches them — the rules themselves live in that doc, not in the AGENTS.md/CLAUDE.md block.
 
 ## Notes for Agents

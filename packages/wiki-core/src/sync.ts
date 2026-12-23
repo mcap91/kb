@@ -1,7 +1,7 @@
 /**
  * Sync contract templates into an already-bootstrapped consuming repo.
  *
- * - Syncs record templates from contract/templates/ into the target repo
+ * - Syncs record templates from install/wiki/templates/ into the target repo
  * - Syncs skill files from agents/<name>/ into .claude/skills/<name>/ and
  *   .agents/skills/<name>/, overwritten on drift (byte-identical)
  * - Syncs the managed-block doc (docs/engineering_guidelines.md): kb owns only
@@ -615,7 +615,7 @@ export async function sync(opts: SyncOpts): Promise<Result<SyncResult>> {
     } else {
       conflictWarnings.push(
         `wiki/templates/${filename} is no longer shipped by your active install layer but its ` +
-          `content differs from contract/templates/${filename}; remove it manually if you no longer need it`,
+          `content differs from install/wiki/templates/${filename}; remove it manually if you no longer need it`,
       );
       debug(`kept modified template (conflict): ${filename}`);
     }

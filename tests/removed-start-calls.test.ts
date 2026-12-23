@@ -271,7 +271,7 @@ function listDocCheckedFiles(): string[] {
   return tracked
     .split('\n')
     .map((line) => line.trim())
-    .filter((line) => line.startsWith('contract/') || line.startsWith('agents/') || line.startsWith('docs/'));
+    .filter((line) => line.startsWith('contract/') || line.startsWith('agents/') || line.startsWith('install/') || line.startsWith('docs/'));
 }
 
 // ---------------------------------------------------------------------------

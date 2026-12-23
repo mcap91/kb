@@ -25,18 +25,18 @@ function collapsed(relPath: string): string {
   return readFile(relPath).replace(/\s+/g, ' ');
 }
 
-const parallelTestsCollapsed = collapsed('contract/parallel_tests.md');
+const parallelTestsCollapsed = collapsed('install/docs/parallel_tests.md');
 const plannerCollapsed = collapsed('agents/planner/prompt.md');
-const issueTemplateCollapsed = collapsed('contract/templates/issue.md');
-const handoffTemplateCollapsed = collapsed('contract/templates/handoff.md');
+const issueTemplateCollapsed = collapsed('install/wiki/templates/issue.md');
+const handoffTemplateCollapsed = collapsed('install/wiki/templates/handoff.md');
 const implementPromptCollapsed = collapsed('agents/implement/prompt.md');
-const dispatchBlockCollapsed = collapsed('contract/agent-instructions/dispatch.md');
+const dispatchBlockCollapsed = collapsed('install/agents-md/dispatch.md');
 const agentsCollapsed = collapsed('AGENTS.md');
 const claudeCollapsed = collapsed('CLAUDE.md');
 const protocolCollapsed = collapsed('docs/dispatch-protocol.md');
 const referenceCollapsed = REFERENCE.replace(/\s+/g, ' ');
 
-describe("contract/parallel_tests.md and its docs/ copy: the worker's full-suite-once cadence", () => {
+describe("install/docs/parallel_tests.md and its docs/ copy: the worker's full-suite-once cadence", () => {
   // Why: the two old cadence sentences named by the task must be gone from both copies.
   it('drops "Run the full suite once, on the final diff, before you deliver" and "Keep the full run on every slice"', () => {
     for (const text of [parallelTestsCollapsed, collapsed('docs/parallel_tests.md')]) {
@@ -148,8 +148,8 @@ describe("contract/parallel_tests.md and its docs/ copy: the worker's full-suite
 
   // Why: the acceptance criterion requires the two copies to be byte-identical, and the test-visible
   // proxy for that (plus the explicit "gone" phrase) is checked here too.
-  it('keeps docs/parallel_tests.md byte-identical to contract/parallel_tests.md', () => {
-    expect(readFile('docs/parallel_tests.md')).toBe(readFile('contract/parallel_tests.md'));
+  it('keeps docs/parallel_tests.md byte-identical to install/docs/parallel_tests.md', () => {
+    expect(readFile('docs/parallel_tests.md')).toBe(readFile('install/docs/parallel_tests.md'));
   });
 });
 
@@ -197,7 +197,7 @@ describe("the implement worker's framing names the new cadence", () => {
   });
 });
 
-describe('contract/agent-instructions/dispatch.md points at the fuller page', () => {
+describe('install/agents-md/dispatch.md points at the fuller page', () => {
   // Why: the pointer sentence to docs/parallel_tests.md must also say the page holds every run of
   // a build chain and how many suites fit a host at once. This task does not change this file.
   it('says the page holds every run of a build chain and how many suites fit a host at once', () => {
