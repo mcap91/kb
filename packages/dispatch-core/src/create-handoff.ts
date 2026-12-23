@@ -24,7 +24,8 @@ import {
   type ValidationEvidence,
 } from './host-validation.js';
 import { loadLimitsConfig, loadValidationRegistry } from './repo-config.js';
-import { checkResumeLimit, checkUnfinishedTailBlocks, checkUnfinishedTailScope, findWorkItemChainHead, latestDeliveredRun, mergedSliceDeliveries, refuseConflictsWithHead, resolveFixupLimit, sliceChainState, walkChain, MAX_RESUMES_PER_SLICE, type WorkItemChainHead } from './work-item-chain.js';
+import { checkResumeLimit, checkUnfinishedTailBlocks, checkUnfinishedTailScope, findWorkItemChainHead, latestDeliveredRun, mergedSliceDeliveries, refuseConflictsWithHead, resolveFixupLimit, resolveResolutionLimit, sliceChainState, trialMerge, walkChain, MAX_RESUMES_PER_SLICE, type WorkItemChainHead } from './work-item-chain.js';
+import { checkWriteScope } from './delivery.js';
 import { probeWikiSource } from './wiki-source.js';
 import { getKbRoot } from './paths.js';
 
@@ -125,7 +126,12 @@ async function resolveStamps(targetDir: string, opts: CreateHandoffOpts): Promis
   return ok(wiki.data.head === null ? { base_sha: baseSha } : { base_sha: baseSha, base_wiki_sha: wiki.data.head });
 }
 
-export function renderHandoff(id: string, opts: CreateHandoffOpts, stamps: HandoffStamps = {}): string {
+export function renderHandoff(
+  id: string,
+  opts: CreateHandoffOpts,
+  stamps: HandoffStamps = {},
+  extra: { merge_head?: string } = {},
+): string {
   const now = new Date().toISOString();
   const lines = [
     '---',
@@ -155,6 +161,7 @@ export function renderHandoff(id: string, opts: CreateHandoffOpts, stamps: Hando
     ...(opts.fixup_context?.trim() ? [`fixup_context: ${JSON.stringify(opts.fixup_context)}`] : []),
     ...(opts.reviewed_run ? [`reviewed_run: ${quote(opts.reviewed_run)}`] : []),
     ...(opts.reviewed_sha ? [`reviewed_sha: ${quote(opts.reviewed_sha)}`] : []),
+    ...(extra.merge_head ? [`merge_head: ${quote(extra.merge_head)}`] : []),
     '---',
     '',
     `# ${id}: ${opts.title}`,
@@ -698,6 +705,263 @@ async function resolveSliceOpts(
   };
   return ok({ opts, resumedFrom });
 }
+
+/** Options `createResolutionHandoff` accepts: `work_item` plus the grants a resolution copies from the chain end (caller override wins), the way a fix-up copies them. */
+export interface CreateResolutionHandoffInput {
+  dir: string;
+  work_item: string;
+  credentials?: string[];
+  web?: boolean;
+  runtime_envs?: string[];
+  data_mounts?: string[];
+  export_mounts?: string[];
+  worker_timeout_seconds?: number;
+  vars?: string[];
+}
+
+/** `git log --oneline <range> -- <path>` as a list of trimmed, non-empty lines; a git failure fails the call closed. */
+async function logOnelineForPath(dir: string, range: string, path: string): Promise<DispatchResult<string[]>> {
+  try {
+    const { stdout } = await execFile('git', ['log', '--oneline', range, '--', path], { cwd: dir });
+    return ok(stdout.split('\n').map((line) => line.trim()).filter((line) => line.length > 0));
+  } catch (err) {
+    return fail('LOOKUP_FAILED', `Failed to list commits ${range} touching "${path}" in ${dir}.`, err);
+  }
+}
+
+/**
+ * Resolves `work_item` into a conflict-resolution handoff's options: finds the work item's chain
+ * end, trial-merges `HEAD` into it (ours = chain end, theirs = `HEAD` — the spec's own point on
+ * "the merge of merge_head into the chain end"), and builds `write_scope` from exactly the
+ * conflicted paths. Refuses `INVALID_HANDOFF` when there is no unmerged delivery to resolve, or when
+ * the trial merge is clean (nothing to resolve); refuses the unfinished-work gate
+ * (`checkUnfinishedTailBlocks`, `allow: null` — any non-empty tail blocks a resolution, the same as
+ * every other step) before either of those; refuses `SLICE_NOT_READY`/`resolution_limit` at the
+ * chain's own cap; refuses `BAD_RECORD` when a conflicted path lies outside every slice row's
+ * write_scope (a chain can only conflict on a path it changed).
+ */
+async function resolveResolutionOpts(
+  input: CreateResolutionHandoffInput,
+  targetDir: string,
+): Promise<DispatchResult<{ opts: CreateHandoffOpts; mergeHead: string }>> {
+  const workItem = input.work_item;
+  if (!/^WK-\d{4}$/.test(workItem)) {
+    return fail('MISSING_FIELD', `work_item must match /^WK-\\d{4}$/; got: ${workItem}`);
+  }
+
+  const limitsConfig = await loadLimitsConfig(targetDir);
+  if (!limitsConfig.ok) return limitsConfig;
+
+  const head = await findWorkItemChainHead(targetDir, workItem);
+  if (!head.ok) return head;
+  if (head.data === null) {
+    return fail(
+      'INVALID_HANDOFF',
+      `${workItem} has no unmerged delivery; resolve_conflicts has nothing to resolve a conflict on.`,
+    );
+  }
+
+  const chainResult = await walkChain(targetDir, head.data.branch);
+  if (!chainResult.ok) return chainResult;
+  const { membersNewestFirst, unfinishedTail } = chainResult.data;
+
+  const tailCheck = checkUnfinishedTailBlocks(unfinishedTail, null, `A conflict resolution of ${workItem}`);
+  if (!tailCheck.ok) return tailCheck;
+
+  let headSha: string;
+  try {
+    const { stdout } = await execFile('git', ['rev-parse', 'HEAD'], { cwd: targetDir });
+    headSha = stdout.trim();
+  } catch (err) {
+    return fail('LOOKUP_FAILED', `Failed to resolve HEAD in ${targetDir}.`, err);
+  }
+
+  const trial = await trialMerge(targetDir, head.data.sha, headSha);
+  if (!trial.ok) return trial;
+  if (trial.data.conflicts.length === 0) {
+    return fail(
+      'INVALID_HANDOFF',
+      `${head.data.branch} merges clean with HEAD (${headSha}); there is nothing for resolve_conflicts to resolve.`,
+    );
+  }
+  const conflicts = [...trial.data.conflicts].sort();
+
+  const workItemRelativePath = `wiki/issues/${workItem}.md`;
+  let workItemText: string;
+  try {
+    workItemText = await readFile(join(targetDir, workItemRelativePath), 'utf-8');
+  } catch (err) {
+    return fail('FILE_NOT_FOUND', `Work item ${workItemRelativePath} not found in ${targetDir}.`, err);
+  }
+  const slices = readSlices(workItemText);
+  if (!slices.ok) return fail('PARSE_ERROR', `${workItemRelativePath}: ${slices.message}`, slices);
+
+  const unionScope = slices.data.flatMap((row) => row.write_scope);
+  const scopeCheck = checkWriteScope(conflicts, unionScope);
+  if (!scopeCheck.ok) {
+    return fail(
+      'BAD_RECORD',
+      `${head.data.branch}'s trial merge with HEAD conflicts in ${scopeCheck.offendingPaths.join(', ')}, outside every ` +
+        `slice row's write_scope in ${workItemRelativePath}. A chain can only conflict on a path it changed; this names a ` +
+        'defect in the chain or the work item record. Next step: report to the operator.',
+      { reason: 'resolution_out_of_scope', paths: scopeCheck.offendingPaths },
+    );
+  }
+
+  const resolutionCount = membersNewestFirst.filter((member) => member.mergeHead !== undefined).length;
+  const resolutionLimit = resolveResolutionLimit(limitsConfig.data);
+  if (resolutionCount >= resolutionLimit) {
+    const resolutionIds = membersNewestFirst.filter((member) => member.mergeHead !== undefined).map((member) => member.hoId);
+    return fail(
+      'SLICE_NOT_READY',
+      `${head.data.branch} already holds ${resolutionCount} conflict resolution(s) (the limit is ${resolutionLimit}; raise it ` +
+        `with "max_conflict_resolutions_per_chain" in wiki/.dispatch/limits.json): ${resolutionIds.join(', ')}. One more is ` +
+        'refused. Next step: report to the operator.',
+      { reason: 'resolution_limit', resolutions: resolutionIds, limit: resolutionLimit },
+    );
+  }
+
+  const originalParsed = await parseHandoff(join(targetDir, 'wiki', 'handoffs', `${head.data.hoId}.md`));
+  if (!originalParsed.ok) {
+    return fail(
+      'BAD_RECORD',
+      `${workItem}'s chain end names wiki/handoffs/${head.data.hoId}.md, which could not be parsed: ${originalParsed.message}`,
+    );
+  }
+  const original = originalParsed.data;
+
+  const sliceSource = membersNewestFirst.find((member) => member.handoff.slice !== undefined);
+  if (sliceSource === undefined) {
+    return fail('BAD_RECORD', `${workItem}'s chain has no slice or fix-up delivery to read validation from.`);
+  }
+  const sliceRow = slices.data.find((row) => row.id === sliceSource.handoff.slice);
+  if (sliceRow === undefined) {
+    return fail(
+      'BAD_RECORD',
+      `${workItem}'s chain end delivers slice "${sliceSource.handoff.slice}", but ${workItemRelativePath} has no such row.`,
+    );
+  }
+
+  let mergeBaseSha: string;
+  try {
+    const { stdout } = await execFile('git', ['merge-base', head.data.sha, headSha], { cwd: targetDir });
+    mergeBaseSha = stdout.trim();
+  } catch (err) {
+    return fail('LOOKUP_FAILED', `Failed to compute the merge base of ${head.data.branch} and HEAD (${headSha}) in ${targetDir}.`, err);
+  }
+
+  const existing: string[] = [];
+  for (const path of conflicts) {
+    if (await readFirstEntryExists(path, head.data.branch, targetDir)) existing.push(path);
+  }
+
+  const objectiveLines: string[] = [
+    `This handoff resolves a conflict on ${workItem}'s chain (branch dispatch/${workItem}): git's merge of main ` +
+      `commit ${headSha} into the chain end ${head.data.sha}. Keep the intent of both sides. Change nothing outside ` +
+      'the conflicted paths. Leave no conflict block.',
+    '',
+  ];
+  for (const path of conflicts) {
+    const mainCommits = await logOnelineForPath(targetDir, `${mergeBaseSha}..${headSha}`, path);
+    if (!mainCommits.ok) return mainCommits;
+    const chainCommits = await logOnelineForPath(targetDir, `${mergeBaseSha}..${head.data.sha}`, path);
+    if (!chainCommits.ok) return chainCommits;
+    objectiveLines.push(
+      `### ${path}`,
+      `Main commits since the merge base: ${mainCommits.data.length > 0 ? mainCommits.data.join('; ') : '(none)'}`,
+      `Chain deliveries that changed it: ${chainCommits.data.length > 0 ? chainCommits.data.join('; ') : '(none)'}`,
+      '',
+    );
+  }
+  const objective = objectiveLines.join('\n').trimEnd();
+
+  const pathList = conflicts.join(', ');
+  const acceptance = [
+    `Keep the intent of both sides of the merge for ${pathList}`,
+    `Change nothing outside the conflicted paths (${pathList})`,
+    `Leave no conflict block (no "<<<<<<<"/"======="/">>>>>>>" marker git wrote) in ${pathList}`,
+  ];
+
+  const opts: CreateHandoffOpts = {
+    dir: targetDir,
+    title: `Resolve a conflict on ${workItem}'s chain`,
+    mode: 'implement',
+    work_item: workItem,
+    write_scope: conflicts,
+    read_first: [...existing, workItemRelativePath],
+    objective,
+    acceptance,
+    validation: [sliceRow.validation],
+    base_ref: head.data.branch,
+    runtime_envs: input.runtime_envs ?? original.runtime_envs,
+    vars: input.vars ?? original.vars,
+    data_mounts: input.data_mounts ?? original.data_mounts,
+    export_mounts: input.export_mounts ?? original.export_mounts,
+    credentials: input.credentials ?? original.credentials,
+    web: input.web ?? original.web,
+    worker_timeout_seconds: input.worker_timeout_seconds ?? original.worker_timeout_seconds,
+  };
+
+  return ok({ opts, mergeHead: headSha });
+}
+
+/**
+ * Authors a conflict-resolution handoff for `work_item` (dispatch's `resolve_conflicts: true`
+ * form): `mode: implement`, `base_ref: dispatch/<work_item>`, `merge_head` the `HEAD`
+ * sha read at authoring, `write_scope` exactly the conflicted paths of the trial merge, and the
+ * grants copied from the chain end's handoff the way a fix-up copies them. Every refusal
+ * `resolveResolutionOpts` gives is returned unchanged, before any id is allocated or any file is
+ * written.
+ */
+export async function createResolutionHandoff(
+  input: CreateResolutionHandoffInput,
+): Promise<DispatchResult<CreateHandoffResult>> {
+  const targetDir = resolve(input.dir);
+
+  const resolved = await resolveResolutionOpts(input, targetDir);
+  if (!resolved.ok) return resolved;
+  let { opts, mergeHead } = resolved.data;
+
+  const readingList = await buildReadingList({
+    dir: targetDir,
+    kind: 'implement',
+    work_item: opts.work_item,
+    base_ref: opts.base_ref ?? null,
+    already: opts.read_first ?? [],
+  });
+  if (!readingList.ok) return readingList;
+  opts = { ...opts, read_first: [...(opts.read_first ?? []), ...readingList.data.entries] };
+
+  const timeoutCheck = checkWorkerTimeoutSeconds(opts.worker_timeout_seconds);
+  if (!timeoutCheck.ok) return timeoutCheck;
+
+  const writeScopeCheck = await checkWriteScopeEntriesForAuthoring(targetDir, opts.write_scope ?? [], opts.base_ref);
+  if (!writeScopeCheck.ok) return writeScopeCheck;
+
+  const templateResult = await loadHandoffTemplate(targetDir);
+  if (!templateResult.ok) return templateResult;
+
+  const allocResult = await allocate({ dir: targetDir, prefix: 'HO' });
+  if (!allocResult.ok) return fail('ALLOCATION_FAILED', allocResult.message);
+  const id = allocResult.data.id;
+  const handoffRelativePath = `wiki/handoffs/${id}.md`;
+  const handoffPath = join(targetDir, handoffRelativePath);
+  const content = renderHandoff(id, opts, {}, { merge_head: mergeHead });
+
+  try {
+    await writeFile(handoffPath, content, 'utf-8');
+  } catch (err) {
+    return fail('FILE_WRITE_ERROR', `Failed to write handoff at ${handoffPath}.`, err);
+  }
+
+  return ok({
+    handoffId: id,
+    handoffPath,
+    handoffRelativePath,
+    writeScope: opts.write_scope ?? [],
+  });
+}
+
 
 /** Explicit path, for every mode but implement: the fields the slice path derives must all be present. */
 function requireExplicitFields(input: CreateHandoffInput): DispatchResult<CreateHandoffOpts> {

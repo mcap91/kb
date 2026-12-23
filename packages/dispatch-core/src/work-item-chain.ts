@@ -497,6 +497,19 @@ export function resolveFixupLimit(limits: { maxFixupsPerChain?: number }): numbe
   return limits.maxFixupsPerChain ?? MAX_FIXUPS_PER_CHAIN;
 }
 
+// Default conflict-resolution limit per work item's unmerged chain, used when
+// wiki/.dispatch/limits.json sets no max_conflict_resolutions_per_chain key (repo-config.ts).
+export const MAX_CONFLICT_RESOLUTIONS_PER_CHAIN = 3;
+
+/**
+ * The one function that resolves a work item's conflict-resolution limit — mirrors
+ * `resolveFixupLimit`: resolutions never count toward the fix-up limit, and fix-ups never
+ * count toward this one.
+ */
+export function resolveResolutionLimit(limits: { maxConflictResolutionsPerChain?: number }): number {
+  return limits.maxConflictResolutionsPerChain ?? MAX_CONFLICT_RESOLUTIONS_PER_CHAIN;
+}
+
 /** The chain-member fields `sliceChainState` needs: a work-item id, a slice row id, and whether it is a fix-up. */
 export interface SliceDeliveryMember {
   hoId: string;

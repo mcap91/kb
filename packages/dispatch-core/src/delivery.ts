@@ -813,6 +813,13 @@ export interface LandScriptOpts {
   branch: string;
   /** Commit message; default `dispatch: <handoffId>` (a kept-work land passes `unfinished: <handoffId>` instead). */
   message?: string;
+  /**
+   * The main commit a resolution's land commit also parents on (its handoff's `merge_head`) —
+   * absent for every other land. When given, the land commit carries two parents, `-p BASE_SHA
+   * -p SECOND_PARENT`, in that order (chain end, then the main commit it merged); `baseSha`
+   * stays the CAS anchor and first parent exactly as for any other land.
+   */
+  secondParent?: string;
 }
 
 export type LandOutcome =
@@ -844,6 +851,8 @@ export type LandParseResult = { ok: true; outcome: LandOutcome } | { ok: false; 
 export function buildLandScript(opts: LandScriptOpts): BashScript {
   const { clonePath, motherRepoWsl, handoffId, baseSha, attrSha, tree, branch } = opts;
   const message = opts.message ?? `dispatch: ${handoffId}`;
+  const secondParentLine = opts.secondParent ? `\nSECOND_PARENT=${shQuote(opts.secondParent)}` : '';
+  const secondParentArg = opts.secondParent ? ' -p "$SECOND_PARENT"' : '';
   const scriptContent = `#!/bin/bash
 set -euo pipefail
 
@@ -852,7 +861,7 @@ MOTHER_REPO=${shQuote(motherRepoWsl)}
 BRANCH=${shQuote(branch)}
 BASE_SHA=${shQuote(baseSha)}
 TREE=${shQuote(tree)}
-COMMIT_MESSAGE=${shQuote(message)}
+COMMIT_MESSAGE=${shQuote(message)}${secondParentLine}
 
 GIT=${frozenGitArray(attrSha)}
 GIT_MOTHER=${frozenGitArray()}
@@ -861,7 +870,7 @@ ${identityExportLines()}
 
 cd "$CLONE_PATH"
 
-COMMIT=$("\${GIT[@]}" commit-tree "$TREE" -p "$BASE_SHA" -m "$COMMIT_MESSAGE")
+COMMIT=$("\${GIT[@]}" commit-tree "$TREE" -p "$BASE_SHA"${secondParentArg} -m "$COMMIT_MESSAGE")
 
 EXISTING_REF=$("\${GIT_MOTHER[@]}" -C "$MOTHER_REPO" rev-parse --verify "refs/heads/$BRANCH" 2>/dev/null || echo "NONE")
 

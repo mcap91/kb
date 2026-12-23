@@ -1253,6 +1253,56 @@ describe('repo-config.ts — wiki/.dispatch/ table loaders', () => {
       expect(result.message).toContain('max_resumes_per_slice');
     });
 
+    it('loads max_conflict_resolutions_per_chain alongside max_worker_timeout_seconds, with no unknown-key warning', async () => {
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        await writeDispatchConfig(
+          dir,
+          'limits.json',
+          JSON.stringify({ schema_version: 1, max_worker_timeout_seconds: 3600, max_conflict_resolutions_per_chain: 5 }),
+        );
+
+        const result = await loadLimitsConfig(dir);
+        expect(result.ok).toBe(true);
+        if (!result.ok) return;
+        expect(result.data).toEqual({ maxWorkerTimeoutSeconds: 3600, maxConflictResolutionsPerChain: 5 });
+        expect(warnSpy).not.toHaveBeenCalled();
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
+
+    it('leaves maxConflictResolutionsPerChain undefined when the key is absent', async () => {
+      await writeDispatchConfig(dir, 'limits.json', JSON.stringify({ schema_version: 1, max_worker_timeout_seconds: 3600 }));
+
+      const result = await loadLimitsConfig(dir);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.data.maxConflictResolutionsPerChain).toBeUndefined();
+    });
+
+    it('leaves maxConflictResolutionsPerChain undefined when limits.json is absent', async () => {
+      const result = await loadLimitsConfig(dir);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.data.maxConflictResolutionsPerChain).toBeUndefined();
+    });
+
+    it.each([0, -1, 1.5, '5'])('refuses a max_conflict_resolutions_per_chain of %j, naming the file and the key', async (badValue) => {
+      await writeDispatchConfig(
+        dir,
+        'limits.json',
+        JSON.stringify({ schema_version: 1, max_worker_timeout_seconds: 3600, max_conflict_resolutions_per_chain: badValue }),
+      );
+
+      const result = await loadLimitsConfig(dir);
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe('BAD_RECORD');
+      expect(result.message).toContain('limits.json');
+      expect(result.message).toContain('max_conflict_resolutions_per_chain');
+    });
+
     it('every JSON example in the scaffolded README\'s limits.json section loads through loadLimitsConfig', async () => {
       const init = await initDispatch({ dir });
       expect(init.ok).toBe(true);

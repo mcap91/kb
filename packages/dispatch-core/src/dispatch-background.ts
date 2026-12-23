@@ -26,7 +26,7 @@ import type { DispatchResult } from './errors.js';
 import { ok, fail, V2_REFUSAL_CODES } from './errors.js';
 import { parseHandoff, type Handoff } from './ho.js';
 import { checkAdmission } from './admission.js';
-import { createHandoff } from './create-handoff.js';
+import { createHandoff, createResolutionHandoff } from './create-handoff.js';
 import { deriveReview } from './derive-review.js';
 import type { HostValidationSummary } from './host-validation.js';
 import { resolveModelFromConfig, resolveModelByMode, resolveModelInferBackend } from './model-registry.js';
@@ -482,6 +482,14 @@ function isJobMode(mode: unknown): mode is JobMode {
 /** Inputs that name a slice row or a fix-up — refused together with a job `mode`, which names its own task text instead. */
 const JOB_FORM_MIX_FIELDS = ['slice', 'fixup_context', 'resume'] as const;
 
+/**
+ * Inputs refused together with `resolve_conflicts: true`, naming both — a resolution names no
+ * slice or fix-up of its own, takes no `resume` (there is no delivery to reopen) and no `mode`
+ * (it is always an implement handoff), and takes no job-only field (it derives its task text from
+ * the conflict itself, never from caller-supplied title/acceptance/etc).
+ */
+const RESOLVE_CONFLICTS_FORBIDDEN_FIELDS = ['slice', 'fixup_context', 'resume', 'mode', ...JOB_ONLY_FIELDS] as const;
+
 export interface DispatchCallOpts {
   dir: string;
   /**
@@ -502,6 +510,14 @@ export interface DispatchCallOpts {
    * `mode: code_review` or a job mode.
    */
   resume?: boolean;
+  /**
+   * Resolves a conflict on `work_item`'s chain: the orchestrator's way out of
+   * `conflicts_with_head`, with no operator. Taken with `work_item` alone; refused `INVALID_HANDOFF`
+   * with `slice`, `fixup_context`, `resume`, `mode` or any job-only field, naming both. Refused
+   * `INVALID_HANDOFF` when the work item has no unmerged delivery, or when the chain end merges
+   * clean with `HEAD` — no handoff is written either way. `false` is the same as omitting it.
+   */
+  resolve_conflicts?: boolean;
   /** With work_item: `code_review` starts a review of the work item's chain end instead of a slice or fix-up build. `redteam`, `research` and `explore_code` start a job with no work item of its own instead, from `title`, `acceptance` and `validation`. */
   mode?: 'code_review' | JobMode;
   /** Required with a job mode: the handoff's title. Refused on every other form. */
@@ -1057,6 +1073,63 @@ async function dispatchJob(opts: DispatchCallOpts & { mode: JobMode }): Promise<
 }
 
 /**
+ * `resolve_conflicts: true`: writes a conflict-resolution handoff for `work_item`
+ * (`createResolutionHandoff`, the handoff-authoring module) and starts it the same way the other forms do.
+ * Every refusal `createResolutionHandoff` gives (no unmerged delivery, a clean chain, an
+ * unfinished tail, the resolution limit, a conflicted path outside every slice row's write_scope)
+ * is given here too, with the same code, before any handoff id is allocated. `work_item` missing
+ * is `MISSING_FIELD`; any of `RESOLVE_CONFLICTS_FORBIDDEN_FIELDS` given is `INVALID_HANDOFF`,
+ * naming every one given. A refusal from the launch step before a controller was spawned removes
+ * the handoff file, as for every other form; once a controller was spawned, the file stays
+ * instead (`handleLaunchFailure`).
+ */
+async function dispatchResolveConflicts(opts: DispatchCallOpts): Promise<DispatchResult<DispatchOutcome>> {
+  if (opts.work_item === undefined) {
+    return fail('MISSING_FIELD', 'resolve_conflicts needs work_item: the work item whose chain it resolves a conflict on.');
+  }
+
+  const extra = RESOLVE_CONFLICTS_FORBIDDEN_FIELDS.filter((field) => opts[field] !== undefined);
+  if (extra.length > 0) {
+    return fail(
+      'INVALID_HANDOFF',
+      'resolve_conflicts: true names no slice or fix-up of its own, takes no resume and no mode, and no job-only ' +
+        `field; it takes work_item plus the grants it copies from the chain end. Got also: ${extra.join(', ')}.`,
+    );
+  }
+
+  const created = await createResolutionHandoff({
+    dir: opts.dir,
+    work_item: opts.work_item,
+    credentials: opts.credentials,
+    web: opts.web,
+    runtime_envs: opts.runtime_envs,
+    data_mounts: opts.data_mounts,
+    export_mounts: opts.export_mounts,
+    worker_timeout_seconds: opts.worker_timeout_seconds,
+    vars: opts.vars,
+  });
+  if (!created.ok) return created;
+
+  const launch = opts.launch ?? launchDispatchBackground;
+  const launched = await launch({
+    dir: opts.dir,
+    handoff: created.data.handoffRelativePath,
+    model: opts.model,
+    backend: opts.backend,
+    effort: opts.effort,
+    preflight: opts.preflight,
+    verbose: opts.verbose,
+    startupTimeoutMs: opts.startupTimeoutMs,
+  });
+
+  if (!launched.ok) {
+    return handleLaunchFailure(launched, created.data.handoffPath, created.data.handoffId);
+  }
+
+  return ok({ ...launched.data, handoffRelativePath: created.data.handoffRelativePath, writeScope: created.data.writeScope });
+}
+
+/**
  * The one function that picks what a `dispatch` call means and runs it: `work_item` writes the
  * handoff `createHandoff` would write for the work item's row (the slice form, as
  * `dispatchFromWorkItem` did before this), or, with `fixup_context` also given, a fix-up of
@@ -1087,6 +1160,10 @@ async function dispatchJob(opts: DispatchCallOpts & { mode: JobMode }): Promise<
  * handoff id and the run id and saying the run may still be live (`status`, `stop-run`).
  */
 export async function dispatch(opts: DispatchCallOpts): Promise<DispatchResult<DispatchOutcome>> {
+  if (opts.resolve_conflicts === true) {
+    return dispatchResolveConflicts(opts);
+  }
+
   if (isJobMode(opts.mode)) {
     return dispatchJob(opts as DispatchCallOpts & { mode: JobMode });
   }

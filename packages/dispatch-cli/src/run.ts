@@ -179,6 +179,12 @@ Command Options:
     --export-mounts <csv>    With --work-item or a job mode: export mount paths granted to the written handoff, comma-separated (empty when omitted; a fix-up copies it from the handoff it repairs instead). Refused together with --mode code_review
     --worker-timeout-seconds <n>  With --work-item or a job mode: worker watchdog override in seconds for the written handoff (a fix-up copies it from the handoff it repairs instead). Refused together with --mode code_review
     --vars <csv>             With --work-item, a fix-up of --work-item, or a job mode: KEY=value vars, comma-separated, written into the handoff (a fix-up copies it from the handoff it repairs when omitted). Refused together with --mode code_review
+    --resolve-conflicts       With --work-item alone: resolves a conflict on its chain -- the worker starts from
+                             git's merge of HEAD into the chain end and resolves the conflicted paths; a clean
+                             delivery lands as a two-parent resolution commit (chain end, HEAD). Refused
+                             INVALID_HANDOFF with --slice, --fixup-context, --resume, --mode or any job-only field,
+                             naming both. Refused INVALID_HANDOFF when the work item has no unmerged delivery, or
+                             when its chain end merges clean with HEAD -- no handoff is written either way.
     --resume                 With --work-item alone or with --fixup-context: turns the chain end's delivery back
                              into kept work (one unfinished: commit carrying its own tree and parent), then
                              resumes it through the existing kept-work path -- no fix-up counted, no planning
@@ -456,6 +462,7 @@ async function cmdDispatch(args: string[]): Promise<number> {
   const json = getFlag(args, '--json');
   const wait = getFlag(args, '--wait');
   const resume = getFlagOrUndefined(args, '--resume');
+  const resolveConflicts = getFlagOrUndefined(args, '--resolve-conflicts');
   const workerTimeoutSeconds = getFlagValue(args, '--worker-timeout-seconds');
 
   if (!dir) {
@@ -488,6 +495,7 @@ async function cmdDispatch(args: string[]): Promise<number> {
     worker_timeout_seconds: workerTimeoutSeconds === undefined ? undefined : Number(workerTimeoutSeconds),
     vars: job.vars,
     resume,
+    resolve_conflicts: resolveConflicts,
   });
   if (!result.ok) {
     if (json) {

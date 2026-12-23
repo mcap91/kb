@@ -90,9 +90,9 @@ describe('dispatch MCP tool', () => {
       [
         'acceptance', 'backend', 'constraints', 'context', 'credentials', 'data_mounts', 'dir', 'effort',
         'expected_output', 'export_mounts', 'fixup_context', 'mode', 'model', 'objective',
-        'preflight', 'read_first', 'resume', 'runtime_envs', 'slice', 'worker_timeout_seconds', 'title', 'validation', 'vars',
+        'preflight', 'read_first', 'resolve_conflicts', 'resume', 'runtime_envs', 'slice', 'worker_timeout_seconds', 'title', 'validation', 'vars',
         'verbose', 'web', 'work_item',
-      ].sort(),
+      ].sort(), // a new dispatch form (resolve_conflicts) adds a key here -- a stale pin
     );
   });
 

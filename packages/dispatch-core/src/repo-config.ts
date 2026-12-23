@@ -593,6 +593,14 @@ export interface LimitsConfig {
    * absent or the key is absent — the caller then falls back to that constant.
    */
   maxResumesPerSlice?: number;
+  /**
+   * Repo-owned cap on how many conflict resolutions a work item's unmerged chain may hold,
+   * applied by the resolve_conflicts authoring check in place of
+   * `MAX_CONFLICT_RESOLUTIONS_PER_CHAIN` (work-item-chain.ts). Absent when `limits.json` is
+   * absent or the key is absent — the caller then falls back to that constant. Resolutions
+   * never count toward `maxFixupsPerChain`, and fix-ups never count toward this one.
+   */
+  maxConflictResolutionsPerChain?: number;
 }
 
 const LIMITS_FILE = 'limits.json';
@@ -602,6 +610,7 @@ const LIMITS_KNOWN_KEYS = new Set([
   'default_worker_timeout_seconds',
   'max_fixups_per_chain',
   'max_resumes_per_slice',
+  'max_conflict_resolutions_per_chain',
 ]);
 
 /**
@@ -660,12 +669,22 @@ export async function loadLimitsConfig(dir: string): Promise<DispatchResult<Limi
     maxResumesPerSlice = rawMaxResumes;
   }
 
+  const rawMaxResolutions = loaded.data.max_conflict_resolutions_per_chain;
+  let maxConflictResolutionsPerChain: number | undefined;
+  if (rawMaxResolutions !== undefined) {
+    if (typeof rawMaxResolutions !== 'number' || !Number.isInteger(rawMaxResolutions) || rawMaxResolutions <= 0) {
+      return fail('BAD_RECORD', `${LIMITS_FILE}: "max_conflict_resolutions_per_chain" must be a positive integer.`);
+    }
+    maxConflictResolutionsPerChain = rawMaxResolutions;
+  }
+
   const rawDefault = loaded.data.default_worker_timeout_seconds;
   if (rawDefault === undefined) {
     return ok({
       maxWorkerTimeoutSeconds: raw,
       ...(maxFixupsPerChain !== undefined ? { maxFixupsPerChain } : {}),
       ...(maxResumesPerSlice !== undefined ? { maxResumesPerSlice } : {}),
+      ...(maxConflictResolutionsPerChain !== undefined ? { maxConflictResolutionsPerChain } : {}),
     });
   }
   if (typeof rawDefault !== 'number' || !Number.isInteger(rawDefault) || rawDefault <= 0) {
@@ -683,6 +702,7 @@ export async function loadLimitsConfig(dir: string): Promise<DispatchResult<Limi
     defaultWorkerTimeoutSeconds: rawDefault,
     ...(maxFixupsPerChain !== undefined ? { maxFixupsPerChain } : {}),
     ...(maxResumesPerSlice !== undefined ? { maxResumesPerSlice } : {}),
+    ...(maxConflictResolutionsPerChain !== undefined ? { maxConflictResolutionsPerChain } : {}),
   });
 }
 
