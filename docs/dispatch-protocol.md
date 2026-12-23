@@ -53,7 +53,13 @@ when a `depends_on` row of the slice has no delivery in the chain (or a `depends
 merged into `HEAD` — naming the delivering handoff; `head_not_green`, when the chain head's last
 delivery's host validation did not pass; `no_head_evidence`, when this machine holds no delivered run of
 the head or its evidence cannot be produced; and `conflicts_with_head`, when a trial merge of the chain
-end with `HEAD` conflicts, naming every conflicted path and the way out through `abandon-delivery`. When
+end with `HEAD` conflicts, naming every conflicted path and the way out through `abandon-delivery`.
+Before any of those checks, and before any handoff file is written, every acceptance item of the slice
+is checked for a test-evidence clause: one that starts (`Check: test `) but does not match the required
+form refuses `BAD_RECORD`, naming the item. When the chain end's own delivery carries no unfinished tail,
+`dispatch` also refuses `SLICE_NOT_READY` (`evidence_unmet`) for the next slice when a named test of that
+delivery's acceptance items is missing or failing in its host validation evidence; the next step is to
+dispatch the chain end's slice again with `resume: true` (see "Host Validation Evidence" below). When
 the delivering handoff named by `already_delivered` is the chain end's own delivery, the next step names
 the way on: `dispatch` it again with `resume: true` when the slice is unfinished (see "Resuming the chain
 end's delivery" below); a change to work an earlier chain member delivered, or that merged into `HEAD`, is
@@ -1531,6 +1537,8 @@ value list (`loadKnownSecretValues(dir)`, built once per validation run); eviden
 scrubbing existed is not rescrubbed. A failing command is evidence, not an error: the
 review still derives. This JSON is the record; the review HO's evidence section renders from it.
 
+**Acceptance evidence.** At most one registered command's `argv` may hold the `{junit_report}` placeholder; at run time the host substitutes it with an absolute path inside the step's own clone, runs that one command, then reads the JUnit XML report back from that path before the clone is removed — the recorded step's own `argv` keeps the literal placeholder text, never the substituted path. When the chain being validated names at least one acceptance item with a `Check: test `<path>` "<name>"`` clause ("Author acceptance" in the planner role), the host also checks each named entry: the delivered tree at the validated sha (`git show <sha>:<path>`, an in-tree check — the test's own file, read from the commit, not the working copy) must contain the test's name literally, and the JUnit report, when one was read, must carry a matching, passing testcase. The result is written into `validation-evidence.json`'s optional `acceptance_evidence` field — present only when the chain names at least one such entry, absent otherwise, and never changing the top-level `outcome` or starting a baseline run on its own — as `{ report, entries, outcome }`: `report` is `read` when a JUnit report was read, or `absent`/`unreadable`/`not_registered`/`not_run` for why it could not be; `entries` lists every named entry across the chain, each with its `path`, `name`, the handoff ids that name it, whether it was found in the delivered tree (`in_tree`), and its own `result` (`pass`, `failing`, `skipped`, `missing`, or `not_checked` when the report itself is not `read`); `outcome` is `met` only when the report was read and every entry passed, `not_checked` when the registered command did not run to its end, and `unmet` otherwise. The response doc's one acceptance-evidence line, right after the `Host validation:` line, takes one of four forms: `Acceptance evidence: met (<n> named tests).`; `Acceptance evidence: not checked (the test command did not run to its end).`; `Acceptance evidence: unmet: no readable test report (<report>).` when the report itself could not be read; or `Acceptance evidence: unmet: <path> "<name>" (<result>); ...` listing every entry that did not pass. This evidence is what delivered code reports about itself — a passing `met` line is not independent proof the worker did not game the report; the review and the operator still read the diff.
+
 **Merge-result evidence.** When `merge-delivery` runs the registered steps on a merge result
 (precondition 7), it writes `merge-validation-evidence.json` in the same run dir as the head's
 `validation-evidence.json`. It holds `handoff_id`, `run_id`, `target_sha` (main's head), `delivery_sha`
@@ -1650,6 +1658,13 @@ Preconditions (checked in order, fail-closed):
    timed out alongside it. Any other problem
    says to fix the cause and call `merge-delivery` again. Every refusal ends with `An override needs an
    explicit operator instruction.`
+
+   Within this same step, once the head's evidence is otherwise in hand: any named test of any slice of
+   the chain (an acceptance item ending `` Check: test `<path>` "<name>" ``) that is missing or failing
+   in that evidence refuses `SLICE_NOT_READY` (`evidence_unmet`), naming the unmet entries; the next step
+   is to dispatch the chain end's slice again with `resume: true`. `override_reason`/`override_actor`
+   reach this gate too, the same pair that clears the rest of step 7, and the committed override record
+   names the tests it merged past.
 
    When the merge is not a fast-forward (main's head is not an ancestor of the evidence sha), the gate
    builds the merge result without touching the branch, the index or the working tree (`git merge-tree
@@ -1962,10 +1977,14 @@ is the source list; a test fails if this table and that list disagree:
 
 `SLICE_NOT_READY`'s `detail.reason` carries, among the cases named elsewhere in this reference,
 `resume_limit`: a dispatch of a slice or fix-up whose branch already ends in more `unfinished:` commits
-of that same slice and kind than `max_resumes_per_slice` allows (naming the count and the limit); and
+of that same slice and kind than `max_resumes_per_slice` allows (naming the count and the limit);
 `nothing_to_resume`: a `dispatch` call with `resume: true` whose work item has no unmerged branch, whose
 branch already ends in unfinished work, or whose chain end delivers another slice or kind than the call
-(see "Resuming the chain end's delivery" above). This
+(see "Resuming the chain end's delivery" above); and `evidence_unmet`: a named test (an acceptance item
+ending `` Check: test `<path>` "<name>" ``) of the chain end's slice is missing or failing in its host
+validation evidence, given by `dispatch` for the next slice or a `mode: code_review` review and by
+`merge-delivery` for any slice of the chain, with `resume: true` on the chain end's slice named as the
+next step (see "Host Validation Evidence" and the `merge-delivery` section above). This
 is new alongside kept work landing on one branch per work item: `abandon-delivery`'s own two new
 `BAD_RECORD`/`ACTIVE_RUN_EXISTS` reasons, `nothing_unfinished` (a branch that ends in a delivery, so
 there is nothing unfinished to drop) and `start_lock_held` (another start or kept-clone recovery of the

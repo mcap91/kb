@@ -15,7 +15,16 @@ const RESUME_NEVER_FIXUP_SENTENCE =
   'A slice with an unmet item is resumed, never repaired by a fix-up: dispatch the same `work_item` and `slice` ' +
   "again (with `fixup_context` when the chain end is a fix-up), with `resume: true` when the work item's branch " +
   "ends in a delivery of that slice, and without it when the branch ends in that slice's kept work " +
-  '(`unfinished:` commits) or the run committed nothing. A fix-up repairs a review finding, or a red test in a ' +
+  '(`unfinished:` commits) or the run committed nothing.';
+const ACCEPTANCE_EVIDENCE_SENTENCE =
+  'Code also checks every acceptance item that ends with ``Check: test `<path>` "<name>"``: while a named test ' +
+  "of the chain end's slice is missing or failing, `dispatch` refuses the next slice and the review " +
+  '`SLICE_NOT_READY` (`evidence_unmet`), and `merge-delivery` refuses while a named test of any slice of the ' +
+  "chain is; answer it as its next step says, with `resume: true` on the chain end's slice, never with a " +
+  "fix-up. A named test of an earlier slice that a later slice changed on purpose needs the operator's " +
+  'override at the merge. Items whose check is in words stay yours to read after each run.';
+const FIXUP_AFTER_RESUME_SENTENCE =
+  'A fix-up repairs a review finding, or a red test in a ' +
   'slice whose items are met. After a resume of a delivery that a finished review covered, the chain takes a ' +
   'new review: the replaced review no longer counts for the chain, so its findings need no judgment.';
 const SLICE_ADD_OR_SPLIT_SENTENCE =
@@ -149,11 +158,33 @@ describe('slices contract text', () => {
     const collapse = (s: string) => s.replace(/\s+/g, ' ');
     expect(countOccurrences(normalized, collapse(RESUME_READ_EVERY_ITEM_SENTENCE))).toBe(1);
     expect(countOccurrences(normalized, collapse(RESUME_NEVER_FIXUP_SENTENCE))).toBe(1);
+    expect(countOccurrences(normalized, collapse(ACCEPTANCE_EVIDENCE_SENTENCE))).toBe(1);
+    expect(countOccurrences(normalized, collapse(FIXUP_AFTER_RESUME_SENTENCE))).toBe(1);
+    expect(normalized.indexOf(collapse(ACCEPTANCE_EVIDENCE_SENTENCE))).toBeGreaterThan(
+      normalized.indexOf(collapse(RESUME_NEVER_FIXUP_SENTENCE)),
+    );
     expect(countOccurrences(normalized, collapse(SLICE_ADD_OR_SPLIT_SENTENCE))).toBe(1);
     expect(countOccurrences(normalized, collapse(KEPT_WORK_NO_SPLIT_SENTENCE))).toBe(1);
     expect(normalized.indexOf(collapse(KEPT_WORK_NO_SPLIT_SENTENCE))).toBeGreaterThan(
       normalized.indexOf(collapse(SLICE_ADD_OR_SPLIT_SENTENCE)),
     );
     expect(orchestratorText).not.toContain('a slice comes back unfinished');
+  });
+
+  // Why: the template, the planner and the orchestrator must all state the acceptance-evidence form a test can show.
+  it('states the acceptance-evidence form in the template, the planner role and the orchestrator role', () => {
+    const acceptanceLine = '  Acceptance  — testable criteria that define "done"; each names its check (a command, a test or a live proof) and the result it expects.';
+    const t1 = '                An item that a test shows ends with Check: test `<path>` "<name>": the test file and the name, a plain string, of the test the worker writes; an item that no test can show names its check in words.';
+    expect(countOccurrences(templateText, acceptanceLine + '\n' + t1 + '\n')).toBe(1);
+    const t2 = '- _what the test must show, and the wrong behavior it rejects_. Check: test `path/to/file.test.ts` "rejects an empty name"';
+    expect(templateText).toContain(t2);
+
+    const p1 =
+      'An acceptance item that a test can show states what the test must demonstrate and which wrong behavior it must reject, and ends with ``Check: test `<path>` "<name>"`` (several tests: entries joined by `; `): `<path>` is the test file from the repository root, and `<name>` is the name of the test, a plain string with no quote, backtick or backslash, that the test\'s file holds literally: a title built at run time by `it.each`, a template string or concatenation cannot be named. The worker writes that test, with that name, in that file, and chooses its data, assertions and structure; you write no test code. After each delivery, code checks that each named test of the chain is in the delivered file and passed in the registered test command\'s JUnit report, and holds back the work item\'s next step while one is missing or failing. An item that no test can show, such as a doc sentence or a live proof, names its check in words, and the orchestrator reads it. The form is the same at every planning depth; in a repository whose registered test command writes no JUnit report, every check stays in words.';
+    const plannerNormalized = plannerText.replace(/\s+/g, ' ');
+    expect(plannerNormalized).toContain(p1.replace(/\s+/g, ' '));
+
+    const orchestratorNormalized = orchestratorText.replace(/\s+/g, ' ');
+    expect(orchestratorNormalized).toContain(ACCEPTANCE_EVIDENCE_SENTENCE.replace(/\s+/g, ' '));
   });
 });

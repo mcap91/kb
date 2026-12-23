@@ -465,4 +465,38 @@ describe('kb-dispatch MCP instructions', () => {
     expect(protocolCollapsed).toContain(S1);
     expect(protocolCollapsed).toContain(S2);
   });
+
+  // Why: the reference, both tool descriptions and both docs must all name the acceptance-evidence gate
+  // and its refusal reason so an orchestrator, the dispatch tool and an operator reading the docs agree.
+  it('REFERENCE, the dispatch and merge-delivery tools, and the docs all name the acceptance-evidence gate', () => {
+    const r1 =
+      "- `SLICE_NOT_READY` `evidence_unmet` → a named test (an acceptance item ending `Check: test ...`) is missing or failing: dispatch the chain end's slice again with `resume: true`, as the refusal's next step says; when that step names the operator (no readable test report), report to the operator";
+    expect(REFERENCE).toContain(r1);
+    const r2 = "The response doc's `Acceptance evidence:` line lists each named test that is missing or failing.";
+    expect(REFERENCE).toContain(r2);
+    const step3Idx = REFERENCE.indexOf('3. Read result:');
+    const step4Idx = REFERENCE.indexOf('4. Review, once per work item:');
+    const r2Idx = REFERENCE.indexOf(r2);
+    expect(step3Idx).toBeGreaterThanOrEqual(0);
+    expect(step4Idx).toBeGreaterThan(step3Idx);
+    expect(r2Idx).toBeGreaterThan(step3Idx);
+    expect(r2Idx).toBeLessThan(step4Idx);
+
+    const dispatchTool = tools.find((tool) => tool.name === 'dispatch')!;
+    const d1 =
+      ' The next slice and mode: code_review are refused SLICE_NOT_READY (detail.reason evidence_unmet) while a named test of the chain end\'s slice (an acceptance item ending Check: test `<path>` "<name>") is missing or failing in its host validation evidence; the next step is resume: true on the chain end\'s slice.';
+    expect(dispatchTool.description).toContain(d1);
+
+    const mergeDeliveryTool = tools.find((tool) => tool.name === 'merge-delivery')!;
+    const m1 =
+      " It refuses SLICE_NOT_READY (detail.reason evidence_unmet) while a named test of any slice of the chain is missing or failing; override_reason and override_actor merge past that too, on an operator's instruction, and the override record names the tests.";
+    expect(mergeDeliveryTool.description).toContain(m1);
+
+    const protocolCollapsed2 = collapsed('docs/dispatch-protocol.md');
+    for (const phrase of ['{junit_report}', 'acceptance_evidence', 'Acceptance evidence:', 'evidence_unmet']) {
+      expect(protocolCollapsed2, phrase).toContain(phrase);
+    }
+    const toolsDocCollapsed = collapsed('docs/mcp-tools.md');
+    expect(toolsDocCollapsed).toContain('evidence_unmet');
+  });
 });
