@@ -16,7 +16,7 @@ import { parseHandoff } from './ho.js';
 import { buildReadingList } from './reading-list.js';
 import { allFailedStepsTimedOut, evidenceForDelivery, readValidationEvidence, validationEvidencePath, type ValidationEvidence } from './host-validation.js';
 import { loadLimitsConfig, loadValidationRegistry } from './repo-config.js';
-import { checkResumeLimit, checkUnfinishedTailBlocks, checkUnfinishedTailScope, findWorkItemChainHead, latestDeliveredRun, mergedSliceDeliveries, refuseConflictsWithHead, sliceChainState, walkChain, MAX_FIXUPS_PER_CHAIN, MAX_RESUMES_PER_SLICE, type WorkItemChainHead } from './work-item-chain.js';
+import { checkResumeLimit, checkUnfinishedTailBlocks, checkUnfinishedTailScope, findWorkItemChainHead, latestDeliveredRun, mergedSliceDeliveries, refuseConflictsWithHead, resolveFixupLimit, sliceChainState, walkChain, MAX_RESUMES_PER_SLICE, type WorkItemChainHead } from './work-item-chain.js';
 import { probeWikiSource } from './wiki-source.js';
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
@@ -617,7 +617,7 @@ async function resolveSliceOpts(
     if (!scopeCheck.ok) return scopeCheck;
 
     const fixups = membersNewestFirst.filter((member) => (member.handoff.fixup_context ?? '').trim() !== '');
-    const fixupLimit = limitsConfig.data.maxFixupsPerChain ?? MAX_FIXUPS_PER_CHAIN;
+    const fixupLimit = resolveFixupLimit(limitsConfig.data);
     if (fixups.length >= fixupLimit) {
       return fail(
         'FIXUP_LIMIT',

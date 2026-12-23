@@ -157,8 +157,8 @@ const WORKER_RECOVERY_FIELDS = {
 };
 
 const IMPLEMENT_RESPONSE_FORMAT_BASE =
-  'If you cannot finish, end your final message stating exactly what you needed and why you ' +
-  'stopped.\n\n' +
+  'If you stop unfinished, end your final message naming the missing or contradictory fact of ' +
+  'the assignment that stopped you.\n\n' +
   '## Recovery Signal\n\n' +
   `${RECOVERY_BLOCK_INTRO}\n\n` +
   'This block is diagnostic evidence only — delivery authority is the scope-checked commit, ' +
@@ -167,7 +167,7 @@ const IMPLEMENT_RESPONSE_FORMAT_BASE =
   '`reported_role` is `"worker"`. `reported_subject` is the handoff id you were dispatched ' +
   'as. `reported_outcome` is one of `completed` | `partial` | `blocked` | `failed`. If not ' +
   '`completed`, also include `kind`: one of `scope_insufficient` | ' +
-  '`dependency_missing` | `spec_unclear` | `partial_progress` | `resource_limit`. `findings`, ' +
+  '`dependency_missing` | `spec_unclear`. `findings`, ' +
   '`finding_counts`, and `reviewed_controls` are required fields but MAY be populated with ' +
   'real observations from your work (e.g. a pre-existing bug you noticed) — they are ' +
   'evidence, not a verdict on your own work.\n\n';
@@ -337,6 +337,70 @@ export interface AssembleOpts {
    * Context.
    */
   resumedFrom?: ResumedWork;
+  /**
+   * The `### This run` section's values (implement only) — every one of them
+   * resolved or enforced by the pipeline itself; no handoff field, seat, or
+   * prose supplies one. Absent for every other mode.
+   */
+  runStatement?: RunStatementInfo;
+}
+
+/** One command `wiki/.dispatch/validation.json` registers, as `loadValidationRegistry` loads it. */
+export interface RunStatementValidationCommand {
+  name: string;
+  argv: string[];
+}
+
+/**
+ * The facts `assemblePrompt`'s `### This run` section states, each resolved
+ * by the pipeline the same way it is enforced or recorded elsewhere: the
+ * watchdog bound (`pipeline.ts` step 2b), the model it resolved (step 3), the
+ * backend family (step 3/getModeParts), the effort it was given (`DispatchOpts.effort`),
+ * the commands `wiki/.dispatch/validation.json` registers (`loadValidationRegistry`),
+ * and the work item's fix-up limit (`work-item-chain.ts`'s `resolveFixupLimit`).
+ */
+export interface RunStatementInfo {
+  timeoutSeconds: number;
+  /** The same source phrase a watchdog kill message names for this run's limit. */
+  timeoutSourcePhrase: string;
+  /** `<backend>/<model id>` — the value the run records as its model. */
+  model: string;
+  harness: BackendFamily;
+  /** Absent when no effort was passed to this run. */
+  effort?: string;
+  /** `null` when `wiki/.dispatch/validation.json` registers nothing. */
+  validationCommands: RunStatementValidationCommand[] | null;
+  /** `max_fixups_per_chain`, resolved against the built-in default. */
+  fixupLimit: number;
+}
+
+/**
+ * Renders `AssembleOpts.runStatement` into the `### This run` section body
+ * (implement only, right after `### Validation`). The deadline is computed at
+ * assembly time (`Date.now()` plus the resolved limit) — assembly runs after
+ * the run's `started_at` and before the worker's own watchdog is armed, so
+ * this clock time always lands inside that window.
+ */
+function runStatementText(info: RunStatementInfo): string {
+  const deadline = new Date(Date.now() + info.timeoutSeconds * 1000).toISOString();
+  const effortLine = info.effort
+    ? `Effort: \`${info.effort}\`.`
+    : "Effort: none is set; the model's default applies.";
+  const validationLine =
+    info.validationCommands === null || info.validationCommands.length === 0
+      ? 'Host validation: none is registered in `wiki/.dispatch/validation.json`; the merge then needs ' +
+        "an operator's override."
+      : 'Host validation: after delivery the host runs these registered commands:\n' +
+        bulletList(info.validationCommands.map((c) => `${c.name}: \`${c.argv.join(' ')}\``));
+  return [
+    `Worker timeout: ${info.timeoutSeconds}s, from ${info.timeoutSourcePhrase}. The watchdog will not ` +
+      `stop this worker before ${deadline} — run \`date -u\` to see the current time.`,
+    `Model: \`${info.model}\`.`,
+    `Harness: \`${info.harness}\`.`,
+    effortLine,
+    validationLine,
+    `Fix-up limit: this work item's chain may hold ${info.fixupLimit} fix-up(s).`,
+  ].join('\n\n');
 }
 
 /**
@@ -454,6 +518,10 @@ export async function assemblePrompt(
 
   if (modeParts.includeValidation) {
     sections.push(`### Validation\nRun these commands to verify your work:\n${bulletList(handoff.validation)}`);
+  }
+
+  if (opts.runStatement) {
+    sections.push(`### This run\n${runStatementText(opts.runStatement)}`);
   }
 
   if (opts.reviewEvidence) {

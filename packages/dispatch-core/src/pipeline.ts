@@ -45,8 +45,8 @@ import {
   type ResolvedModel,
   type ModelEntry,
 } from './model-registry.js';
-import { assemblePrompt, type ResumedWork } from './assemble.js';
-import { findWorkItemChainHead, peekUnfinishedTail } from './work-item-chain.js';
+import { assemblePrompt, type ResumedWork, type RunStatementInfo } from './assemble.js';
+import { findWorkItemChainHead, peekUnfinishedTail, resolveFixupLimit } from './work-item-chain.js';
 import { buildInvocation, buildModelsJson, parsePiOutput } from './adapters/pi.js';
 import { buildInvocation as buildCodexInvocation, parseCodexOutput, mapCodexUsageToWorkerUsageDetail, CODEX_LOGIN_RULE } from './adapters/codex.js';
 import { buildInvocation as buildClaudeInvocation, parseClaudeOutput, CLAUDE_LOGIN_RULE } from './adapters/claude.js';
@@ -98,7 +98,7 @@ import { runPreflight, gateGitVersion } from './preflight.js';
 import { getRunDir, isRunId } from './paths.js';
 import { writeJsonAtomic } from './run-state.js';
 import { getHostConfigPath, loadHostConfig } from './host-config.js';
-import { loadProfilesConfig, loadBackendsTable, loadLimitsConfig, DEFAULT_WORKER_TIMEOUT_SECONDS, type BackendFamily, type EffortMapping } from './repo-config.js';
+import { loadProfilesConfig, loadBackendsTable, loadLimitsConfig, loadValidationRegistry, DEFAULT_WORKER_TIMEOUT_SECONDS, type BackendFamily, type EffortMapping } from './repo-config.js';
 import {
   resolveCredentials,
   checkCredentialPolicy,
@@ -2038,6 +2038,30 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
     }
   }
 
+  // 6d. `### This run` statement (implement only) — every value here is
+  // resolved or enforced by the pipeline itself: the watchdog bound resolved
+  // at step 2b, the model/harness resolved at step 3, the effort passed to
+  // this call, the commands `wiki/.dispatch/validation.json` registers (the
+  // same file `validateDelivery` reads after the worker runs), and the work
+  // item's fix-up limit (the same resolver the handoff-authoring module's
+  // `FIXUP_LIMIT` check calls).
+  let runStatement: RunStatementInfo | undefined;
+  if (handoff.mode === 'implement') {
+    const validationRegistryForPrompt = await loadValidationRegistry(dir);
+    runStatement = {
+      timeoutSeconds: effectiveTimeoutSeconds,
+      timeoutSourcePhrase: TIMEOUT_LIMIT_SOURCE_PHRASE[timeoutLimitSource],
+      model: canonicalModel,
+      harness: model.family,
+      ...(opts.effort !== undefined ? { effort: opts.effort } : {}),
+      validationCommands:
+        validationRegistryForPrompt.ok && validationRegistryForPrompt.data !== null
+          ? validationRegistryForPrompt.data.commands.map((c) => ({ name: c.name, argv: c.argv }))
+          : null,
+      fixupLimit: resolveFixupLimit(limitsForDefault.data),
+    };
+  }
+
   // 7. Assemble prompt — the worker is told RESOLVED mount paths (a
   // `host:<name>` entry expands here); the committed handoff keeps the
   // authored text.
@@ -2049,6 +2073,7 @@ async function runDispatchCore(opts: DispatchOpts, ctx: DispatchRunCtx): Promise
     family: model.family,
     ...(stagedEvidence.data !== null ? { reviewEvidence: stagedEvidence.data } : {}),
     ...(resumedFrom !== null ? { resumedFrom } : {}),
+    ...(runStatement !== undefined ? { runStatement } : {}),
   });
   if (!assembled.ok) return assembled;
 

@@ -253,6 +253,20 @@ into delivery.
 A work item's build chain is implement (each slice in turn, chained on the last), one code_review of the whole chain, merge. A redteam runs against a plan or spec
 before the build, or on the operator's order; it is not a step of a build chain.
 
+The implement worker's prompt tells it to finish the task and stop unfinished only for a named
+missing or contradictory fact of the assignment, reporting `scope_insufficient`, `dependency_missing`
+or `spec_unclear` (the recovery-block schema keeps `partial_progress` and `resource_limit` valid, but
+the implement prompt no longer offers them — remaining work, however large, is never a reason to
+stop). Its prompt also carries a `### This run` section, written entirely by the pipeline, naming:
+the effective worker timeout in seconds and its source (`handoff worker_timeout_seconds`,
+`limits.json default_worker_timeout_seconds`, or `built-in default`), plus the UTC clock time by
+which the watchdog will not yet have stopped it; the model as `<backend>/<model id>`; the harness
+backend family (`pi`, `claude`, or `codex`); the effort passed to the run, or that none is set; the
+commands `wiki/.dispatch/validation.json` registers (or that none is registered, so the merge needs
+an operator's override); and the work item's fix-up limit (`max_fixups_per_chain`, defaulting to
+`MAX_FIXUPS_PER_CHAIN`). No handoff field, seat, or prose supplies any of these values. A worker's own
+recovery block is diagnostic evidence only — code never reads it to decide the run's outcome.
+
 ## Admission Gate
 
 Every `dispatch` call runs the same checks, in order, failing closed on the first violation. Nothing

@@ -440,6 +440,16 @@ export async function findActiveWorkItemRun(
 // Default fix-up limit per work item's unmerged chain, used when wiki/.dispatch/limits.json sets no max_fixups_per_chain key (repo-config.ts).
 export const MAX_FIXUPS_PER_CHAIN = 3;
 
+/**
+ * The one function that resolves a work item's fix-up limit — called both by
+ * the `FIXUP_LIMIT` check (the handoff-authoring module) and by the pipeline's `### This
+ * run` statement (assemble.ts's `RunStatementInfo.fixupLimit`), so the two
+ * can never drift against each other.
+ */
+export function resolveFixupLimit(limits: { maxFixupsPerChain?: number }): number {
+  return limits.maxFixupsPerChain ?? MAX_FIXUPS_PER_CHAIN;
+}
+
 /** The chain-member fields `sliceChainState` needs: a work-item id, a slice row id, and whether it is a fix-up. */
 export interface SliceDeliveryMember {
   hoId: string;
